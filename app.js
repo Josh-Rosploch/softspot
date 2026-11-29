@@ -3,10 +3,24 @@
   const CC = window.CC;
   const { cfg, esc, norm, normFull, similarity, formatMoney, formatMoneyWithUsd, toApproxUsd, MEDIA_GRADES, SLEEVE_GRADES } = CC;
 
-  // Dynamic PWA Manifest
+  // Dynamic PWA Manifest (PNG logo icons with inline SVG fallback)
   (function injectManifest() {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect width="192" height="192" fill="#121212"/><rect x="26" y="48" width="140" height="96" fill="#f3f3f3"/><circle cx="68" cy="96" r="18" fill="#0a0a0a"/><circle cx="124" cy="96" r="18" fill="#0a0a0a"/><rect x="64" y="122" width="64" height="14" fill="#0a0a0a"/></svg>`;
-    const m = { name: 'Soft Spot — Media Scanner', short_name: 'Soft Spot', start_url: CC.REDIRECT_URI, display: 'standalone', background_color: '#0a0a0a', theme_color: '#0a0a0a', icons: [{ src: 'data:image/svg+xml;base64,' + btoa(svg), sizes: '192x192', type: 'image/svg+xml' }] };
+    const logo120 = new URL('logo-120x120.png', location.href).href;
+    const logo350 = new URL('logo-350x350.png', location.href).href;
+    const m = {
+      name: 'Soft Spot — Media Scanner',
+      short_name: 'Soft Spot',
+      start_url: CC.REDIRECT_URI,
+      display: 'standalone',
+      background_color: '#0a0a0a',
+      theme_color: '#0a0a0a',
+      icons: [
+        { src: logo120, sizes: '120x120', type: 'image/png' },
+        { src: logo350, sizes: '350x350', type: 'image/png' },
+        { src: 'data:image/svg+xml;base64,' + btoa(svg), sizes: '192x192', type: 'image/svg+xml' }
+      ]
+    };
     const link = document.createElement('link');
     link.rel = 'manifest';
     link.href = URL.createObjectURL(new Blob([JSON.stringify(m)], { type: 'application/json' }));
@@ -21,7 +35,7 @@
   const PENDING_DISCOGS_KEY = 'cratecheck_pending_discogs_v1';
   const STASH_SORT_KEY = 'cratecheck_stash_sort_v1';
   const ONBOARDING_DONE_KEY = 'cratecheck_onboarding_done_v1';
-  const TASTE_CACHE_VER = 'v240';
+  const TASTE_CACHE_VER = 'v241';
   const RAW_EXT_RX = /\.(arw|dng|cr2|cr3|nef|nrw|orf|raf|rw2|pef|srw|raw)$/i;
   const RAW_MIME_RX = /(raw|x-sony-arw|x-canon-cr2|x-nikon-nef|x-adobe-dng)/i;
 
@@ -205,7 +219,7 @@
   }
 
   // Reusable global async button spam-protection guard
-  async function runButtonGuarded(btnOrId, busyLabel, asyncFn) {
+  async function runButtonGuarded(btnOrId, busyLabel, asyncFn, onDone = null) {
     const btn = typeof btnOrId === 'string' ? document.getElementById(btnOrId) : btnOrId;
     const key = typeof btnOrId === 'string' ? `id:${btnOrId}` : '';
     if (btn && activeGuardedButtons.has(btn)) return null;
@@ -227,9 +241,14 @@
         if (busyLabel && btn.textContent === busyLabel) {
           btn.textContent = prevText;
         }
-        btn.disabled = prevDisabled;
+        if (typeof onDone !== 'function') {
+          btn.disabled = prevDisabled;
+        }
       }
       if (key) activeGuardedKeys.delete(key);
+      if (typeof onDone === 'function') {
+        try { onDone(); } catch (_) {}
+      }
     }
   }
 
@@ -3696,7 +3715,7 @@ Return ONLY valid JSON:
     }
 
     await runDiscogsSearch(myRunId);
-  });
+  }, updateStageUI);
 
   window.toggleAutoGradeOnScan = (checked) => {
     const nextVal = Boolean(checked);
@@ -5526,6 +5545,7 @@ Return ONLY valid JSON:
       const spineFlipped = stagedSpineThumbUrl ? Boolean(stagedSpineFlipped) : Boolean(currentExtracted?.spine_flipped ?? editingStashItem?.spine_flipped);
 
       currentInspected = {
+        _saveAttemptId: CC.newBatchId(),
         discogs_id: release.id, master_id: masterId, title: albumTitle, artist: artistName, catno, format,
         formats: release.formats || [],
         year: release.year || cand.year || '', label, country: release.country || cand.country || '',
@@ -5588,6 +5608,7 @@ Return ONLY valid JSON:
       if (!/sealed/i.test(uCondNote)) uCondNote = uCondNote ? `Factory sealed. ${uCondNote}` : 'Factory sealed.';
     }
     currentInspected = {
+      _saveAttemptId: CC.newBatchId(),
       discogs_id: null, master_id: null, title, artist,
       catno: document.getElementById('fCatno').value.trim(),
       format: (() => { const ef = getEffectiveScanFormat(); return (ef !== 'Auto' && ef !== 'Other') ? ef : document.getElementById('fFormat').value; })(),
@@ -8164,6 +8185,10 @@ Return ONLY valid JSON:
       return;
     }
 
+    if (!currentInspected._saveAttemptId) {
+      currentInspected._saveAttemptId = CC.newBatchId();
+    }
+
     // Capture an immutable snapshot at tap-time so starting another scan mid-save
     // can NEVER cross-pair release IDs, instance IDs, photos, or wipe the new scan.
     const snap = {
@@ -8195,9 +8220,10 @@ Return ONLY valid JSON:
 
     const isEditing = Boolean(snap.editingItem);
     const oldItem = snap.editingItem;
+    const attemptId = snap.inspected._saveAttemptId || CC.newBatchId();
     const ledgerKey = isEditing && oldItem?.id
       ? `stash:${oldItem.id}`
-      : `rel:${snap.inspected.discogs_id || 'local'}:copy:${Date.now()}`;
+      : `rel:${snap.inspected.discogs_id || 'local'}:attempt:${attemptId}`;
     const relKey = snap.inspected.discogs_id ? `rel:${snap.inspected.discogs_id}` : '';
     const lockKeys = Array.from(new Set([ledgerKey, relKey].filter(Boolean)));
 
@@ -8247,6 +8273,7 @@ Return ONLY valid JSON:
       const buildRecord = () => {
         const cleanInspected = { ...snap.inspected };
         delete cleanInspected._pendingDiscogsAdd;
+        delete cleanInspected._saveAttemptId;
         const now = Date.now();
         const resolvedAccount = synced
           ? ((verifiedOnDiscogsNow || attachedFromLedger) ? (cfg.discogsUser || oldItem?.discogs_account || '') : (oldItem?.discogs_account || ''))
@@ -8366,7 +8393,8 @@ Return ONLY valid JSON:
         // Cross-path recovery: if a prior Sync attempt already created a Discogs instance before IDB failed,
         // attach that instanceId now so a subsequent "Push to Discogs" never creates a duplicate copy.
         if (snap.inspected.discogs_id) {
-          const priorCreated = findMatchingPendingDiscogsOp([ledgerKey, relKey], snap.inspected.discogs_id, { requireCreated: true });
+          const recoveryKeys = isEditing && relKey ? [ledgerKey, relKey] : [ledgerKey];
+          const priorCreated = findMatchingPendingDiscogsOp(recoveryKeys, snap.inspected.discogs_id, { requireCreated: true });
           if (priorCreated?.op?.instanceId) {
             instanceId = priorCreated.op.instanceId;
             folderId = priorCreated.op.folderId || snap.defaultFolderId;
@@ -8385,7 +8413,7 @@ Return ONLY valid JSON:
         if (!record.id && commitRes.assignedId) record.id = commitRes.assignedId;
         if (snap.syncToDiscogs || attachedFromLedger) {
           clearPendingDiscogsOp(ledgerKey);
-          if (relKey && relKey !== ledgerKey) clearPendingDiscogsOp(relKey);
+          if (isEditing && relKey && relKey !== ledgerKey) clearPendingDiscogsOp(relKey);
         }
       } catch (err) {
         setStatus('', false);
@@ -11168,7 +11196,7 @@ Return ONLY valid JSON:
       updateCloudUI();
       return null;
     }
-  });
+  }, () => updateCloudUI());
 
   // Alias for any legacy callers
   window.googleSignInAndSync = window.googleConnectAndLoad;
@@ -11239,7 +11267,7 @@ Return ONLY valid JSON:
   window.syncGoogleDriveNow = async () => runButtonGuarded('btnGoogleSyncNow', '⏳ Syncing...', async () => {
     saveSettings(true, 'cloud');
     return await runGoogleSyncFlow({ interactive: true, quiet: false, publishInitialLocal: true });
-  });
+  }, () => updateCloudUI());
 
   window.googleReconnectPreviousAccount = async () => {
     const prevEmail = cloudAccountMismatch?.previousEmail || cfg.googleBoundEmail || '';

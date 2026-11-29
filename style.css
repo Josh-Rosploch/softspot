@@ -76,6 +76,7 @@ header {
 }
 
 .brand { display: flex; align-items: center; gap: 7px; font-weight: 800; font-size: 0.96rem; letter-spacing: 0.02em; white-space: nowrap; text-transform: uppercase; }
+.brand-logo { width: 28px; height: 28px; object-fit: contain; border-radius: 0px; display: block; flex: 0 0 auto; }
 .ver-tag {
   font-size: 0.65rem; font-weight: 800; font-variant-numeric: tabular-nums;
   color: var(--muted); background: var(--card-2);
@@ -1250,6 +1251,14 @@ body.has-audio.has-status .toast { bottom: calc(212px + var(--safe-bottom)); }
   width: 25%;
   background: var(--accent);
   transition: width 0.2s ease;
+}
+.ob-hero-logo {
+  width: 88px;
+  height: 88px;
+  object-fit: contain;
+  margin: 0 auto 10px;
+  display: block;
+  border-radius: 0px;
 }
 .ob-kicker {
   font-size: 0.72rem;

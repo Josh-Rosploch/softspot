@@ -6,11 +6,11 @@ A zero-backend, sharp monochrome industrial Progressive Web App (PWA) for scanni
 
 ---
 
-## Core Features (v2.4.0)
+## Core Features (v2.4.1)
 
 | Area | Highlights |
 | --- | --- |
-| **Gated First-Run Setup Wizard, Zero-Scroll Settings & Legal Pages** | Compact mobile-first **Welcome & Gated Setup Wizard** (Google Drive with returning-user one-tap key load → Gemini AI → Discogs → branching Spotify Premium / Free Exportify / Taste Profile), action-first inline setup guides across Settings #1–#4, zero-scroll Settings #2/#3 top panels with immediate auto-save on preference changes, unmistakable flat recessed disabled buttons, global async button spam protection, and matching monochrome [`privacy.html`](./v2.4.0/privacy.html) &amp; [`terms.html`](./v2.4.0/terms.html) pages. |
+| **Gated First-Run Setup Wizard, Zero-Scroll Settings & Legal Pages** | Compact mobile-first **Welcome & Gated Setup Wizard** with custom Soft Spot logo assets (Google Drive with returning-user one-tap key load → Gemini AI → Discogs → branching Spotify Premium / Free Exportify / Taste Profile), action-first inline setup guides across Settings #1–#4, zero-scroll Settings #2/#3/#4 top credential panels with immediate auto-save on preference changes, unmistakable flat recessed disabled buttons, global async button spam protection, and offline-cached monochrome [`privacy.html`](./privacy.html) &amp; [`terms.html`](./terms.html) pages. |
 | **Persistent Google Drive Auth, Auto-Compaction (Max 5 Files) & 100% Local Spotify** | Google Drive session persisted in `localStorage` with single-flight silent token refresh (`CC.trySilentGoogleRefresh`) on boot, focus, and before expiry; automatic Drive compaction into 1 immutable `ss_v2_snapshot_*.json` + up to 4 batches (eliminating 100+ batch pull stalls); fixed opt-in `ss_v2_secrets_*.json` upload/detection (`secretsDirty` + one-tap Cloud Key Load); **100% keyless/local Spotify during normal use** (Spotify OAuth/API is never touched during scanning or previews) with single-flight refresh lock. |
 | **8-Photo Capture, Vinyl 4-Shot Flow, Square-First Tiles & 🔒 Factory Sealed Mode** | Raised scan photo cap to **8 photos** with format-aware camera guides (**Vinyl**: Front → Back → Label Side A → Label Side B → Extras), square-first photo tiles with expanded roles (`FRONT`, `BACK`, `SPINE`, `LABEL A`, `LABEL B`, `DISC`, `EXTRA`), and **🔒 Factory Sealed Mode** (manual toggle + automatic shrink-wrap detection) that bypasses packaging-only pauses, verifies strictly from outer jacket/barcode/hype stickers, defaults Media to `Mint (M)`, and badges Stash items. |
 | **Multiple Copies, Live-Album Audio/Taste Awareness & Smart Zero-Hallucination Verification** | Full support for owning &amp; cataloging **Copy #2, Copy #3+** of the same release with `COPY 1/2` badges; **live-album detection** (`CC.isLiveRelease`) for live-aware audio previews, studio-vs-live Spotify `Alt Version` tagging, and honest Taste prompts; automatic Taste bypass (`—`) when no Taste/Spotify data exists; **anti-hallucination visual proof gate** tied to photographed slots; **Smart Discogs Pool Narrowing**, **carry-forward Deep Search**, ask-questions-first tie-breaking with **`📷 Add Missing Side`**, and a focused **`⚖️ Compare N Finalists`** drawer with manual-selection header override. |
@@ -34,7 +34,7 @@ A zero-backend, sharp monochrome industrial Progressive Web App (PWA) for scanni
 
 ## Upgrading & Domain Migration Notes
 
-- **Update Both Phone & PC to v2.4.0:** v2.4.0 adds a gated first-run Setup Wizard & legal pages, zero-scroll Settings #2/#3 with instant auto-save, persistent Google Drive auth + auto-compaction (max 5 sync files) + fixed key sync, 100% local Spotify during normal use, 8-photo Vinyl 4-shot capture with expanded photo roles, 🔒 Factory Sealed mode, multi-copy release support, live-album audio/Taste awareness, no-profile Taste bypass, anti-hallucination verification proof gates, and Smart Discogs Pool Narrowing with carry-forward Deep Search. Update **both** your phone and PC to v2.4.0 for the smoothest two-device sync.
+- **Update Both Phone & PC to v2.4.1:** v2.4.1 wires Soft Spot logo assets into the header, Welcome hero, favicon, PWA manifest, and Service Worker; reorders Settings #4 with Spotify Client ID at the top; publishes verified contact email & domain metadata in `privacy.html`/`terms.html`; fixes offline legal route caching in `sw.js`; eliminates studio-album false positives in `CC.isLiveRelease`; makes multi-copy Discogs saves idempotent across IndexedDB retries; unifies CRDT extra-photo keys to deterministic `fp_` fingerprints; and hardens `runButtonGuarded` button-state restoration. Update **both** your phone and PC to v2.4.1 for the smoothest two-device sync.
 - **Migrating a Local-Only Stash from an Old Domain:** Browser IndexedDB storage is scoped per origin (`https://old-domain` vs `https://softspot.k1s.co`). If you have an unsynced local-only Stash on an older domain:
   1. Open the old domain → **Settings → 5. Data, Backup & Workflow Guide** → tap **⬇️ Export JSON**.
   2. Open Soft Spot on the new domain → **Settings → 5. Data, Backup & Workflow Guide** → tap **⬆️ Restore JSON**.
@@ -54,7 +54,7 @@ A zero-backend, sharp monochrome industrial Progressive Web App (PWA) for scanni
 
 Soft Spot requires **zero build step** and runs on any static host (such as GitHub Pages):
 
-1. Fork or clone this repository and point GitHub Pages (or any static web server) at the active version directory (e.g., `v2.4.0/` or copied to root).
+1. Fork or clone this repository and point GitHub Pages (or any static web server) at the active version directory (e.g., `v2.4.1/` or copied to root).
 2. *(Optional)* Add a `CNAME` file for your custom subdomain (e.g., `softspot.yourdomain.com`) with HTTPS enabled (required for in-app Camera, Spotify PKCE, and Google Sign-In).
 3. *(Optional)* To use your own Google Cloud OAuth Client ID for Drive Sync:
    - Enable the **Google Drive API** in [Google Cloud Console](https://console.cloud.google.com/apis/library/drive.googleapis.com).

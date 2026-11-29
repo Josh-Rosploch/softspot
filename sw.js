@@ -1,4 +1,4 @@
-const SHELL_VERSION = '2.4.0';
+const SHELL_VERSION = '2.4.1';
 const SCOPE_PATH = new URL(self.registration.scope).pathname;
 
 function hashScopePath(str) {
@@ -29,12 +29,20 @@ const SHELL_ASSETS = [
   './app.js?v=' + SHELL_VERSION
 ];
 
+const OPTIONAL_LOGO_ASSETS = [
+  './logo-120x120.png',
+  './logo-350x350.png'
+];
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL_ASSETS))
-      .then(() => self.skipWaiting())
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    await cache.addAll(SHELL_ASSETS);
+    await Promise.all(
+      OPTIONAL_LOGO_ASSETS.map((asset) => cache.add(asset).catch(() => {}))
+    );
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (event) => {
@@ -55,15 +63,22 @@ function isShellRequest(request, url) {
   const p = url.pathname || '';
   return p === SCOPE_PATH ||
     p.endsWith('/index.html') ||
+    p.endsWith('/privacy.html') ||
+    p.endsWith('/terms.html') ||
     p.endsWith('/style.css') ||
     p.endsWith('/apis.js') ||
-    p.endsWith('/app.js');
+    p.endsWith('/app.js') ||
+    p.endsWith('/logo-120x120.png') ||
+    p.endsWith('/logo-350x350.png');
 }
 
 function isMatchingVersionedAsset(url) {
   const p = url.pathname || '';
   if (p.endsWith('/style.css') || p.endsWith('/apis.js') || p.endsWith('/app.js')) {
     return url.searchParams.get('v') === SHELL_VERSION;
+  }
+  if (p.endsWith('/logo-120x120.png') || p.endsWith('/logo-350x350.png')) {
+    return true;
   }
   return false;
 }
@@ -84,13 +99,26 @@ self.addEventListener('fetch', (event) => {
   if (!isShellRequest(req, url)) return;
 
   // Network-first with collision-free scope-isolated cache, 5xx outage fallback,
-  // and atomic version-locked caching (never overwrite cached HTML with a newer version's HTML
-  // or cache mismatched .js/.css assets before the new Service Worker installs!).
+  // page-accurate legal route caching, and atomic version-locked caching.
   event.respondWith((async () => {
     const cache = await caches.open(CACHE_NAME);
+    const p = url.pathname || '';
+    const isPrivacyNav = p.endsWith('/privacy.html');
+    const isTermsNav = p.endsWith('/terms.html');
+
     const serveFallback = async () => {
       if (req.mode === 'navigate') {
-        const cachedIndex = await cache.match('./index.html') || await cache.match('./') || await cache.match(req);
+        const exactNav = await cache.match(req);
+        if (exactNav) return exactNav;
+        if (isPrivacyNav) {
+          const cachedPrivacy = await cache.match('./privacy.html');
+          if (cachedPrivacy) return cachedPrivacy;
+        }
+        if (isTermsNav) {
+          const cachedTerms = await cache.match('./terms.html');
+          if (cachedTerms) return cachedTerms;
+        }
+        const cachedIndex = await cache.match('./index.html') || await cache.match('./');
         if (cachedIndex) return cachedIndex;
       } else {
         const exact = await cache.match(req);
@@ -111,15 +139,29 @@ self.addEventListener('fetch', (event) => {
         if (req.mode === 'navigate') {
           const textCopy = networkRes.clone();
           const cacheCopy = networkRes.clone();
-          textCopy.text().then((htmlText) => {
-            if (
-              htmlText.includes('app.js?v=' + SHELL_VERSION) &&
-              htmlText.includes('apis.js?v=' + SHELL_VERSION) &&
-              htmlText.includes('style.css?v=' + SHELL_VERSION)
-            ) {
-              cache.put('./index.html', cacheCopy).catch(() => {});
-            }
-          }).catch(() => {});
+          if (isPrivacyNav) {
+            textCopy.text().then((htmlText) => {
+              if (htmlText.includes('style.css?v=' + SHELL_VERSION)) {
+                cache.put('./privacy.html', cacheCopy).catch(() => {});
+              }
+            }).catch(() => {});
+          } else if (isTermsNav) {
+            textCopy.text().then((htmlText) => {
+              if (htmlText.includes('style.css?v=' + SHELL_VERSION)) {
+                cache.put('./terms.html', cacheCopy).catch(() => {});
+              }
+            }).catch(() => {});
+          } else {
+            textCopy.text().then((htmlText) => {
+              if (
+                htmlText.includes('app.js?v=' + SHELL_VERSION) &&
+                htmlText.includes('apis.js?v=' + SHELL_VERSION) &&
+                htmlText.includes('style.css?v=' + SHELL_VERSION)
+              ) {
+                cache.put('./index.html', cacheCopy).catch(() => {});
+              }
+            }).catch(() => {});
+          }
         } else if (isMatchingVersionedAsset(url)) {
           cache.put(req, networkRes.clone()).catch(() => {});
         }

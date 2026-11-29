@@ -2082,7 +2082,10 @@
     if (/\blive\b|recorded\s+live/i.test(fmtStr)) return true;
 
     const notesStr = [item.pressing_notes, item.notes].filter(Boolean).join('\n');
-    if (notesStr && (/\bLive\b/.test(notesStr) || /\brecorded\s+live\b/i.test(notesStr))) {
+    if (notesStr && (
+      /^Format:[^\n]*\bLive\b/mi.test(notesStr) ||
+      /\b(?:recorded\s+live|live\s+recording|live\s+album|live\s+at\s+the|live\s+in\s+concert)\b/i.test(notesStr)
+    )) {
       return true;
     }
 
@@ -6059,24 +6062,23 @@
       const out = { ...rec };
       delete out.id;
       if (out.photo_slots && typeof out.photo_slots === 'object') {
-        const keyRemap = new Map();
         const extras = [];
         for (const e of (Array.isArray(out.photo_slots.extras) ? out.photo_slots.extras : [])) {
-          const origKey = CC.getPhotoKey(e);
           const ref = await uploadPhotoIfMissing(e);
-          if (origKey && ref) keyRemap.set(origKey, ref);
           extras.push(ref);
         }
-        const remapExtraMeta = async (mapObj) => {
+        // Keep CRDT extra_added / extra_tombstones keys consistently normalized to deterministic fp_<16hex> keys!
+        const normalizeExtraMetaForSync = (mapObj) => {
           const resMap = {};
           if (!mapObj || typeof mapObj !== 'object' || Array.isArray(mapObj)) return resMap;
           for (const [k, v] of Object.entries(mapObj)) {
             if (!k || !v || typeof v !== 'object') continue;
-            let nextK = keyRemap.get(k) || k;
-            if (nextK.startsWith('data:image/')) {
-              nextK = await uploadPhotoIfMissing(nextK);
+            const nextK = k.startsWith('data:image/') ? CC.getPhotoKey(k) : k;
+            if (!nextK) continue;
+            const prev = resMap[nextK];
+            if (!prev || compareRevMeta(Number(v.ts || 0), String(v.rev || ''), Number(prev.ts || 0), String(prev.rev || '')) > 0) {
+              resMap[nextK] = { ...v };
             }
-            resMap[nextK] = { ...v };
           }
           return resMap;
         };
@@ -6084,8 +6086,8 @@
           front: out.photo_slots.front ? await uploadPhotoIfMissing(out.photo_slots.front) : '',
           back: out.photo_slots.back ? await uploadPhotoIfMissing(out.photo_slots.back) : '',
           extras: extras.filter(Boolean),
-          extra_added: await remapExtraMeta(out.photo_slots.extra_added),
-          extra_tombstones: await remapExtraMeta(out.photo_slots.extra_tombstones)
+          extra_added: normalizeExtraMetaForSync(out.photo_slots.extra_added),
+          extra_tombstones: normalizeExtraMetaForSync(out.photo_slots.extra_tombstones)
         };
         const derived = CC.deriveThumbsFromSlots(out.photo_slots, out.discogs_thumb || '');
         out.thumbs = derived.thumbs;

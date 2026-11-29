@@ -7,13 +7,15 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <title>Soft Spot — Physical Media Scanner</title>
-  <link rel="stylesheet" href="style.css?v=2.4.0" />
+  <link rel="icon" type="image/png" href="logo-120x120.png" />
+  <link rel="apple-touch-icon" href="logo-350x350.png" />
+  <link rel="stylesheet" href="style.css?v=2.4.1" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
 
 <header>
-  <div class="brand">📼 Soft Spot <span class="ver-tag">v2.4.0</span></div>
+  <div class="brand"><img class="brand-logo" src="logo-120x120.png" alt="Soft Spot" onerror="this.style.display='none'" /> Soft Spot <span class="ver-tag">v2.4.1</span></div>
   <div class="status-pills">
     <span id="cloudPill" class="pill" title="Google Drive Cloud Sync" onclick="handleCloudPillClick()">Cloud: Off</span>
     <span id="aiPill" class="pill" title="Gemini Cloud AI status" onclick="switchView('settings')">Gemini: Off</span>
@@ -657,44 +659,23 @@
         <span id="pillMusic" class="pill">Off</span>
       </summary>
       <div class="acc-body">
-        <!-- Front-and-center editable Taste Profile & Soft Spots (works with or without AI drafting) -->
-        <div class="inline-guide" style="margin-bottom:10px;">
-          <strong>Always-On Taste Profile:</strong> Edit your Taste Profile &amp; Soft Spots directly below — they work immediately on every Single &amp; Pile scan without ever needing to send your Spotify library to AI.
-        </div>
-
-        <div style="margin-bottom:10px;">
-          <label class="field-label">Your Taste Profile (editable — sent on every scan)</label>
-          <textarea id="cfgTasteDna" class="tall-textarea" rows="5" placeholder="Describe your favorite genres, bands, eras, and production styles — or optionally auto-draft from Spotify below..." oninput="updateSettingsDirtyButtons()"></textarea>
-        </div>
-
-        <div style="margin-bottom:10px;">
-          <label class="field-label">Soft Spots &amp; Niche Pockets (equal first-class weight on every scan)</label>
-          <textarea id="cfgSoftSpots" rows="3" placeholder="Italo Disco, 80s Euro-dance, synthwave, game/movie soundtracks..." oninput="updateSettingsDirtyButtons()"></textarea>
-        </div>
-
-        <div class="btn-row" style="margin-top:0; margin-bottom:8px;">
-          <button id="btnSaveTaste" type="button" class="btn btn-sm" style="width:100%;" onclick="saveTasteDnaManual()" disabled>💾 Save Taste Profile</button>
-          <button id="btnAnalyzeDna" type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="analyzeFullSpotifyDNA()">🧠 Auto-Draft Profile</button>
-        </div>
-        <div id="dnaSummary" style="font-size:0.78rem; color:var(--muted); margin-bottom:14px;"></div>
-
-        <!-- Spotify Local Zero-AI Exact Matching -->
+        <!-- 1. TOP: Spotify Connection & Client ID (matches Settings #2 & #3 zero-scroll credential layout) -->
         <div class="sub-panel" style="margin-bottom:12px;">
           <div style="font-weight:800; font-size:0.88rem; margin-bottom:4px;">🟢 Spotify Local Library Sync (Zero-AI Exact Matcher)</div>
-          <div class="inline-guide" style="margin-bottom:8px; background:var(--card);">
+          <div class="inline-guide" style="margin-bottom:10px; background:var(--card);">
             <strong>Spotify Premium Setup</strong> (You are NOT building an app—Spotify just requires clicking <em>Create app</em> to get a Client ID): 1. Copy your Redirect URI below → 2. Paste it into Spotify Dashboard (check <strong>only Web API</strong>), copy the Client ID back &amp; tap <strong>Save Client ID</strong> → 3. <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Open Spotify Dashboard ↗</a>
           </div>
-          <label class="field-label">Your Exact Redirect URI</label>
-          <div class="code-copy" style="margin-bottom:10px;">
-            <span id="redirectUriText" style="flex:1;"></span>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="copyRedirectUri()">Copy</button>
-          </div>
-          <div style="margin-bottom:8px;">
+          <div style="margin-bottom:10px;">
             <label class="field-label">Spotify Client ID</label>
             <div class="secret-field">
               <input id="cfgSpotifyClientId" type="text" placeholder="32-char Client ID" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" oninput="updateSettingsDirtyButtons()" />
               <button id="btnSaveSpotifyClientId" type="button" class="btn btn-sm secret-toggle-btn" onclick="saveSettings(false, 'music')" disabled>Save Client ID</button>
             </div>
+          </div>
+          <label class="field-label">Your Exact Redirect URI</label>
+          <div class="code-copy" style="margin-bottom:10px;">
+            <span id="redirectUriText" style="flex:1;"></span>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="copyRedirectUri()">Copy</button>
           </div>
 
           <div id="spotifySummary" style="font-size:0.82rem; color:var(--spotify); font-weight:700; margin:10px 0 6px;">Active profile: Not synced yet.</div>
@@ -720,6 +701,28 @@
           </details>
         </div>
 
+        <!-- 2. MIDDLE: Always-On Editable Taste Profile & Soft Spots -->
+        <div class="inline-guide" style="margin-bottom:10px;">
+          <strong>Always-On Taste Profile:</strong> Edit your Taste Profile &amp; Soft Spots directly below — they work immediately on every Single &amp; Pile scan without ever needing to send your Spotify library to AI.
+        </div>
+
+        <div style="margin-bottom:10px;">
+          <label class="field-label">Your Taste Profile (editable — sent on every scan)</label>
+          <textarea id="cfgTasteDna" class="tall-textarea" rows="5" placeholder="Describe your favorite genres, bands, eras, and production styles — or optionally auto-draft from Spotify above..." oninput="updateSettingsDirtyButtons()"></textarea>
+        </div>
+
+        <div style="margin-bottom:10px;">
+          <label class="field-label">Soft Spots &amp; Niche Pockets (equal first-class weight on every scan)</label>
+          <textarea id="cfgSoftSpots" rows="3" placeholder="Italo Disco, 80s Euro-dance, synthwave, game/movie soundtracks..." oninput="updateSettingsDirtyButtons()"></textarea>
+        </div>
+
+        <div class="btn-row" style="margin-top:0; margin-bottom:8px;">
+          <button id="btnSaveTaste" type="button" class="btn btn-sm" style="width:100%;" onclick="saveTasteDnaManual()" disabled>💾 Save Taste Profile</button>
+          <button id="btnAnalyzeDna" type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="analyzeFullSpotifyDNA()">🧠 Auto-Draft Profile</button>
+        </div>
+        <div id="dnaSummary" style="font-size:0.78rem; color:var(--muted); margin-bottom:14px;"></div>
+
+        <!-- 3. BOTTOM: Mini-Player "Open In" Platforms -->
         <div class="settings-subsection">
           <div style="font-weight:800; font-size:0.88rem; margin-bottom:4px;">▲ Mini-Player "Open In" Platforms</div>
           <p style="font-size:0.78rem; margin-bottom:6px;">Only shows platforms toggled ON here <em>and</em> where the song is actually available (Apple Music, Deezer &amp; Spotify links need zero API keys).</p>
@@ -1043,7 +1046,8 @@
 
     <!-- Slide 0: Minimalist Welcome -->
     <div id="obSlide0" class="ob-slide">
-      <div class="ob-kicker">📼 SOFT SPOT v2.4.0</div>
+      <img class="ob-hero-logo" src="logo-350x350.png" alt="Soft Spot" onerror="this.style.display='none'" />
+      <div class="ob-kicker">SOFT SPOT v2.4.1</div>
       <h2 class="ob-title">Physical Media Scanner &amp; Catalog</h2>
       <p class="ob-lead">
         Snap photos → verify the exact pressing → check real Discogs value &amp; personal taste → catalog straight to your Stash &amp; Discogs.
@@ -1193,7 +1197,7 @@
 
 <div id="toast" class="toast"></div>
 
-<script src="apis.js?v=2.4.0"></script>
-<script src="app.js?v=2.4.0"></script>
+<script src="apis.js?v=2.4.1"></script>
+<script src="app.js?v=2.4.1"></script>
 </body>
 </html>
