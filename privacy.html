@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0a0a" />
+  <title>Privacy Policy — Soft Spot</title>
+  <link rel="stylesheet" href="style.css?v=2.4.0" />
+  <style>
+    .legal-main { max-width: 720px; margin: 0 auto; padding: 18px 14px 48px; }
+    .legal-card { background: var(--card); padding: 18px; margin-bottom: 12px; border-radius: 0px; }
+    .legal-card h1 { margin: 0 0 6px; font-size: 1.25rem; font-weight: 900; letter-spacing: 0.02em; text-transform: uppercase; }
+    .legal-card h2 { margin: 0 0 8px; font-size: 0.94rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--accent); }
+    .legal-card p, .legal-card li { color: #d4d4d4; font-size: 0.86rem; line-height: 1.56; }
+    .legal-card ul, .legal-card ol { margin: 6px 0 0; padding-left: 18px; }
+    .legal-card li { margin-bottom: 5px; }
+    .legal-card code { background: var(--card-2); color: var(--accent); padding: 2px 6px; font-size: 0.78rem; border-radius: 0px; }
+    .legal-card a { color: var(--accent); font-weight: 700; }
+    .legal-meta { font-size: 0.76rem; color: var(--muted); font-variant-numeric: tabular-nums; margin-bottom: 12px; }
+    .legal-callout { background: var(--well); padding: 12px 14px; box-shadow: inset 3px 0 0 var(--green); margin-top: 10px; font-size: 0.84rem; color: var(--text); }
+    .legal-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; padding: 14px; background: var(--card); font-size: 0.8rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+
+<header>
+  <div class="brand">📼 Soft Spot <span class="ver-tag">v2.4.0</span></div>
+  <div class="status-pills">
+    <a class="pill" href="./index.html" style="text-decoration:none;">← Back to App</a>
+    <a class="pill" href="./terms.html" style="text-decoration:none;">Terms</a>
+  </div>
+</header>
+
+<main class="legal-main">
+  <div class="legal-card">
+    <h1>Privacy Policy</h1>
+    <div class="legal-meta">Effective Date: 2026-11-29 · Version 2.4.0</div>
+    <p>
+      Soft Spot is a <strong>100% client-side, zero-backend Progressive Web App (PWA)</strong> for scanning, verifying, grading, pricing, and cataloging physical media. We operate no backend server, no cloud database, no user accounts, no advertising SDKs, and no behavioral analytics.
+    </p>
+    <div class="legal-callout">
+      <strong>Short version:</strong> Your photos, Stash, grades, Taste Profile, and API keys live strictly in your own browser storage and, if you choose to connect Google Drive, inside your own private Google Drive sandbox folder.
+    </div>
+  </div>
+
+  <div class="legal-card">
+    <h2>1. Data Stored Locally on Your Device</h2>
+    <ul>
+      <li><strong>IndexedDB (<code>CrateCheckDB</code>):</strong> Stores your Stash records, item photos and cropped spines, Taste Profile &amp; Soft Spots, Discogs collection mirror, Spotify local library index/checkpoints, and Drive sync outbox directly inside your browser.</li>
+      <li><strong>Local Storage (<code>cratecheck_*</code>):</strong> Stores your app preferences, Gemini API key, Discogs Personal Access Token, optional Spotify Client ID/PKCE tokens, and active Google Drive OAuth session token.</li>
+    </ul>
+  </div>
+
+  <div class="legal-card">
+    <h2>2. Google Drive Cloud Sync &amp; Limited Use Disclosure</h2>
+    <p>
+      If you voluntarily connect Google Drive Cloud Sync, Soft Spot requests <strong>only</strong> the strictly sandboxed <code>https://www.googleapis.com/auth/drive.appdata</code> scope (Google Drive's hidden application data folder) plus basic account identification (your email address via Drive <code>about</code> metadata) to prevent mixing two different Google accounts on the same device.
+    </p>
+    <ul>
+      <li><strong>Strict Sandbox:</strong> Soft Spot cannot see, list, read, modify, or delete any of your regular Google Drive files or folders.</li>
+      <li><strong>Opt-In Key Sync:</strong> Syncing API keys and tokens across your devices is <strong>OFF by default</strong>. When explicitly enabled, keys are written only to a separate <code>ss_v2_secrets_*.json</code> file inside your private <code>appDataFolder</code>.</li>
+      <li><strong>Google API Services User Data Policy:</strong> Soft Spot's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener">Google API Services User Data Policy ↗</a>, including the <strong>Limited Use</strong> requirements. Soft Spot does not sell Google user data, does not use Google user data for advertising, and never transfers Google Drive data to any Soft Spot server (none exists).</li>
+    </ul>
+  </div>
+
+  <div class="legal-card">
+    <h2>3. Third-Party APIs You Connect Directly</h2>
+    <p>Because Soft Spot runs entirely in your browser, all external API requests travel directly from your device to the services you configure:</p>
+    <ul>
+      <li><strong>Google Gemini API:</strong> Receives photos and metadata prompts you scan/grade using your own Gemini API key.</li>
+      <li><strong>Discogs API:</strong> Receives search queries, catalog lookups, and collection updates you trigger using your own Personal Access Token.</li>
+      <li><strong>Spotify Web API (Optional):</strong> Contacted <strong>only</strong> when you explicitly tap Sync Liked Songs, Sync Full Library, or Resume in Settings using your own Spotify Client ID (PKCE OAuth). Normal scanning, inspecting, and audio previews never contact the Spotify API.</li>
+      <li><strong>iTunes Search API &amp; Deezer JSONP:</strong> Used keyless to look up 30-second audio highlight clips and platform links.</li>
+    </ul>
+    <p style="margin-top:8px;">Each third-party service processes requests under its own privacy policy and terms.</p>
+  </div>
+
+  <div class="legal-card">
+    <h2>4. Data Retention &amp; Deletion</h2>
+    <ol>
+      <li><strong>Delete Local Data:</strong> Clear site storage / IndexedDB for this origin in your browser settings to erase all local Stash items, photos, and tokens immediately.</li>
+      <li><strong>Delete Cloud Sync Data:</strong> Open <a href="https://drive.google.com/drive/settings" target="_blank" rel="noopener">Google Drive Settings → Manage Apps ↗</a>, locate Soft Spot, and choose <strong>Delete hidden app data</strong>, or revoke access at <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener">Google Account Permissions ↗</a>.</li>
+      <li><strong>Revoke API Credentials:</strong> You may revoke or delete your Gemini API key, Discogs token, or Spotify app credentials directly in each provider's dashboard at any time.</li>
+    </ol>
+  </div>
+
+  <div class="legal-card">
+    <h2>5. Contact</h2>
+    <p>
+      Questions or privacy requests regarding this deployment of Soft Spot can be directed to: <code>YOUR_CONTACT_EMAIL</code>.
+    </p>
+  </div>
+
+  <div class="legal-footer">
+    <span>Soft Spot v2.4.0 · Zero-Backend PWA</span>
+    <div class="inline-actions" style="gap:10px;">
+      <a href="./terms.html" style="color:var(--accent); font-weight:700; text-decoration:none;">Terms of Service</a>
+      <a href="./index.html" style="color:var(--text); font-weight:800; text-decoration:none;">← Return to Soft Spot</a>
+    </div>
+  </div>
+</main>
+
+</body>
+</html>

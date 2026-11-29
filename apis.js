@@ -181,6 +181,7 @@
     googleClientId: '',
     googleAutoSync: true,
     googleSyncSecrets: false,
+    secretsDirty: false,
     googleBoundEmail: '',
     googleLastLoadAt: 0,
     googleLastSyncAt: 0,
@@ -2058,7 +2059,45 @@
   CC.callAI = async (parts, thinkingLevel = null, opts = {}) => runGeminiRequest(parts, thinkingLevel, opts);
   CC.callGeminiJSON = CC.callAI;
 
-  // ==================== ERA-, ALBUM- & REMIX-AWARE AUDIO PREVIEW + PLATFORM AVAILABILITY ====================
+  // ==================== LIVE-ALBUM DETECTION & ERA/ALBUM/LIVE-AWARE AUDIO PREVIEW ====================
+  CC.isLiveRelease = (item) => {
+    if (!item || typeof item !== 'object') return false;
+    const title = String(item.title || '').trim();
+    if (
+      /(?:\b(?:live\s+(?:at|in|from|on|after|in\s+concert)|in\s+concert|unplugged|live\s+album)\b|\(\s*live\s*\)|\[\s*live\s*\]|\blive\s*$)/i.test(title)
+    ) {
+      return true;
+    }
+
+    const fmtParts = [];
+    if (Array.isArray(item.formats)) {
+      item.formats.forEach(f => {
+        if (Array.isArray(f?.descriptions)) fmtParts.push(...f.descriptions);
+        if (f?.text) fmtParts.push(f.text);
+      });
+    }
+    if (Array.isArray(item.format_descriptions)) fmtParts.push(...item.format_descriptions);
+    if (item.format) fmtParts.push(item.format);
+    const fmtStr = fmtParts.join(' ');
+    if (/\blive\b|recorded\s+live/i.test(fmtStr)) return true;
+
+    const notesStr = [item.pressing_notes, item.notes].filter(Boolean).join('\n');
+    if (notesStr && (/\bLive\b/.test(notesStr) || /\brecorded\s+live\b/i.test(notesStr))) {
+      return true;
+    }
+
+    if (Array.isArray(item.tracklist) && item.tracklist.length) {
+      const tracks = item.tracklist.filter(t => t && t.type_ !== 'heading' && String(t.title || '').trim());
+      if (tracks.length > 0) {
+        const liveTracks = tracks.filter(t =>
+          /\(\s*live\b[^)]*\)|\[\s*live\b[^\]]*\]|[-–—]\s*live\b/i.test(String(t.title || ''))
+        ).length;
+        if (liveTracks / tracks.length >= 0.5) return true;
+      }
+    }
+    return false;
+  };
+
   function extractYear4(val) {
     const m = String(val || '').match(/\b(19\d{2}|20\d{2})\b/);
     return m ? Number(m[1]) : null;
@@ -2075,7 +2114,7 @@
     return { base, version: parts.join(' ').trim() };
   }
 
-  function scoreAudioCandidate(candArtist, candTrack, candAlbum, targetArtist, rawTrack, targetAlbum, strictTrack, targetYear = null, candYear = null) {
+  function scoreAudioCandidate(candArtist, candTrack, candAlbum, targetArtist, rawTrack, targetAlbum, strictTrack, targetYear = null, candYear = null, isLiveAlbum = false) {
     const isVarious = !targetArtist || /^various(\s+artists)?$/i.test(targetArtist.trim());
     const aSim = isVarious ? 0.7 : CC.similarity(targetArtist, candArtist || '');
     const isTribute = /karaoke|tribute|cover band|lullaby|in the style of/i.test(`${candArtist} ${candAlbum} ${candTrack}`);
@@ -2096,11 +2135,19 @@
       }
 
       const reqText = String(rawTrack || '');
+      const candMeta = `${candTrack || ''} ${candAlbum || ''}`;
+      if (isLiveAlbum) {
+        const candLooksLive = /\b(live|unplugged|in\s+concert)\b/i.test(candMeta);
+        if (candLooksLive || albSim >= 0.55) {
+          adj += 0.25;
+        }
+        return adj;
+      }
+
       const reqAsksAlt = /\b(re-?record\w*|live|acoustic|unplugged|anniversary)\b/i.test(reqText) ||
         Boolean(tYear && Array.from(reqText.matchAll(/\b(19\d{2}|20\d{2})\b/g)).some(m => Number(m[1]) > tYear + 5));
 
       if (!reqAsksAlt) {
-        const candMeta = `${candTrack || ''} ${candAlbum || ''}`;
         const candNonTitle = `${cand.version || ''} ${candAlbum || ''}`;
         const hasReRecordOrAnniv = /\b(re-?record\w*|unplugged|anniversary)\b/i.test(candMeta);
         const reqBaseHasLive = /\blive\b/i.test(req.base || '');
@@ -2175,7 +2222,7 @@
     return { score: applyEraAndAltAdjustments(aSim * 0.55 + albSim * 0.45), versionMatched: true, safeAlt: false };
   }
 
-  async function queryApple(term, artist, rawTrack, album, strictTrack, targetYear = null) {
+  async function queryApple(term, artist, rawTrack, album, strictTrack, targetYear = null, isLiveAlbum = false) {
     try {
       const res = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&limit=25`);
       if (!res.ok) return null;
@@ -2185,7 +2232,7 @@
       const best = items
         .map(r => {
           const candYear = extractYear4(r.releaseDate);
-          const ev = scoreAudioCandidate(r.artistName, r.trackName, r.collectionName, artist, rawTrack, album, strictTrack, targetYear, candYear);
+          const ev = scoreAudioCandidate(r.artistName, r.trackName, r.collectionName, artist, rawTrack, album, strictTrack, targetYear, candYear, isLiveAlbum);
           return { r, score: ev.score, versionMatched: ev.versionMatched, safeAlt: Boolean(ev.safeAlt) };
         })
         .filter(x => x.score > 0)
@@ -2203,7 +2250,7 @@
     } catch (_) { return null; }
   }
 
-  function queryDeezerJSONP(query, artist, rawTrack, album, strictTrack, targetYear = null) {
+  function queryDeezerJSONP(query, artist, rawTrack, album, strictTrack, targetYear = null, isLiveAlbum = false) {
     return new Promise((resolve) => {
       const cbName = '_dzcb_' + Math.random().toString(36).slice(2, 9);
       const script = document.createElement('script');
@@ -2217,7 +2264,7 @@
         const best = list
           .map(x => {
             const candYear = extractYear4(x.album?.release_date || x.release_date);
-            const ev = scoreAudioCandidate(x.artist?.name, x.title, x.album?.title, artist, rawTrack, album, strictTrack, targetYear, candYear);
+            const ev = scoreAudioCandidate(x.artist?.name, x.title, x.album?.title, artist, rawTrack, album, strictTrack, targetYear, candYear, isLiveAlbum);
             return { x, score: ev.score, versionMatched: ev.versionMatched, safeAlt: Boolean(ev.safeAlt) };
           })
           .filter(y => y.score > 0)
@@ -2241,76 +2288,49 @@
     });
   }
 
-  async function querySpotifyExact(query, artist, rawTrack, album, strictTrack, targetYear = null) {
-    if (!CC.cfg.spotifyAccessToken && !CC.cfg.spotifyRefreshToken) return null;
-    try {
-      const d = await spFetch(`https://api.spotify.com/v1/search?q=${encodeURIComponent(query)}&type=track&limit=10`);
-      const list = d?.tracks?.items || [];
-      if (!list.length) return null;
-      const best = list
-        .map(x => {
-          const aName = (x.artists || []).map(a => a.name).join(', ');
-          const candYear = extractYear4(x.album?.release_date);
-          const ev = scoreAudioCandidate(aName, x.name, x.album?.name, artist, rawTrack, album, strictTrack, targetYear, candYear);
-          return { x, aName, score: ev.score, versionMatched: ev.versionMatched };
-        })
-        .filter(y => y.score > 0)
-        .sort((a, b) => b.score - a.score)[0];
-      if (!best) return null;
-      return {
-        externalUrl: best.x.external_urls?.spotify || '',
-        trackName: best.x.name,
-        artistName: best.aName,
-        score: best.score,
-        exactVersion: best.versionMatched
-      };
-    } catch (_) { return null; }
-  }
-
-  CC.fetchAudioAndPlatforms = async (artist, track, album, strictTrack = true, targetYear = null) => {
+  // 100% keyless/local during normal scanning, inspecting & audio previews — NEVER touches Spotify Web API!
+  CC.fetchAudioAndPlatforms = async (artist, track, album, strictTrack = true, targetYear = null, isLiveAlbum = false) => {
     const isVarious = !artist || /^various(\s+artists)?$/i.test(artist.trim());
     const rawTrack = String(track || '').trim();
     const { base, version } = splitTrackVersion(rawTrack);
     const prefix = isVarious ? '' : `${artist} `;
 
-    const primaryQ = (base && version) ? `${prefix}${base} ${version}`.trim()
+    const basePrimaryQ = (base && version) ? `${prefix}${base} ${version}`.trim()
       : (base ? `${prefix}${base}`.trim() : `${prefix}${album}`.trim());
-    const baseQ = base ? `${prefix}${base}`.trim() : primaryQ;
+    const primaryQ = (isLiveAlbum && !/\b(live|unplugged|concert)\b/i.test(basePrimaryQ))
+      ? `${basePrimaryQ} Live`.trim()
+      : basePrimaryQ;
+    const baseQ = base ? `${prefix}${base}`.trim() : basePrimaryQ;
     const foldedBaseQ = CC.foldText(baseQ).trim();
     const ytUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(primaryQ)}`;
 
     const pickBetter = (cur, next) => (!cur || (next && ((next.exactVersion && !cur.exactVersion) || (next.exactVersion === cur.exactVersion && next.score > cur.score)))) ? next : cur;
 
-    const [ap1, dz1, sp1] = await Promise.all([
-      queryApple(primaryQ, artist, rawTrack, album, strictTrack, targetYear),
-      queryDeezerJSONP(primaryQ, artist, rawTrack, album, strictTrack, targetYear),
-      CC.cfg.showSpotify ? querySpotifyExact(primaryQ, artist, rawTrack, album, strictTrack, targetYear) : Promise.resolve(null)
+    const [ap1, dz1] = await Promise.all([
+      queryApple(primaryQ, artist, rawTrack, album, strictTrack, targetYear, isLiveAlbum),
+      queryDeezerJSONP(primaryQ, artist, rawTrack, album, strictTrack, targetYear, isLiveAlbum)
     ]);
 
-    let apBest = ap1, dzBest = dz1, spBest = sp1;
+    let apBest = ap1, dzBest = dz1;
 
-    // Fallback 1: parentheticals/brackets stripped (baseQ) across ALL enabled services lacking an exact match
-    if (baseQ && baseQ !== primaryQ && (!apBest?.exactVersion || !dzBest?.exactVersion || (CC.cfg.showSpotify && !spBest?.exactVersion))) {
-      const [ap2, dz2, sp2] = await Promise.all([
-        !apBest?.exactVersion ? queryApple(baseQ, artist, rawTrack, album, strictTrack, targetYear) : Promise.resolve(null),
-        !dzBest?.exactVersion ? queryDeezerJSONP(baseQ, artist, rawTrack, album, strictTrack, targetYear) : Promise.resolve(null),
-        (CC.cfg.showSpotify && !spBest?.exactVersion) ? querySpotifyExact(baseQ, artist, rawTrack, album, strictTrack, targetYear) : Promise.resolve(null)
+    // Fallback 1: parentheticals/brackets stripped (baseQ) across enabled keyless services lacking an exact match
+    if (baseQ && baseQ !== primaryQ && (!apBest?.exactVersion || !dzBest?.exactVersion)) {
+      const [ap2, dz2] = await Promise.all([
+        !apBest?.exactVersion ? queryApple(baseQ, artist, rawTrack, album, strictTrack, targetYear, isLiveAlbum) : Promise.resolve(null),
+        !dzBest?.exactVersion ? queryDeezerJSONP(baseQ, artist, rawTrack, album, strictTrack, targetYear, isLiveAlbum) : Promise.resolve(null)
       ]);
       apBest = pickBetter(apBest, ap2);
       dzBest = pickBetter(dzBest, dz2);
-      spBest = pickBetter(spBest, sp2);
     }
 
-    // Fallback 2: ASCII-folded query (e.g., Turkish/accented titles) across ALL enabled services lacking an exact match
-    if (foldedBaseQ && foldedBaseQ !== baseQ && foldedBaseQ !== primaryQ && (!apBest?.exactVersion || !dzBest?.exactVersion || (CC.cfg.showSpotify && !spBest?.exactVersion))) {
-      const [ap3, dz3, sp3] = await Promise.all([
-        !apBest?.exactVersion ? queryApple(foldedBaseQ, artist, rawTrack, album, strictTrack, targetYear) : Promise.resolve(null),
-        !dzBest?.exactVersion ? queryDeezerJSONP(foldedBaseQ, artist, rawTrack, album, strictTrack, targetYear) : Promise.resolve(null),
-        (CC.cfg.showSpotify && !spBest?.exactVersion) ? querySpotifyExact(foldedBaseQ, artist, rawTrack, album, strictTrack, targetYear) : Promise.resolve(null)
+    // Fallback 2: ASCII-folded query (e.g., Turkish/accented titles) across enabled keyless services lacking an exact match
+    if (foldedBaseQ && foldedBaseQ !== baseQ && foldedBaseQ !== primaryQ && (!apBest?.exactVersion || !dzBest?.exactVersion)) {
+      const [ap3, dz3] = await Promise.all([
+        !apBest?.exactVersion ? queryApple(foldedBaseQ, artist, rawTrack, album, strictTrack, targetYear, isLiveAlbum) : Promise.resolve(null),
+        !dzBest?.exactVersion ? queryDeezerJSONP(foldedBaseQ, artist, rawTrack, album, strictTrack, targetYear, isLiveAlbum) : Promise.resolve(null)
       ]);
       apBest = pickBetter(apBest, ap3);
       dzBest = pickBetter(dzBest, dz3);
-      spBest = pickBetter(spBest, sp3);
     }
 
     const streamCandidates = [apBest, dzBest].filter(x => x && x.previewUrl);
@@ -2322,7 +2342,7 @@
       fallbackClip: altStream,
       requestedVersion: version || '',
       platforms: {
-        spotify: spBest?.externalUrl ? { url: spBest.externalUrl, label: `Spotify${spBest.exactVersion === false ? ' (closest)' : ''}` } : null,
+        spotify: CC.cfg.showSpotify ? { url: 'https://open.spotify.com/search/' + encodeURIComponent(primaryQ), label: 'Spotify' } : null,
         apple: apBest?.externalUrl ? { url: apBest.externalUrl, label: `Apple Music${apBest.exactVersion === false ? ' (closest)' : ''}` } : null,
         deezer: dzBest?.externalUrl ? { url: dzBest.externalUrl, label: `Deezer${dzBest.exactVersion === false ? ' (closest)' : ''}` } : null,
         youtube: { url: ytUrl, label: 'YouTube' }
@@ -2541,26 +2561,69 @@
     return btoa(String.fromCharCode(...new Uint8Array(hash))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   }
 
+  let spRefreshPromise = null;
+  let spLastRefreshStatus = '';
+
   CC.refreshSpotifyToken = async () => {
-    if (!CC.cfg.spotifyRefreshToken || !CC.cfg.spotifyClientId) return false;
-    try {
-      const res = await fetch('https://accounts.spotify.com/api/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          client_id: CC.cfg.spotifyClientId.trim(),
-          grant_type: 'refresh_token',
-          refresh_token: CC.cfg.spotifyRefreshToken
-        })
-      });
-      if (!res.ok) return false;
-      const tok = await res.json();
-      CC.cfg.spotifyAccessToken = tok.access_token;
-      if (tok.refresh_token) CC.cfg.spotifyRefreshToken = tok.refresh_token;
-      CC.cfg.spotifyExpiresAt = Date.now() + (tok.expires_in - 60) * 1000;
-      CC.persistCfg();
-      return true;
-    } catch (_) { return false; }
+    if (!CC.cfg.spotifyRefreshToken || !CC.cfg.spotifyClientId) {
+      spLastRefreshStatus = 'auth_expired';
+      return false;
+    }
+    if (spRefreshPromise) return spRefreshPromise;
+
+    spRefreshPromise = (async () => {
+      spLastRefreshStatus = '';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await fetch('https://accounts.spotify.com/api/token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              client_id: CC.cfg.spotifyClientId.trim(),
+              grant_type: 'refresh_token',
+              refresh_token: CC.cfg.spotifyRefreshToken
+            })
+          });
+          if (res.ok) {
+            const tok = await res.json();
+            CC.cfg.spotifyAccessToken = tok.access_token;
+            if (tok.refresh_token) CC.cfg.spotifyRefreshToken = tok.refresh_token;
+            CC.cfg.spotifyExpiresAt = Date.now() + (Number(tok.expires_in || 3600) - 60) * 1000;
+            CC.persistCfg();
+            spLastRefreshStatus = 'ok';
+            return true;
+          }
+          if (res.status === 400 || res.status === 401) {
+            const errJson = await res.json().catch(() => ({}));
+            const errCode = String(errJson?.error || '').toLowerCase();
+            if (errCode === 'invalid_grant' || res.status === 401 || res.status === 400) {
+              spLastRefreshStatus = 'auth_expired';
+              return false;
+            }
+          }
+          // Transient 5xx — retry once without clearing tokens
+          if (attempt === 0) {
+            await CC.sleep(800);
+            continue;
+          }
+          spLastRefreshStatus = 'transient';
+          return false;
+        } catch (_) {
+          // Transient network error — retry once without clearing tokens
+          if (attempt === 0) {
+            await CC.sleep(800);
+            continue;
+          }
+          spLastRefreshStatus = 'transient';
+          return false;
+        }
+      }
+      return false;
+    })().finally(() => {
+      spRefreshPromise = null;
+    });
+
+    return spRefreshPromise;
   };
 
   // Single global scheduler for ALL Spotify Web API reads:
@@ -2599,9 +2662,17 @@
         });
 
         if (res.status === 401) {
-          if (!refreshedOnce && CC.cfg.spotifyRefreshToken && await CC.refreshSpotifyToken()) {
-            refreshedOnce = true;
-            continue;
+          if (!refreshedOnce && CC.cfg.spotifyRefreshToken) {
+            const refreshed = await CC.refreshSpotifyToken();
+            if (refreshed) {
+              refreshedOnce = true;
+              continue;
+            }
+            if (spLastRefreshStatus === 'transient') {
+              const netErr = new Error('Temporary network error refreshing Spotify token — try Resume again');
+              netErr.code = 'SPOTIFY_NETWORK_ERROR';
+              throw netErr;
+            }
           }
           const err = new Error('Spotify session expired (HTTP 401) — reconnect to resume this sync');
           err.code = 'SPOTIFY_AUTH_EXPIRED';
@@ -3377,6 +3448,7 @@
 
   // ==================== GOOGLE DRIVE V2 IMMUTABLE-BATCH CLOUD SYNC ====================
   const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+  const GDRIVE_V2_SNAPSHOT_RX = /^ss_v2_snapshot_([a-z0-9_-]+)\.json$/i;
   const GDRIVE_V2_BATCH_RX = /^ss_v2_batch_([a-z0-9_-]+)\.json$/i;
   const GDRIVE_V2_SECRETS_RX = /^ss_v2_secrets_([a-z0-9_-]+)\.json$/i;
   const GDRIVE_LEGACY_STATE_NAMES = ['softspot_state.json', 'cratecheck_state.json'];
@@ -3412,16 +3484,19 @@
     'lowest_price', 'lowest_currency', 'vg_plus_price', 'vg_plus_currency',
     'num_for_sale', 'have', 'want', 'tracklist', 'pressing_notes', 'discogs_details_synced_at',
     'discogs_url', 'discogs_thumb', 'is_conservative_tiebreak', 'tiebreak_confirmed', 'spotify_matches',
-    'is_franken_copy', 'franken_type', 'franken_note', 'needs_verification'
+    'is_franken_copy', 'franken_type', 'franken_note', 'needs_verification', 'is_sealed'
   ];
 
   let gToken = '';
   let gTokenExp = 0;
+  let gSilentRefreshPromise = null;
   try {
-    const savedSess = JSON.parse(sessionStorage.getItem(GDRIVE_SESSION_KEY) || 'null');
+    const rawSess = localStorage.getItem(GDRIVE_SESSION_KEY) || sessionStorage.getItem(GDRIVE_SESSION_KEY) || 'null';
+    const savedSess = JSON.parse(rawSess);
     if (savedSess?.token && savedSess.exp > Date.now() + 20000) {
       gToken = savedSess.token;
       gTokenExp = savedSess.exp;
+      localStorage.setItem(GDRIVE_SESSION_KEY, JSON.stringify({ token: gToken, exp: gTokenExp }));
     }
   } catch (_) {}
 
@@ -3988,6 +4063,7 @@
   };
 
   CC.isGoogleSignedIn = () => Boolean(gToken && Date.now() < gTokenExp - 15000);
+  CC.isGoogleTokenExpiringSoon = (withinMs = 5 * 60 * 1000) => Boolean(!gToken || Date.now() >= gTokenExp - withinMs);
 
   CC.getGoogleClientId = () => (CC.cfg.googleClientId || CC.DEFAULT_GOOGLE_CLIENT_ID || '').trim();
 
@@ -4013,7 +4089,7 @@
           gToken = resp.access_token;
           gTokenExp = Date.now() + (Number(resp.expires_in || 3600) - 60) * 1000;
           try {
-            sessionStorage.setItem(GDRIVE_SESSION_KEY, JSON.stringify({ token: gToken, exp: gTokenExp }));
+            localStorage.setItem(GDRIVE_SESSION_KEY, JSON.stringify({ token: gToken, exp: gTokenExp }));
           } catch (_) {}
           resolve(gToken);
         },
@@ -4030,10 +4106,43 @@
     }
   });
 
+  // Single-flight silent Google token refresh (8s timeout so it never hangs when third-party cookies are blocked)
+  CC.trySilentGoogleRefresh = async () => {
+    const hintEmail = CC.cfg.googleEmail || CC.cfg.googleBoundEmail || '';
+    if (!hintEmail) return false;
+    if (CC.isGoogleSignedIn() && !CC.isGoogleTokenExpiringSoon(5 * 60 * 1000)) return true;
+    if (gSilentRefreshPromise) return gSilentRefreshPromise;
+
+    gSilentRefreshPromise = (async () => {
+      // Wait briefly if GIS script is still loading right after boot
+      for (let i = 0; i < 10 && !window.google?.accounts?.oauth2?.initTokenClient; i++) {
+        await CC.sleep(200);
+      }
+      if (!window.google?.accounts?.oauth2?.initTokenClient) return false;
+      try {
+        let timer = null;
+        await Promise.race([
+          CC.requestGoogleAccessToken('none', hintEmail),
+          new Promise((_, rej) => {
+            timer = setTimeout(() => rej(new Error('Silent Google refresh timeout')), 8000);
+          })
+        ]).finally(() => { if (timer) clearTimeout(timer); });
+        return CC.isGoogleSignedIn();
+      } catch (_) {
+        return false;
+      }
+    })().finally(() => {
+      gSilentRefreshPromise = null;
+    });
+
+    return gSilentRefreshPromise;
+  };
+
   CC.signOutGoogle = () => {
     const tok = gToken;
     gToken = '';
     gTokenExp = 0;
+    try { localStorage.removeItem(GDRIVE_SESSION_KEY); } catch (_) {}
     try { sessionStorage.removeItem(GDRIVE_SESSION_KEY); } catch (_) {}
     CC.cfg.googleEmail = '';
     CC.persistCfg();
@@ -4085,15 +4194,23 @@
 
   async function gdriveFetch(url, opts = {}) {
     if (!CC.isGoogleSignedIn()) {
-      const err = new Error('Google Drive session expired — tap Reconnect Google Drive');
-      err.code = 'GOOGLE_AUTH_EXPIRED';
-      throw err;
+      const refreshed = await CC.trySilentGoogleRefresh();
+      if (!refreshed) {
+        const err = new Error('Google Drive session expired — tap Reconnect Google Drive');
+        err.code = 'GOOGLE_AUTH_EXPIRED';
+        throw err;
+      }
     }
-    const headers = Object.assign({}, opts.headers || {}, { Authorization: `Bearer ${gToken}` });
-    const res = await fetch(url, { ...opts, headers });
+    const { _retriedAuth = false, ...fetchOpts } = opts || {};
+    const headers = Object.assign({}, fetchOpts.headers || {}, { Authorization: `Bearer ${gToken}` });
+    const res = await fetch(url, { ...fetchOpts, headers });
     if (res.status === 401) {
       gToken = '';
       gTokenExp = 0;
+      if (!_retriedAuth && await CC.trySilentGoogleRefresh()) {
+        return gdriveFetch(url, { ...fetchOpts, _retriedAuth: true });
+      }
+      try { localStorage.removeItem(GDRIVE_SESSION_KEY); } catch (_) {}
       try { sessionStorage.removeItem(GDRIVE_SESSION_KEY); } catch (_) {}
       const err = new Error('Google session expired — tap Reconnect Google Drive');
       err.code = 'GOOGLE_AUTH_EXPIRED';
@@ -4145,8 +4262,9 @@
         if (!prev || String(f.modifiedTime || '') > String(prev.modifiedTime || '')) {
           map.set(f.name, f);
         }
-        if (GDRIVE_LEGACY_STATE_NAMES.includes(f.name)) {
-          snapshotFiles.push(f);
+        if (GDRIVE_LEGACY_STATE_NAMES.includes(f.name) || GDRIVE_V2_SNAPSHOT_RX.test(f.name)) {
+          const mSnap = f.name.match(GDRIVE_V2_SNAPSHOT_RX);
+          snapshotFiles.push(mSnap ? { ...f, isV2Snapshot: true, batchId: mSnap[1] } : f);
         }
         const mBatch = f.name.match(GDRIVE_V2_BATCH_RX);
         if (mBatch) {
@@ -5108,11 +5226,42 @@
       ? listing.snapshotFiles
       : GDRIVE_LEGACY_STATE_NAMES.map(n => fileMap.get(n)).filter(Boolean);
     const hasCloudData = Boolean(legacySnapshotFiles.length > 0 || v2Batches.size > 0 || legacyDeltas.length > 0);
+    const hasRemoteSecrets = v2Secrets.size > 0;
     const preSyncMeta = await CC.getCloudSyncMeta();
     const alreadyAppliedIds = preSyncMeta?.appliedBatchIds || {};
     const hasExistingLocalState = Boolean(preLocalStash.length > 0 || Object.keys(alreadyAppliedIds).length > 0);
 
     if (!hasCloudData) {
+      // If the user opted into key sync and only remote secrets exist so far, pull them now
+      if (CC.cfg.googleSyncSecrets && v2Secrets.size > 0) {
+        const sortedSec = Array.from(v2Secrets.values()).sort((a, b) =>
+          String(a.modifiedTime || '').localeCompare(String(b.modifiedTime || '')) || a.batchId.localeCompare(b.batchId)
+        );
+        let latestSec = null;
+        for (const sf of sortedSec) {
+          try {
+            const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(sf.id)}?alt=media`);
+            const sJson = await res.json();
+            if (sJson?.secrets) {
+              if (!latestSec || Number(sJson.cfgUpdatedAt || 0) >= Number(latestSec._ts || 0)) {
+                latestSec = { ...sJson.secrets, _ts: Number(sJson.cfgUpdatedAt || 0) };
+              }
+            }
+          } catch (_) {}
+        }
+        if (latestSec) {
+          SECRET_KEYS.forEach(k => {
+            const rVal = latestSec[k];
+            const lVal = CC.cfg[k];
+            const rEmpty = rVal === undefined || rVal === null || rVal === '';
+            const lEmpty = lVal === undefined || lVal === null || lVal === '';
+            if (!rEmpty && (lEmpty || Number(latestSec._ts || 0) > Number(CC.cfg.cfgUpdatedAt || 0))) {
+              CC.cfg[k] = rVal;
+            }
+          });
+        }
+      }
+
       // Still repair any verified local duplicates safely with zero Drive writes
       const localRepair = await CC.repairLocalDiscogsDuplicates();
       const latestStash = await CC.idbGetAll('stash');
@@ -5129,6 +5278,8 @@
         emptyCloud: true,
         email,
         hasLocalData: hasLocalNow,
+        hasRemoteSecrets,
+        compactedBatchIds: [],
         stashCount: latestStash.length,
         mergedDuplicateCount: localRepair.mergedDuplicateCount,
         discogsCopyCount: localRepair.discogsCopyCount,
@@ -5654,6 +5805,8 @@
         status: partialErrors.length ? 'partial' : 'loaded',
         emptyCloud: false,
         email,
+        hasRemoteSecrets,
+        compactedBatchIds: Array.from(compactedBatchIdSet),
         stashCount: mergedStashCount,
         mergedDuplicateCount: totalMergedDups,
         discogsCopyCount,
@@ -5668,6 +5821,45 @@
         listing
       };
     });
+  };
+
+  // One-tap helper for fresh devices: enables opt-in key sync and immediately pulls saved API keys from ss_v2_secrets_*.json
+  CC.loadRemoteSecretsNow = async () => {
+    const listing = await listAppDataFiles();
+    const { v2Secrets } = listing;
+    if (!v2Secrets || v2Secrets.size === 0) {
+      return { ok: false, found: false, loadedKeys: [] };
+    }
+    const sortedSec = Array.from(v2Secrets.values()).sort((a, b) =>
+      String(a.modifiedTime || '').localeCompare(String(b.modifiedTime || '')) || a.batchId.localeCompare(b.batchId)
+    );
+    let latestSec = null;
+    for (const sf of sortedSec) {
+      try {
+        const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(sf.id)}?alt=media`);
+        const sJson = await res.json();
+        if (sJson?.secrets) {
+          if (!latestSec || Number(sJson.cfgUpdatedAt || 0) >= Number(latestSec._ts || 0)) {
+            latestSec = { ...sJson.secrets, _ts: Number(sJson.cfgUpdatedAt || 0) };
+          }
+        }
+      } catch (_) {}
+    }
+    if (!latestSec) return { ok: false, found: false, loadedKeys: [] };
+
+    CC.cfg.googleSyncSecrets = true;
+    const loadedKeys = [];
+    SECRET_KEYS.forEach(k => {
+      const rVal = latestSec[k];
+      const rEmpty = rVal === undefined || rVal === null || rVal === '';
+      if (!rEmpty) {
+        CC.cfg[k] = rVal;
+        loadedKeys.push(k);
+      }
+    });
+    CC.cfg.secretsDirty = false;
+    CC.persistCfg();
+    return { ok: true, found: true, loadedKeys };
   };
 
   // Queue unqueued local profile items into outbox (reads & writes CLOUD_OUTBOX_KEY inside ONE readwrite transaction!)
@@ -5773,16 +5965,19 @@
     if (nextPendingCount !== null) CC.setPendingCloudChanges(nextPendingCount);
   });
 
-  // Full Two-Way Sync: pull -> merge/repair -> upload missing photos -> upload immutable v2 batches -> acknowledge ONLY uploaded batches under commit lock
+  // Full Two-Way Sync: silent refresh -> pull -> merge/repair -> upload missing photos -> upload immutable v2 batches -> acknowledge ONLY uploaded batches -> auto-compact when >= 5 batches
   CC.syncNowWithGoogleDrive = async (opts = {}) => {
     const { interactive = false, quiet = false, publishInitialLocal = false } = opts || {};
     if (!CC.isGoogleSignedIn()) {
-      if (!interactive) {
-        const err = new Error('Google Drive session expired — tap Reconnect Google Drive');
-        err.code = 'GOOGLE_AUTH_EXPIRED';
-        throw err;
+      const refreshed = await CC.trySilentGoogleRefresh();
+      if (!refreshed) {
+        if (!interactive) {
+          const err = new Error('Google Drive session expired — tap Reconnect Google Drive');
+          err.code = 'GOOGLE_AUTH_EXPIRED';
+          throw err;
+        }
+        await CC.requestGoogleAccessToken('', CC.cfg.googleEmail || CC.cfg.googleBoundEmail || '');
       }
-      await CC.requestGoogleAccessToken('');
     }
 
     const report = (msg) => { if (!quiet) statusCb(msg, true); };
@@ -5796,6 +5991,8 @@
     const existingV2Batches = pullRes.listing.v2Batches;
     const allRemoteBatchFiles = Array.isArray(pullRes.listing.allV2BatchFiles) ? pullRes.listing.allV2BatchFiles : Array.from(existingV2Batches.values());
     const legacyDeltaFiles = Array.isArray(pullRes.listing.legacyDeltas) ? pullRes.listing.legacyDeltas : [];
+    const existingSnapshotFiles = Array.isArray(pullRes.listing.snapshotFiles) ? pullRes.listing.snapshotFiles : [];
+    const existingV2Secrets = pullRes.listing.v2Secrets || new Map();
 
     if (pullRes.emptyCloud) {
       if (!publishInitialLocal && pullRes.hasLocalData && !CC.cfg.googleBoundEmail) {
@@ -5839,6 +6036,7 @@
     let uploadedBatches = 0;
     let compactedBatches = 0;
     const uploadedPhotoSet = new Set();
+    const uploadedBatchFiles = [];
 
     const uploadPhotoIfMissing = async (val) => {
       const s = String(val || '');
@@ -5908,8 +6106,6 @@
     const acknowledgedBatchIds = new Set();
 
     // Upload each coalesced outbox batch as a NEW immutable ss_v2_batch_<batchId>.json file (POST).
-    // NEVER overwrite softspot_state.json and NEVER auto-delete remote Drive files during sync so
-    // concurrent phone + PC syncs can never clobber or drop an unmerged batch!
     for (let i = 0; i < batchesToUpload.length; i++) {
       const batch = batchesToUpload[i];
       const fname = `ss_v2_batch_${batch.batchId}.json`;
@@ -5945,12 +6141,26 @@
         throw new Error(`Failed to confirm upload of ${fname}`);
       }
       fileMap.set(fname, { id: created.id, name: fname });
+      uploadedBatchFiles.push({ id: created.id, name: fname, batchId: batch.batchId });
       acknowledgedBatchIds.add(batch.batchId);
       uploadedBatches++;
     }
 
-    // Optional separate secrets batch ONLY when user explicitly opted in
-    if (CC.cfg.googleSyncSecrets && (uploadedBatches > 0 || publishInitialLocal)) {
+    // Optional separate secrets batch whenever opt-in is ON and secretsDirty OR batches uploaded OR initial seed OR Drive has no secrets yet
+    const hasAnyLocalSecret = Boolean(
+      String(CC.cfg.geminiKey || '').trim() ||
+      String(CC.cfg.discogsToken || '').trim() ||
+      String(CC.cfg.spotifyClientId || '').trim()
+    );
+    const shouldUploadSecrets = Boolean(
+      CC.cfg.googleSyncSecrets && (
+        CC.cfg.secretsDirty ||
+        uploadedBatches > 0 ||
+        publishInitialLocal ||
+        (existingV2Secrets.size === 0 && hasAnyLocalSecret)
+      )
+    );
+    if (shouldUploadSecrets) {
       const secretsObj = {};
       SECRET_KEYS.forEach(k => { secretsObj[k] = CC.cfg[k]; });
       const secBatchId = CC.newBatchId();
@@ -5960,7 +6170,17 @@
         cfgUpdatedAt: Number(CC.cfg.cfgUpdatedAt || Date.now()),
         secrets: secretsObj
       })], { type: 'application/json' });
-      await uploadAppDataMultipart(`ss_v2_secrets_${secBatchId}.json`, secBlob, 'application/json');
+      const secCreated = await uploadAppDataMultipart(`ss_v2_secrets_${secBatchId}.json`, secBlob, 'application/json');
+      if (secCreated?.id) {
+        CC.cfg.secretsDirty = false;
+        CC.persistCfg();
+        // Clean up older superseded secrets files after confirming new upload
+        for (const oldSec of existingV2Secrets.values()) {
+          if (oldSec?.id && oldSec.id !== secCreated.id) {
+            await deleteAppDataFile(oldSec.id);
+          }
+        }
+      }
     }
 
     // 3. Atomically acknowledge ONLY uploaded batchIds inside ONE readwrite transaction, preserving ANY batch queued mid-upload or from another tab!
@@ -5989,6 +6209,79 @@
       CC.setPendingCloudChanges(remainingQueue.length);
     });
 
+    // 4. Google Drive Auto-Compaction (Max 5 sync files: 1 immutable snapshot + up to 4 recent batches)
+    try {
+      const priorCompacted = new Set(Array.isArray(pullRes.compactedBatchIds) ? pullRes.compactedBatchIds : []);
+      const uncompactedBatchFiles = [];
+      const seenFileIds = new Set();
+      [...allRemoteBatchFiles, ...uploadedBatchFiles].forEach(bf => {
+        if (!bf?.id || seenFileIds.has(bf.id)) return;
+        seenFileIds.add(bf.id);
+        if (!priorCompacted.has(bf.batchId)) {
+          uncompactedBatchFiles.push(bf);
+        }
+      });
+
+      if (uncompactedBatchFiles.length >= 5) {
+        report(`☁️ Compacting ${uncompactedBatchFiles.length} Drive batches into 1 snapshot...`);
+        const latestStash = await CC.idbGetAll('stash');
+        const latestDeleted = (await CC.idbGet('meta', 'deleted_sync_ids'))?.value || {};
+        const latestAliases = (await CC.idbGet('meta', SYNC_ID_ALIASES_KEY))?.value || {};
+        const latestSpotify = (await CC.idbGet('meta', 'spotify_profile'))?.value || null;
+        const latestDiscogsIdx = (await CC.idbGet('meta', 'discogs_collection_index'))?.value || null;
+
+        const dehydratedStash = [];
+        for (const rec of latestStash) {
+          dehydratedStash.push(await dehydrateRecord(rec));
+        }
+        const snapPrefs = { cfgUpdatedAt: Number(CC.cfg.cfgUpdatedAt || Date.now()) };
+        PREF_KEYS.forEach(k => { snapPrefs[k] = CC.cfg[k]; });
+
+        const nextCompactedIds = Array.from(new Set([
+          ...priorCompacted,
+          ...uncompactedBatchFiles.map(b => b.batchId).filter(Boolean)
+        ]));
+        const snapBatchId = CC.newBatchId();
+        const snapName = `ss_v2_snapshot_${snapBatchId}.json`;
+        const snapPayload = {
+          formatVersion: 2,
+          snapshotId: snapBatchId,
+          createdAt: Date.now(),
+          deviceId: CC.getDeviceId(),
+          stash: dehydratedStash,
+          tombstones: latestDeleted,
+          sync_id_aliases: latestAliases,
+          spotify_profile: latestSpotify,
+          discogs_index: latestDiscogsIdx,
+          prefs: snapPrefs,
+          compactedBatchIds: nextCompactedIds
+        };
+
+        // Upload new immutable snapshot first and confirm created.id BEFORE deleting any old files
+        const snapCreated = await uploadAppDataMultipart(
+          snapName,
+          new Blob([JSON.stringify(snapPayload)], { type: 'application/json' }),
+          'application/json'
+        );
+        if (snapCreated?.id) {
+          const filesToDelete = [
+            ...uncompactedBatchFiles,
+            ...existingSnapshotFiles.filter(sf => sf?.id && sf.id !== snapCreated.id),
+            ...legacyDeltaFiles
+          ];
+          const deletedIds = new Set();
+          for (const df of filesToDelete) {
+            if (!df?.id || deletedIds.has(df.id)) continue;
+            deletedIds.add(df.id);
+            const okDel = await deleteAppDataFile(df.id);
+            if (okDel) compactedBatches++;
+          }
+        }
+      }
+    } catch (compactErr) {
+      console.warn('Drive auto-compaction deferred:', compactErr?.message || compactErr);
+    }
+
     CC.cfg.googleLastSyncAt = Date.now();
     CC.persistCfg();
 
@@ -5996,6 +6289,7 @@
       ok: true,
       status: pullRes.partialErrors?.length ? 'partial' : 'synced',
       email,
+      hasRemoteSecrets: Boolean(pullRes.hasRemoteSecrets || shouldUploadSecrets),
       stashCount: finalStashCount,
       mergedDuplicateCount: pullRes.mergedDuplicateCount || 0,
       discogsCopyCount: pullRes.discogsCopyCount || 0,

@@ -7,13 +7,13 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <title>Soft Spot — Physical Media Scanner</title>
-  <link rel="stylesheet" href="style.css?v=2.3.3" />
+  <link rel="stylesheet" href="style.css?v=2.4.0" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
 
 <header>
-  <div class="brand">📼 Soft Spot <span class="ver-tag">v2.3.3</span></div>
+  <div class="brand">📼 Soft Spot <span class="ver-tag">v2.4.0</span></div>
   <div class="status-pills">
     <span id="cloudPill" class="pill" title="Google Drive Cloud Sync" onclick="handleCloudPillClick()">Cloud: Off</span>
     <span id="aiPill" class="pill" title="Gemini Cloud AI status" onclick="switchView('settings')">Gemini: Off</span>
@@ -86,7 +86,7 @@
         <input id="nativeCamInput" class="hidden-file" type="file" accept="image/*" capture="environment" />
 
         <button class="btn btn-primary-scan" onclick="openCameraViewfinder('single')">
-          📷 Take Photos (3-Shot + Auto-UPC)
+          📷 Take Photos (Up to 8 + Auto-UPC)
         </button>
 
         <div class="btn-row">
@@ -98,10 +98,16 @@
           </button>
         </div>
 
-        <label class="inline-toggle-row">
-          <input id="scanAutoGradeChk" type="checkbox" onchange="toggleAutoGradeOnScan(this.checked)" />
-          <span>🏷️ Grade in one go <span class="muted-hint">(off = faster thrift scan)</span></span>
-        </label>
+        <div class="scan-toggles-grid">
+          <label class="inline-toggle-row">
+            <input id="scanAutoGradeChk" type="checkbox" onchange="toggleAutoGradeOnScan(this.checked)" />
+            <span>🏷️ Grade in one go <span class="muted-hint">(off = faster)</span></span>
+          </label>
+          <label class="inline-toggle-row">
+            <input id="scanSealedChk" type="checkbox" onchange="onScanSealedToggle(this.checked)" />
+            <span>🔒 Factory Sealed</span>
+          </label>
+        </div>
 
         <div id="stagedSummary" class="staged-box hidden">
           <div id="stagedUpcRow" class="hidden" style="margin-bottom:8px;"></div>
@@ -329,21 +335,27 @@
       </div>
 
       <button id="btnWrongPressing" class="link-toggle hidden" onclick="toggleCandidatesPanel()">
-        Wrong pressing? View all Discogs matches ▾
+        ⚖️ Compare Finalists ▾
       </button>
-      <button type="button" class="link-toggle" style="margin-top:2px;" onclick="openManualModal('id')">
-        🔗 Load Discogs URL / Edit Info (keeps photos) ▾
-      </button>
+      <div class="insp-helper-links">
+        <button type="button" class="link-toggle" style="margin-top:0; flex:1;" onclick="openManualModal('id')">
+          🔗 Paste URL / ID ▾
+        </button>
+        <a id="inspDiscogsSearchLink" class="link-toggle hidden" style="margin-top:0; flex:1; text-decoration:none;" href="https://www.discogs.com/search/?type=release" target="_blank" rel="noopener">
+          🌐 Search on Discogs.com ↗
+        </a>
+      </div>
     </div>
 
     <!-- Discogs Candidates -->
     <div id="candidatesCard" class="card hidden">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
-        <h3 style="margin:0;">Discogs Matches (<span id="candCount">0</span>)</h3>
+        <h3 style="margin:0;">Discogs Finalists (<span id="candCount">0</span>)</h3>
         <button id="btnManualDetective" class="btn btn-purple btn-sm" onclick="runVariantDetective()">🕵️ Re-Verify</button>
       </div>
       <div id="candOverflowBar" class="hidden" style="margin-bottom:10px;"></div>
       <div id="candidatesList"></div>
+      <div id="candElimToggleWrap" class="hidden" style="margin-top:8px;"></div>
     </div>
   </section>
 
@@ -429,6 +441,10 @@
         <div id="googleSyncSummary" style="font-size:0.82rem; color:var(--muted); margin-bottom:10px;">Not connected. Tap Connect Google Drive to sign in and pull your cloud profile.</div>
         <div id="googleAccountMismatchBox" class="alert-box alert-dup hidden" style="margin-bottom:10px;"></div>
         <div id="googleConflictsBox" class="alert-box alert-other-pressing hidden" style="margin-bottom:10px;"></div>
+        <div id="googleRemoteSecretsBanner" class="alert-box alert-other-pressing hidden" style="margin-bottom:10px;">
+          <div style="margin-bottom:8px;">🔑 Saved API keys were found in your private Google Drive appDataFolder.</div>
+          <button id="btnLoadCloudSecrets" type="button" class="btn btn-green btn-sm" style="width:100%;" onclick="loadRemoteSecretsFromUI()">🔑 Cloud API Keys Found — Load &amp; Enable Key Sync</button>
+        </div>
 
         <div style="margin-bottom:10px;">
           <button id="btnGoogleSignIn" type="button" class="btn btn-green btn-sm" style="width:100%;" onclick="googleConnectAndLoad()">☁️ Connect Google Drive</button>
@@ -463,9 +479,9 @@
             <div class="inline-guide">
               <strong>Self-Hosting Setup (strictly sandboxed <code>drive.appdata</code> scope):</strong>
               <ol style="margin:6px 0 0; padding-left:18px;">
-                <li>Open <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener">Google Cloud Console ↗</a> → create/select a project → enable <strong>Google Drive API</strong>.</li>
-                <li>Open <strong>OAuth consent screen</strong> → <strong>Credentials</strong> → <strong>Create OAuth Client ID</strong> → <strong>Web application</strong>.</li>
-                <li>Add your exact <strong>Authorized JavaScript Origin</strong> below, paste your custom Client ID (or leave blank to use Soft Spot's built-in Client ID), and tap <strong>Connect Google Drive</strong>.</li>
+                <li>Copy your exact <strong>Authorized JavaScript Origin</strong> below first.</li>
+                <li>In Google Cloud Console, enable <strong>Google Drive API</strong>, create a <strong>Web application</strong> OAuth Client ID, paste your Origin, and copy the Client ID back here.</li>
+                <li>Open <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener">Google Cloud Console ↗</a></li>
               </ol>
             </div>
 
@@ -492,18 +508,25 @@
       </summary>
       <div class="acc-body">
         <div class="inline-guide">
-          <strong>Gemini Cloud Setup:</strong> Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey ↗</a> → <strong>Create API Key</strong> → paste below. Keys stay strictly in your browser (or your private Drive appDataFolder if Cloud Sync is enabled).
+          <strong>Gemini Cloud Setup:</strong> 1. Create &amp; copy a free API key from Google AI Studio → 2. Paste it below &amp; tap <strong>Save Key</strong> + <strong>Test Gemini</strong> → 3. <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Open Google AI Studio ↗</a>
         </div>
-        <div style="margin-bottom:10px;">
+
+        <div class="sub-panel" style="margin-bottom:12px;">
           <label class="field-label">Gemini API Key</label>
           <div class="secret-field">
             <input id="cfgGeminiKey" class="secret-input" type="text" placeholder="AIza..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" oninput="updateSettingsDirtyButtons()" />
             <button type="button" class="btn btn-secondary btn-sm secret-toggle-btn" onclick="toggleSecretField('cfgGeminiKey', this)">Show</button>
           </div>
+          <div class="btn-row" style="margin-top:8px;">
+            <button id="btnSaveGemini" type="button" class="btn btn-sm" onclick="saveSettings(false, 'gemini')" disabled>Save Key</button>
+            <button id="btnTestGemini" type="button" class="btn btn-secondary btn-sm" onclick="testAiConnection()">🧪 Test Gemini</button>
+          </div>
+          <div id="aiStatusBadge" style="font-size:0.82rem; font-weight:700; margin-top:6px;"></div>
         </div>
+
         <div style="margin-bottom:10px;">
           <label class="field-label">Gemini Model</label>
-          <select id="cfgGeminiModel" onchange="updateSettingsDirtyButtons()">
+          <select id="cfgGeminiModel" onchange="autoSavePreference('gemini')">
             <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Free Tier ~500/day)</option>
             <option value="gemini-3.8-flash">gemini-3.8-flash (Sharpest OCR &amp; Grading)</option>
             <option value="gemini-3.6-flash">gemini-3.6-flash (Balanced)</option>
@@ -516,14 +539,14 @@
             <div style="font-size:0.9rem; font-weight:600;">🔊 Auto-Play 30s Test Song</div>
             <div style="font-size:0.76rem; color:var(--muted);">Plays a 30s clip in the floating bar without interrupting Spotify</div>
           </div>
-          <input id="cfgAutoPlay" type="checkbox" style="width:22px; height:22px;" onchange="updateSettingsDirtyButtons()" />
+          <input id="cfgAutoPlay" type="checkbox" style="width:22px; height:22px;" onchange="autoSavePreference('gemini')" />
         </div>
         <div class="toggle-row">
           <div>
             <div style="font-size:0.9rem; font-weight:600;">🕵️ Auto Zero-Guessing Verification</div>
             <div style="font-size:0.76rem; color:var(--muted);">Fast Top-15 sweep + [r=ID] siblings, Hard Format Gate, optional Deep Search for remaining pressings</div>
           </div>
-          <input id="cfgAutoDetective" type="checkbox" style="width:22px; height:22px;" onchange="updateSettingsDirtyButtons()" />
+          <input id="cfgAutoDetective" type="checkbox" style="width:22px; height:22px;" onchange="autoSavePreference('gemini')" />
         </div>
         <div class="toggle-row">
           <div>
@@ -537,11 +560,11 @@
             <div style="font-size:0.9rem; font-weight:600;">✂️ Auto-crop uploaded &amp; scanned photos</div>
             <div style="font-size:0.76rem; color:var(--muted);">Uses Gemini Vision to tightly frame media &amp; upright spines immediately on upload/capture</div>
           </div>
-          <input id="cfgAutoCropPhotos" type="checkbox" style="width:22px; height:22px;" onchange="saveSettings(false, 'gemini')" />
+          <input id="cfgAutoCropPhotos" type="checkbox" style="width:22px; height:22px;" onchange="autoSavePreference('gemini')" />
         </div>
-        <div style="margin:8px 0 6px;">
+        <div style="margin:8px 0 0;">
           <label class="field-label" for="cfgPhotoQuality">Photo Save Resolution</label>
-          <select id="cfgPhotoQuality" onchange="saveSettings(false, 'gemini')">
+          <select id="cfgPhotoQuality" onchange="autoSavePreference('gemini')">
             <option value="low">Low (800px — smallest storage)</option>
             <option value="medium">Medium — 1200px (Recommended)</option>
             <option value="high">High (1600px)</option>
@@ -549,11 +572,6 @@
             <option value="raw">Raw (Original — untouched full size)</option>
           </select>
         </div>
-        <div class="btn-row" style="margin-top:10px;">
-          <button id="btnSaveGemini" type="button" class="btn btn-sm" onclick="saveSettings(false, 'gemini')" disabled>Save Settings</button>
-          <button type="button" class="btn btn-secondary btn-sm" onclick="testAiConnection()">🧪 Test Gemini</button>
-        </div>
-        <div id="aiStatusBadge" style="font-size:0.82rem; font-weight:700; margin-top:6px;"></div>
       </div>
     </details>
 
@@ -565,15 +583,20 @@
       </summary>
       <div class="acc-body">
         <div class="inline-guide">
-          <strong>Setup:</strong> Open <a href="https://www.discogs.com/settings/developers" target="_blank" rel="noopener">discogs.com/settings/developers ↗</a> → <strong>Generate new token</strong> → paste below &amp; tap <strong>Verify</strong>.
+          <strong>Discogs Setup:</strong> 1. Generate &amp; copy a Personal Access Token → 2. Paste it below &amp; tap <strong>Save Token</strong> + <strong>Verify &amp; Load Folders</strong> → 3. <a href="https://www.discogs.com/settings/developers" target="_blank" rel="noopener">Open Discogs Developers ↗</a>
         </div>
-        <div style="margin-bottom:8px;">
+
+        <div class="sub-panel" style="margin-bottom:12px;">
           <label class="field-label">Discogs Personal Access Token</label>
           <div class="secret-field">
             <input id="cfgDiscogsToken" class="secret-input" type="text" placeholder="Paste personal access token" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" oninput="updateSettingsDirtyButtons()" />
             <button type="button" class="btn btn-secondary btn-sm secret-toggle-btn" onclick="toggleSecretField('cfgDiscogsToken', this)">Show</button>
           </div>
-          <div id="discogsUserBadge" style="font-size:0.8rem; color:var(--green); font-weight:700; margin-top:5px;"></div>
+          <div class="btn-row" style="margin-top:8px;">
+            <button id="btnSaveDiscogs" type="button" class="btn btn-sm" onclick="saveSettings(false, 'discogs')" disabled>Save Token</button>
+            <button id="btnVerifyDiscogs" type="button" class="btn btn-secondary btn-sm" onclick="verifyDiscogsAccount()">🔗 Verify &amp; Load Folders</button>
+          </div>
+          <div id="discogsUserBadge" style="font-size:0.8rem; color:var(--green); font-weight:700; margin-top:6px;"></div>
         </div>
 
         <div class="sub-panel" style="margin-bottom:10px;">
@@ -589,7 +612,7 @@
         <div style="margin-bottom:10px;">
           <label class="field-label" for="cfgDiscogsFolder">Target Discogs Folder</label>
           <div class="btn-row" style="margin-top:0; align-items:stretch;">
-            <select id="cfgDiscogsFolder" onchange="updateSettingsDirtyButtons()">
+            <select id="cfgDiscogsFolder" onchange="autoSavePreference('discogs')">
               <option value="auto">✨ Auto-Match by Format</option>
               <option value="1">Uncategorized (Default)</option>
             </select>
@@ -599,7 +622,7 @@
         <div class="field-grid" style="margin-bottom:10px;">
           <div>
             <label class="field-label">Home Country Bias</label>
-            <select id="cfgHomeCountry" onchange="updateSettingsDirtyButtons()">
+            <select id="cfgHomeCountry" onchange="autoSavePreference('discogs')">
               <option value="US">US (United States)</option>
               <option value="Canada">Canada</option>
               <option value="UK">UK</option>
@@ -610,7 +633,7 @@
           </div>
           <div>
             <label class="field-label">High-Value Alert (USD $)</label>
-            <input id="cfgThreshold" type="number" min="1" step="1" value="20" oninput="updateSettingsDirtyButtons()" />
+            <input id="cfgThreshold" type="number" min="1" step="1" value="20" onchange="autoSavePreference('discogs')" />
           </div>
         </div>
         <div class="toggle-row">
@@ -618,15 +641,11 @@
             <div style="font-size:0.9rem; font-weight:600;">Fetch VG+ Seller Price Suggestions</div>
             <div style="font-size:0.76rem; color:var(--muted);">Requires Discogs Seller Settings enabled on your account</div>
           </div>
-          <input id="cfgFetchVg" type="checkbox" style="width:22px; height:22px;" onchange="updateSettingsDirtyButtons()" />
+          <input id="cfgFetchVg" type="checkbox" style="width:22px; height:22px;" onchange="autoSavePreference('discogs')" />
         </div>
         <div class="toggle-row">
           <span style="font-size:0.9rem; font-weight:600;">Voice Readback (Speech)</span>
-          <input id="cfgVoice" type="checkbox" style="width:22px; height:22px;" onchange="updateSettingsDirtyButtons()" />
-        </div>
-        <div class="btn-row" style="margin-top:10px;">
-          <button id="btnSaveDiscogs" type="button" class="btn btn-sm" onclick="saveSettings(false, 'discogs')" disabled>Save Settings</button>
-          <button type="button" class="btn btn-secondary btn-sm" onclick="verifyDiscogsAccount()">🔗 Verify &amp; Load Folders</button>
+          <input id="cfgVoice" type="checkbox" style="width:22px; height:22px;" onchange="autoSavePreference('discogs')" />
         </div>
       </div>
     </details>
@@ -662,17 +681,20 @@
         <!-- Spotify Local Zero-AI Exact Matching -->
         <div class="sub-panel" style="margin-bottom:12px;">
           <div style="font-weight:800; font-size:0.88rem; margin-bottom:4px;">🟢 Spotify Local Library Sync (Zero-AI Exact Matcher)</div>
-          <p style="font-size:0.78rem; margin-bottom:8px;">
-            Syncing Spotify stores your artists &amp; songs locally on this device for instant, zero-AI exact matches on every scan. Create an app at <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener" style="color:#60a5fa; font-weight:700;">developer.spotify.com/dashboard ↗</a> (check <strong>only Web API</strong>) and paste the Redirect URI below.
-          </p>
-          <div style="margin-bottom:8px;">
-            <label class="field-label">Spotify Client ID</label>
-            <input id="cfgSpotifyClientId" type="text" placeholder="32-char Client ID" onchange="saveSettings(true, 'music')" />
+          <div class="inline-guide" style="margin-bottom:8px; background:var(--card);">
+            <strong>Spotify Premium Setup</strong> (You are NOT building an app—Spotify just requires clicking <em>Create app</em> to get a Client ID): 1. Copy your Redirect URI below → 2. Paste it into Spotify Dashboard (check <strong>only Web API</strong>), copy the Client ID back &amp; tap <strong>Save Client ID</strong> → 3. <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Open Spotify Dashboard ↗</a>
           </div>
           <label class="field-label">Your Exact Redirect URI</label>
-          <div class="code-copy">
+          <div class="code-copy" style="margin-bottom:10px;">
             <span id="redirectUriText" style="flex:1;"></span>
-            <button class="btn btn-secondary btn-sm" onclick="copyRedirectUri()">Copy</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="copyRedirectUri()">Copy</button>
+          </div>
+          <div style="margin-bottom:8px;">
+            <label class="field-label">Spotify Client ID</label>
+            <div class="secret-field">
+              <input id="cfgSpotifyClientId" type="text" placeholder="32-char Client ID" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" oninput="updateSettingsDirtyButtons()" />
+              <button id="btnSaveSpotifyClientId" type="button" class="btn btn-sm secret-toggle-btn" onclick="saveSettings(false, 'music')" disabled>Save Client ID</button>
+            </div>
           </div>
 
           <div id="spotifySummary" style="font-size:0.82rem; color:var(--spotify); font-weight:700; margin:10px 0 6px;">Active profile: Not synced yet.</div>
@@ -683,7 +705,7 @@
             <button id="btnSyncSpotifyFull" type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="startSpotifyAuth('full')">🎧 Sync Full Library</button>
           </div>
           <div style="font-size:0.74rem; color:var(--muted); margin-bottom:10px;">
-            <strong>Sync Full Library</strong> includes Liked Songs, saved albums, top artists and tracks, and accessible playlists.
+            <strong>Sync Full Library</strong> includes Liked Songs, saved albums, top artists and tracks, and accessible playlists. Spotify API is ONLY contacted when you tap Sync or Resume.
           </div>
 
           <div class="spotify-resume-card">
@@ -692,30 +714,30 @@
           </div>
 
           <details style="margin-top:10px;">
-            <summary style="font-size:0.8rem;">Optional: Merge Exportify CSV (for playlists made by others)</summary>
-            <p style="margin-top:6px; font-size:0.78rem;">Export any playlist at <strong>exportify.net</strong> and import the CSV here.</p>
+            <summary style="font-size:0.8rem;">Spotify Free / Exportify CSV Import (no Premium needed)</summary>
+            <p style="margin-top:6px; font-size:0.78rem;">1. Export your playlists at <strong>exportify.net</strong> (unzip first if you click Export All) → 2. Select any <code>.csv</code> file below → 3. <a href="https://exportify.net" target="_blank" rel="noopener" style="color:var(--accent); font-weight:700;">Open exportify.net ↗</a></p>
             <input id="csvImportInput" type="file" accept=".csv" onchange="importExportifyCSV(this.files[0])" />
           </details>
         </div>
 
         <div class="settings-subsection">
           <div style="font-weight:800; font-size:0.88rem; margin-bottom:4px;">▲ Mini-Player "Open In" Platforms</div>
-          <p style="font-size:0.78rem; margin-bottom:6px;">Only shows platforms toggled ON here <em>and</em> where the song is actually available (Apple Music &amp; Deezer need zero API keys).</p>
+          <p style="font-size:0.78rem; margin-bottom:6px;">Only shows platforms toggled ON here <em>and</em> where the song is actually available (Apple Music, Deezer &amp; Spotify links need zero API keys).</p>
           <div class="toggle-row">
-            <span style="font-size:0.88rem; font-weight:600;">Spotify (exact track check via your login)</span>
-            <input id="cfgShowSpotify" type="checkbox" style="width:22px; height:22px;" onchange="saveSettings(true, 'music')" />
+            <span style="font-size:0.88rem; font-weight:600;">Spotify (keyless search link)</span>
+            <input id="cfgShowSpotify" type="checkbox" style="width:22px; height:22px;" onchange="autoSavePreference('music')" />
           </div>
           <div class="toggle-row">
             <span style="font-size:0.88rem; font-weight:600;">Apple Music (keyless live check)</span>
-            <input id="cfgShowApple" type="checkbox" style="width:22px; height:22px;" onchange="saveSettings(true, 'music')" />
+            <input id="cfgShowApple" type="checkbox" style="width:22px; height:22px;" onchange="autoSavePreference('music')" />
           </div>
           <div class="toggle-row">
             <span style="font-size:0.88rem; font-weight:600;">Deezer (keyless live check)</span>
-            <input id="cfgShowDeezer" type="checkbox" style="width:22px; height:22px;" onchange="saveSettings(true, 'music')" />
+            <input id="cfgShowDeezer" type="checkbox" style="width:22px; height:22px;" onchange="autoSavePreference('music')" />
           </div>
           <div class="toggle-row">
             <span style="font-size:0.88rem; font-weight:600;">YouTube (always-available fallback)</span>
-            <input id="cfgShowYoutube" type="checkbox" style="width:22px; height:22px;" onchange="saveSettings(true, 'music')" />
+            <input id="cfgShowYoutube" type="checkbox" style="width:22px; height:22px;" onchange="autoSavePreference('music')" />
           </div>
         </div>
       </div>
@@ -779,17 +801,24 @@
           <button class="btn btn-secondary btn-sm" style="width:100%;" onclick="exportJSON()">⬇️ Export JSON</button>
           <button class="btn btn-secondary btn-sm" style="width:100%;" onclick="document.getElementById('jsonRestoreInput').click()">⬆️ Restore JSON</button>
         </div>
-        <button class="btn btn-secondary btn-sm" style="width:100%; margin-bottom:12px;" onclick="exportCSV()">📄 Export Stash as CSV</button>
+        <button class="btn btn-secondary btn-sm" style="width:100%; margin-bottom:8px;" onclick="exportCSV()">📄 Export Stash as CSV</button>
+        <button type="button" class="btn btn-secondary btn-sm" style="width:100%; margin-bottom:12px;" onclick="openOnboardingWizard(0)">🧭 Re-run Setup Guide</button>
         <input id="jsonRestoreInput" class="hidden-file" type="file" accept=".json" onchange="importJSON(this.files[0])" />
 
-        <div class="inline-guide" style="margin-bottom:0;">
+        <div class="inline-guide" style="margin-bottom:10px;">
           <strong>Workflow Tips:</strong>
           <ol style="margin:6px 0 0; padding-left:18px;">
-            <li><strong>3-Shot Camera + Auto-UPC:</strong> Snap Front + Side A → flip → Back + Side B → optional Spine (auto-crops horizontally for your Stash Spine Shelf), then tap <strong>🔍 Finish &amp; Search</strong>.</li>
+            <li><strong>Up to 8 Photos + Auto-UPC:</strong> Snap Front → Back → Spine (or Vinyl Label A &amp; Label B + Extras), or toggle <strong>🔒 Factory Sealed</strong> for shrink-wrapped items, then tap <strong>🔍 Finish &amp; Search</strong>.</li>
             <li><strong>Interactive Pile Scan:</strong> Snapping or uploading a shelf auto-analyzes immediately with 3072px ultra-high detail, rotated polygon highlights, and pinch-zoom.</li>
             <li><strong>Currency-Aware Value Alerts:</strong> Non-USD prices are converted to approximate USD before triggering High-Value alerts.</li>
-            <li><strong>Safe Discogs Swaps:</strong> Swapping pressings adds the new copy, syncs fields, and saves locally before removing the old copy.</li>
+            <li><strong>Safe Discogs Swaps &amp; Multi-Copy Support:</strong> Add Copy #2/#3 of the same release cleanly, or swap pressings safely with durable recovery.</li>
           </ol>
+        </div>
+
+        <div class="legal-links-bar">
+          <a href="./privacy.html" target="_blank" rel="noopener">Privacy Policy</a>
+          <span>·</span>
+          <a href="./terms.html" target="_blank" rel="noopener">Terms of Service</a>
         </div>
       </div>
     </details>
@@ -1004,9 +1033,167 @@
   <button class="nav-btn" data-view="settings" onclick="switchView('settings')"><span class="ico">⚙️</span>Settings</button>
 </nav>
 
+<!-- First-Run Welcome & Gated Setup Wizard Modal -->
+<div id="onboardingModal" class="modal-backdrop onboarding-backdrop hidden">
+  <div class="modal-box onboarding-box">
+    <div id="obTopBar" class="ob-top-bar hidden">
+      <span id="obStepLabel" class="ob-step-label">STEP 1 OF 4</span>
+      <div class="ob-progress-track"><div id="obProgressFill" class="ob-progress-fill"></div></div>
+    </div>
+
+    <!-- Slide 0: Minimalist Welcome -->
+    <div id="obSlide0" class="ob-slide">
+      <div class="ob-kicker">📼 SOFT SPOT v2.4.0</div>
+      <h2 class="ob-title">Physical Media Scanner &amp; Catalog</h2>
+      <p class="ob-lead">
+        Snap photos → verify the exact pressing → check real Discogs value &amp; personal taste → catalog straight to your Stash &amp; Discogs.
+      </p>
+      <div class="ob-callout">
+        <strong>5–10 minute one-time setup</strong> — read each step carefully, then you're set for good.
+      </div>
+      <div class="ob-btn-stack">
+        <button type="button" class="btn btn-green" onclick="obGoStep(1)">▶ Start Setup</button>
+        <button type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="finishOnboardingWizard(true)">Skip to App</button>
+      </div>
+      <div class="legal-links-bar" style="margin-top:12px;">
+        <a href="./privacy.html" target="_blank" rel="noopener">Privacy Policy</a>
+        <span>·</span>
+        <a href="./terms.html" target="_blank" rel="noopener">Terms of Service</a>
+      </div>
+    </div>
+
+    <!-- Step 1: Google Drive Cloud Sync (Optional) -->
+    <div id="obSlide1" class="ob-slide hidden">
+      <h3 class="ob-step-title">1. ☁️ Google Drive Cloud Sync <span class="badge badge-mono" style="margin:0;">Optional</span></h3>
+      <p class="ob-desc">
+        Keep your Stash, photos, and Taste Profile synced across phone &amp; PC using strictly private <code>drive.appdata</code> storage. Returning user? Connecting checks for saved keys automatically.
+      </p>
+      <button id="obBtnConnectDrive" type="button" class="btn btn-green" style="margin-bottom:8px;" onclick="obConnectGoogleDrive()">☁️ Connect Google Drive</button>
+      <div id="obDriveStatus" class="ob-status-line"></div>
+      <div id="obRemoteSecretsBox" class="ob-callout ob-callout-green hidden">
+        <div style="margin-bottom:8px; font-weight:700;">Saved API keys detected on Google Drive!</div>
+        <button id="obBtnLoadSecretsFinish" type="button" class="btn btn-green btn-sm" style="width:100%;" onclick="obLoadSavedKeysAndFinish()">🔑 Load Saved Keys &amp; Finish</button>
+      </div>
+      <div class="ob-nav-row">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="obGoStep(0)">← Back</button>
+        <button id="obStep1NextBtn" type="button" class="btn btn-sm" onclick="obGoStep(2)">Skip for Now →</button>
+      </div>
+    </div>
+
+    <!-- Step 2: Gemini AI (Required) -->
+    <div id="obSlide2" class="ob-slide hidden">
+      <h3 class="ob-step-title">2. 🤖 Gemini AI <span class="badge badge-yellow" style="margin:0;">Required</span></h3>
+      <div class="ob-steps-box">
+        1. Create &amp; copy a free API key from Google AI Studio → 2. Paste it below &amp; tap <strong>Save &amp; Test Gemini</strong> → 3. <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Open Google AI Studio ↗</a>
+      </div>
+      <label class="field-label">Gemini API Key</label>
+      <div class="secret-field" style="margin-bottom:8px;">
+        <input id="obGeminiKey" class="secret-input" type="text" placeholder="AIza..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" oninput="obOnGeminiInput()" />
+        <button type="button" class="btn btn-secondary btn-sm secret-toggle-btn" onclick="toggleSecretField('obGeminiKey', this)">Show</button>
+      </div>
+      <button id="obBtnTestGemini" type="button" class="btn btn-secondary" onclick="obSaveAndTestGemini()">Save &amp; Test Gemini</button>
+      <div id="obGeminiStatus" class="ob-status-line"></div>
+      <div class="ob-nav-row">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="obGoStep(1)">← Back</button>
+        <button id="obStep2NextBtn" type="button" class="btn btn-green btn-sm" onclick="obGoStep(3)" disabled>Next →</button>
+      </div>
+    </div>
+
+    <!-- Step 3: Discogs (Required) -->
+    <div id="obSlide3" class="ob-slide hidden">
+      <h3 class="ob-step-title">3. 💿 Discogs Account <span class="badge badge-yellow" style="margin:0;">Required</span></h3>
+      <div class="ob-steps-box">
+        1. Generate &amp; copy a Personal Access Token → 2. Paste it below &amp; tap <strong>Save &amp; Verify Discogs</strong> → 3. <a href="https://www.discogs.com/settings/developers" target="_blank" rel="noopener">Open Discogs Developers ↗</a>
+      </div>
+      <label class="field-label">Discogs Personal Access Token</label>
+      <div class="secret-field" style="margin-bottom:8px;">
+        <input id="obDiscogsToken" class="secret-input" type="text" placeholder="Paste personal access token" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" oninput="obOnDiscogsInput()" />
+        <button type="button" class="btn btn-secondary btn-sm secret-toggle-btn" onclick="toggleSecretField('obDiscogsToken', this)">Show</button>
+      </div>
+      <button id="obBtnVerifyDiscogs" type="button" class="btn btn-secondary" onclick="obSaveAndVerifyDiscogs()">Save &amp; Verify Discogs</button>
+      <div id="obDiscogsStatus" class="ob-status-line"></div>
+      <div class="ob-nav-row">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="obGoStep(2)">← Back</button>
+        <button id="obStep3NextBtn" type="button" class="btn btn-green btn-sm" onclick="obGoStep(4)" disabled>Next →</button>
+      </div>
+    </div>
+
+    <!-- Step 4: Taste Profile & Spotify (Optional / Branching) -->
+    <div id="obSlide4" class="ob-slide hidden">
+      <h3 class="ob-step-title">4. 🎧 Taste Profile &amp; Spotify <span class="badge badge-mono" style="margin:0;">Optional</span></h3>
+
+      <div id="obSpotifyQ1" class="ob-branch-card">
+        <div style="font-weight:800; font-size:0.88rem; margin-bottom:8px;">Do you have a Spotify account?</div>
+        <div class="btn-row" style="margin-top:0;">
+          <button type="button" class="btn btn-spotify btn-sm" onclick="obChooseHasSpotify(true)">Yes</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="obChooseHasSpotify(false)">No</button>
+        </div>
+      </div>
+
+      <div id="obSpotifyQ2" class="ob-branch-card hidden">
+        <div style="font-weight:800; font-size:0.88rem; margin-bottom:8px;">Do you have Spotify Premium?</div>
+        <div class="btn-row" style="margin-top:0;">
+          <button type="button" class="btn btn-spotify btn-sm" onclick="obChooseSpotifyPremium(true)">Yes — Premium</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="obChooseSpotifyPremium(false)">No — Free</button>
+        </div>
+      </div>
+
+      <!-- Branch A: Spotify Premium -->
+      <div id="obBranchPremium" class="ob-branch-card hidden">
+        <div class="ob-steps-box" style="margin-bottom:8px;">
+          <strong>You are NOT building an app</strong>—Spotify just requires clicking <em>Create app</em> to get a Client ID.<br />
+          1. Copy Redirect URI below → 2. Paste into Spotify Dashboard (check <strong>Web API</strong> only) &amp; paste Client ID below → 3. <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Open Spotify Dashboard ↗</a>
+        </div>
+        <div class="code-copy" style="margin-bottom:8px;">
+          <span id="obRedirectUriText" style="flex:1;"></span>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="copyRedirectUri()">Copy</button>
+        </div>
+        <div class="secret-field" style="margin-bottom:8px;">
+          <input id="obSpotifyClientId" type="text" placeholder="32-char Spotify Client ID" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+          <button type="button" class="btn btn-sm secret-toggle-btn" onclick="obSaveSpotifyClientId()">Save</button>
+        </div>
+        <button type="button" class="btn btn-spotify btn-sm" style="width:100%;" onclick="obStartSpotifyLiked()">💚 Sync Liked Songs Now</button>
+        <div id="obPremiumStatus" class="ob-status-line"></div>
+      </div>
+
+      <!-- Branch B: Spotify Free (Exportify CSV) -->
+      <div id="obBranchFree" class="ob-branch-card hidden">
+        <div class="ob-steps-box" style="margin-bottom:8px;">
+          <strong>Spotify Free — Fast CSV Import:</strong><br />
+          1. Export your playlist(s) at <strong>exportify.net</strong> (<em>unzip first if clicking Export All</em>) → 2. Pick a <code>.csv</code> file below &amp; tap <strong>Auto-Draft Profile</strong> → 3. <a href="https://exportify.net" target="_blank" rel="noopener">Open exportify.net ↗</a>
+        </div>
+        <input id="obCsvImportInput" type="file" accept=".csv" style="margin-bottom:8px;" onchange="obImportExportifyCsv(this.files[0])" />
+        <button id="obBtnAutoDraft" type="button" class="btn btn-purple btn-sm" style="width:100%;" onclick="obAutoDraftTaste()">🧠 Auto-Draft Profile</button>
+        <div id="obFreeStatus" class="ob-status-line"></div>
+      </div>
+
+      <!-- Branch C: No Spotify (Direct Taste Profile & Soft Spots) -->
+      <div id="obBranchNoSpotify" class="ob-branch-card hidden">
+        <div style="margin-bottom:8px;">
+          <label class="field-label">Your Taste Profile</label>
+          <textarea id="obTasteDna" rows="3" placeholder="Favorite genres, bands, eras, production styles..."></textarea>
+        </div>
+        <div>
+          <label class="field-label">Soft Spots &amp; Niche Pockets</label>
+          <textarea id="obSoftSpots" rows="2" placeholder="Italo disco, 80s soundtracks, vaporwave, city pop..."></textarea>
+        </div>
+      </div>
+
+      <div id="obSwitchBranchRow" class="hidden" style="margin-top:6px;">
+        <button type="button" class="link-toggle" style="margin-top:0; padding:4px; font-size:0.76rem;" onclick="obResetTasteBranch()">↺ Choose a different Taste / Spotify option</button>
+      </div>
+
+      <div class="ob-nav-row">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="obGoStep(3)">← Back</button>
+        <button id="obFinishBtn" type="button" class="btn btn-green btn-sm" onclick="finishOnboardingWizard(false)">✅ Finish Setup</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast"></div>
 
-<script src="apis.js?v=2.3.3"></script>
-<script src="app.js?v=2.3.3"></script>
+<script src="apis.js?v=2.4.0"></script>
+<script src="app.js?v=2.4.0"></script>
 </body>
 </html>

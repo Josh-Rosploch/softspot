@@ -15,10 +15,13 @@
 
   const SILENT_WAV = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
   const VOICE_BTN_IDLE = '🎤 AI Voice Re-Grade';
+  const MAX_SCAN_PHOTOS = 8;
   const VERIFY_INITIAL_LIMIT = 15;
   const VERIFY_DEEP_BATCH = 25;
   const PENDING_DISCOGS_KEY = 'cratecheck_pending_discogs_v1';
   const STASH_SORT_KEY = 'cratecheck_stash_sort_v1';
+  const ONBOARDING_DONE_KEY = 'cratecheck_onboarding_done_v1';
+  const TASTE_CACHE_VER = 'v240';
   const RAW_EXT_RX = /\.(arw|dng|cr2|cr3|nef|nrw|orf|raf|rw2|pef|srw|raw)$/i;
   const RAW_MIME_RX = /(raw|x-sony-arw|x-canon-cr2|x-nikon-nef|x-adobe-dng)/i;
 
@@ -50,6 +53,16 @@
   let cloudFollowupNeeded = false;
   let cloudAccountMismatch = null;
   let cloudEmptyAwaitingPublish = false;
+  let hasRemoteCloudSecrets = false;
+  let scanManualSealed = false;
+  let broadSearchPending = false;
+  let lastSearchContext = null;
+  let showEliminatedCandidates = false;
+  let obCurrentStep = 0;
+  let obGeminiVerified = false;
+  let obDiscogsVerified = false;
+  const activeGuardedButtons = new WeakSet();
+  const activeGuardedKeys = new Set();
   let activeDiscogsRefreshPromise = null;
   let activeDiscogsRefreshAccount = '';
   const DISCOGS_FRESH_MS = 5 * 60 * 1000;
@@ -191,13 +204,87 @@
     return arr;
   }
 
+  // Reusable global async button spam-protection guard
+  async function runButtonGuarded(btnOrId, busyLabel, asyncFn) {
+    const btn = typeof btnOrId === 'string' ? document.getElementById(btnOrId) : btnOrId;
+    const key = typeof btnOrId === 'string' ? `id:${btnOrId}` : '';
+    if (btn && activeGuardedButtons.has(btn)) return null;
+    if (key && activeGuardedKeys.has(key)) return null;
+    if (btn) activeGuardedButtons.add(btn);
+    if (key) activeGuardedKeys.add(key);
+
+    const prevText = btn ? btn.textContent : '';
+    const prevDisabled = btn ? btn.disabled : false;
+    if (btn) {
+      btn.disabled = true;
+      if (busyLabel) btn.textContent = busyLabel;
+    }
+    try {
+      return await asyncFn();
+    } finally {
+      if (btn) {
+        activeGuardedButtons.delete(btn);
+        if (busyLabel && btn.textContent === busyLabel) {
+          btn.textContent = prevText;
+        }
+        btn.disabled = prevDisabled;
+      }
+      if (key) activeGuardedKeys.delete(key);
+    }
+  }
+
+  function formatPhotoRoleLabel(role, slotKey = 'extra', extraIdx = 0) {
+    const r = String(role || '').trim().toLowerCase();
+    if (r === 'front') return 'FRONT';
+    if (r === 'back') return 'BACK';
+    if (r === 'spine') return 'SPINE';
+    if (r === 'label_a') return 'LABEL A';
+    if (r === 'label_b') return 'LABEL B';
+    if (r === 'disc') return 'DISC';
+    if (slotKey === 'front') return 'FRONT';
+    if (slotKey === 'back') return 'BACK';
+    if (slotKey === 'spine') return 'SPINE';
+    return extraIdx > 0 ? `EXTRA ${extraIdx + 1}` : 'EXTRA';
+  }
+
+  function formatPhotoRoleTag(role, slotKey = 'extra', extraIdx = 0) {
+    const r = String(role || '').trim().toLowerCase();
+    if (r === 'front') return '[Front]';
+    if (r === 'back') return '[Back]';
+    if (r === 'spine') return '[Spine]';
+    if (r === 'label_a') return '[Label A]';
+    if (r === 'label_b') return '[Label B]';
+    if (r === 'disc') return '[Disc]';
+    if (slotKey === 'front') return '[Front]';
+    if (slotKey === 'back') return '[Back]';
+    if (slotKey === 'spine') return '[Spine]';
+    return `[Extra ${Math.max(1, extraIdx + 1)}]`;
+  }
+
   function getStagedSlotEntries() {
     const out = [];
-    if (stagedSlots.front) out.push({ slotKey: 'front', extraIdx: -1, label: 'FRONT', tag: '[Front]', photo: stagedSlots.front });
-    if (stagedSlots.back) out.push({ slotKey: 'back', extraIdx: -1, label: 'BACK', tag: '[Back]', photo: stagedSlots.back });
-    if (stagedSlots.spine) out.push({ slotKey: 'spine', extraIdx: -1, label: 'SPINE', tag: '[Spine]', photo: stagedSlots.spine });
+    if (stagedSlots.front) {
+      const p = stagedSlots.front;
+      out.push({ slotKey: 'front', extraIdx: -1, label: formatPhotoRoleLabel(p.detectedRole, 'front', -1), tag: formatPhotoRoleTag(p.detectedRole, 'front', -1), photo: p });
+    }
+    if (stagedSlots.back) {
+      const p = stagedSlots.back;
+      out.push({ slotKey: 'back', extraIdx: -1, label: formatPhotoRoleLabel(p.detectedRole, 'back', -1), tag: formatPhotoRoleTag(p.detectedRole, 'back', -1), photo: p });
+    }
+    if (stagedSlots.spine) {
+      const p = stagedSlots.spine;
+      out.push({ slotKey: 'spine', extraIdx: -1, label: 'SPINE', tag: '[Spine]', photo: p });
+    }
     (stagedSlots.extras || []).forEach((p, i) => {
-      if (p) out.push({ slotKey: 'extra', extraIdx: i, label: i === 0 ? 'EXTRA' : `EXTRA ${i + 1}`, tag: `[Extra ${i + 1}]`, photo: p });
+      if (p) {
+        out.push({
+          slotKey: 'extra',
+          extraIdx: i,
+          label: formatPhotoRoleLabel(p.detectedRole, 'extra', i),
+          tag: formatPhotoRoleTag(p.detectedRole, 'extra', i),
+          photo: p
+        });
+      }
     });
     return out;
   }
@@ -206,10 +293,27 @@
     return (stagedSlots.front ? 1 : 0) + (stagedSlots.back ? 1 : 0) + (stagedSlots.spine ? 1 : 0) + (stagedSlots.extras || []).filter(Boolean).length;
   }
 
+  // Square-first staging: NEVER place an unconfirmed photo into the horizontal spine slot initially.
+  // Photos render as square tiles until Gemini confirms role === 'spine' or the user explicitly crops as a spine.
   function assignPhotoToFirstEmptySlot(pair) {
-    if (!stagedSlots.front) { stagedSlots.front = pair; syncStagedPhotosCompat(); return { slotKey: 'front', extraIdx: -1 }; }
-    if (!stagedSlots.back) { stagedSlots.back = pair; syncStagedPhotosCompat(); return { slotKey: 'back', extraIdx: -1 }; }
-    if (!stagedSlots.spine) { stagedSlots.spine = pair; syncStagedPhotosCompat(); return { slotKey: 'spine', extraIdx: -1 }; }
+    if (!stagedSlots.front) {
+      if (!pair.detectedRole) pair.detectedRole = 'front';
+      stagedSlots.front = pair;
+      syncStagedPhotosCompat();
+      return { slotKey: 'front', extraIdx: -1 };
+    }
+    if (!stagedSlots.back) {
+      if (!pair.detectedRole) pair.detectedRole = 'back';
+      stagedSlots.back = pair;
+      syncStagedPhotosCompat();
+      return { slotKey: 'back', extraIdx: -1 };
+    }
+    if (!pair.detectedRole && activeFormat === 'Vinyl') {
+      const hasA = (stagedSlots.extras || []).some(p => p?.detectedRole === 'label_a');
+      const hasB = (stagedSlots.extras || []).some(p => p?.detectedRole === 'label_b');
+      if (!hasA) pair.detectedRole = 'label_a';
+      else if (!hasB) pair.detectedRole = 'label_b';
+    }
     stagedSlots.extras.push(pair);
     const eIdx = stagedSlots.extras.length - 1;
     syncStagedPhotosCompat();
@@ -1099,27 +1203,31 @@
 
   function applyDetectedRolesToStagedSlots(entriesWithRoles) {
     if (!Array.isArray(entriesWithRoles) || !entriesWithRoles.length) return false;
-    const validRoles = new Set(['front', 'back', 'spine', 'extra']);
+    const validRoles = new Set(['front', 'back', 'spine', 'label_a', 'label_b', 'disc', 'extra']);
     const hasAnyValid = entriesWithRoles.some(x => x?.photo && validRoles.has(String(x.role || '').toLowerCase()));
     if (!hasAnyValid) return false;
 
     const next = { front: null, back: null, spine: null, extras: [] };
-    const overflow = [];
+    const extrasOrdered = [];
 
     for (const item of entriesWithRoles) {
       if (!item?.photo) continue;
-      const role = String(item.role || '').toLowerCase();
+      const rawRole = String(item.role || '').toLowerCase();
+      const role = validRoles.has(rawRole) ? rawRole : 'extra';
+      item.photo.detectedRole = role;
       if (role === 'front' && !next.front) next.front = item.photo;
       else if (role === 'back' && !next.back) next.back = item.photo;
       else if (role === 'spine' && !next.spine) next.spine = item.photo;
-      else overflow.push(item.photo);
+      else extrasOrdered.push({ role, photo: item.photo });
     }
-    overflow.forEach(p => { next.extras.push(p); });
+    const roleRank = { label_a: 1, label_b: 2, disc: 3, extra: 4, front: 5, back: 6, spine: 7 };
+    extrasOrdered.sort((a, b) => (roleRank[a.role] || 9) - (roleRank[b.role] || 9));
+    extrasOrdered.forEach(x => { next.extras.push(x.photo); });
 
     const changed = next.front !== stagedSlots.front ||
       next.back !== stagedSlots.back ||
       next.spine !== stagedSlots.spine ||
-      JSON.stringify(next.extras.map(p => p.saveWebp)) !== JSON.stringify((stagedSlots.extras || []).map(p => p?.saveWebp));
+      JSON.stringify(next.extras.map(p => `${p.saveWebp}|${p.detectedRole || ''}`)) !== JSON.stringify((stagedSlots.extras || []).map(p => `${p?.saveWebp || ''}|${p?.detectedRole || ''}`));
 
     if (changed) {
       stagedSlots = next;
@@ -1163,13 +1271,16 @@ Return ONLY valid JSON:
 1. Identify the photo's "role" from what is visually shown (do NOT assume any order):
    - "front": front cover artwork, front of case/jacket, or Side A with front cover
    - "back": back cover tracklist/barcode, back of case/jacket, or Side B
-   - "spine": close-up focused on the narrow side edge/spine
-   - "extra": inner sleeve, disc/label close-up, insert, lyric sheet, or other detail
+   - "spine": close-up focused on the narrow side edge/spine ONLY
+   - "label_a": close-up of a Vinyl center label Side A / Side 1
+   - "label_b": close-up of a Vinyl center label Side B / Side 2
+   - "disc": close-up of a CD/DVD/MiniDisc disc face or bare cassette shell
+   - "extra": gatefold, inner sleeve, runout/matrix close-up, insert, lyric sheet, or defect detail
 2. ALWAYS return "box_2d": [ymin, xmin, ymax, xmax] on a 0-1000 scale tightly framing the physical media/case/sleeve/spine to remove dead table, background, and hand whitespace (even if already tightly framed — NEVER return null!).
 3. If "role" is "spine", determine "spine_rotation" by checking which direction the TOPS of the printed letters face: top -> 0, bottom (upside-down) -> 180, left -> 90, right -> 270. Otherwise return 0.
 Return ONLY valid JSON:
 {
-  "role": "front" | "back" | "spine" | "extra",
+  "role": "front" | "back" | "spine" | "label_a" | "label_b" | "disc" | "extra",
   "box_2d": [ymin, xmin, ymax, xmax],
   "spine_rotation": 0 | 90 | 180 | 270
 }`;
@@ -1181,7 +1292,8 @@ Return ONLY valid JSON:
         { retryLabel: 'Auto-Crop' }
       );
       const rawRole = String(res?.role || '').trim().toLowerCase();
-      const detectedRole = ['front', 'back', 'spine', 'extra'].includes(rawRole) ? rawRole : (isForcedSpine ? 'spine' : (isAutoRole ? null : slot));
+      const allowedRoles = ['front', 'back', 'spine', 'label_a', 'label_b', 'disc', 'extra'];
+      const detectedRole = allowedRoles.includes(rawRole) ? rawRole : (isForcedSpine ? 'spine' : (isAutoRole ? null : slot));
       const treatAsSpine = isForcedSpine || detectedRole === 'spine';
       const rawBox = Array.isArray(res?.box_2d) && res.box_2d.length === 4 ? res.box_2d.map(Number) : null;
       const validBox = (rawBox && rawBox.every(Number.isFinite)) ? rawBox : null;
@@ -2103,16 +2215,33 @@ Return ONLY valid JSON:
     const entries = getStagedSlotEntries();
     const n = entries.length;
     thumbsEl.classList.remove('hidden');
-    if (camReplaceSlotOnMax && n >= 4) {
+    const isVinylFlow = activeFormat === 'Vinyl';
+    const isAutoFlow = activeFormat === 'Auto';
+    if (camReplaceSlotOnMax && n >= MAX_SCAN_PHOTOS) {
       badge.textContent = stagedSlots.extras.length > 0
         ? 'Shot: Media Close-Up (replaces last Extra)'
         : 'Shot: Media Close-Up (replaces Back)';
       badge.className = 'badge badge-yellow';
-    } else if (!stagedSlots.front) { badge.textContent = 'Shot 1: Front + Side A'; badge.className = 'badge badge-blue'; }
-    else if (!stagedSlots.back) { badge.textContent = 'Shot 2: Back + Side B'; badge.className = 'badge badge-purple'; }
-    else if (!stagedSlots.spine) { badge.textContent = 'Shot 3: Spine (Optional — Auto-Crops)'; badge.className = 'badge badge-green'; }
-    else if (n < 4) { badge.textContent = 'Shot 4: Extra Detail (Optional)'; badge.className = 'badge badge-green'; }
-    else { badge.textContent = '4/4 Shots Ready'; badge.className = 'badge badge-green'; }
+    } else if (n >= MAX_SCAN_PHOTOS) {
+      badge.textContent = `${MAX_SCAN_PHOTOS}/${MAX_SCAN_PHOTOS} Shots Ready`;
+      badge.className = 'badge badge-green';
+    } else if (isVinylFlow) {
+      if (!stagedSlots.front) { badge.textContent = 'Shot 1: Front Cover'; badge.className = 'badge badge-blue'; }
+      else if (!stagedSlots.back) { badge.textContent = 'Shot 2: Back Cover'; badge.className = 'badge badge-purple'; }
+      else if (n === 2) { badge.textContent = 'Shot 3: Label Side A'; badge.className = 'badge badge-green'; }
+      else if (n === 3) { badge.textContent = 'Shot 4: Label Side B'; badge.className = 'badge badge-green'; }
+      else { badge.textContent = `Shot ${n + 1}/${MAX_SCAN_PHOTOS}: Extras (Gatefold / Sleeve / Runout / Defects)`; badge.className = 'badge badge-green'; }
+    } else if (isAutoFlow) {
+      if (!stagedSlots.front) { badge.textContent = 'Shot 1: Front / Cover'; badge.className = 'badge badge-blue'; }
+      else if (!stagedSlots.back) { badge.textContent = 'Shot 2: Back / Side B'; badge.className = 'badge badge-purple'; }
+      else if (n === 2) { badge.textContent = 'Shot 3: Spine or Disc/Label (Optional)'; badge.className = 'badge badge-green'; }
+      else { badge.textContent = `Shot ${n + 1}/${MAX_SCAN_PHOTOS}: Extra Detail (Optional)`; badge.className = 'badge badge-green'; }
+    } else {
+      if (!stagedSlots.front) { badge.textContent = 'Shot 1: Front + Side A'; badge.className = 'badge badge-blue'; }
+      else if (!stagedSlots.back) { badge.textContent = 'Shot 2: Back + Side B'; badge.className = 'badge badge-purple'; }
+      else if (n === 2) { badge.textContent = 'Shot 3: Spine (Optional)'; badge.className = 'badge badge-green'; }
+      else { badge.textContent = `Shot ${n + 1}/${MAX_SCAN_PHOTOS}: Extra Detail (Optional)`; badge.className = 'badge badge-green'; }
+    }
 
     finishBtn.className = n > 0 ? 'btn btn-green btn-sm' : 'btn btn-secondary btn-sm';
     finishBtn.innerHTML = `🔍 Finish &amp; Search (<span id="camCountLbl">${n}</span>)`;
@@ -2316,7 +2445,7 @@ Return ONLY valid JSON:
 
   window.captureViewfinderShot = async () => {
     if (camCapturing) return;
-    if (camMode === 'single' && stagedPhotos.length >= 4 && !camReplaceSlotOnMax) { toast('Max 4 photos reached — tap Finish & Search'); return; }
+    if (camMode === 'single' && stagedPhotos.length >= MAX_SCAN_PHOTOS && !camReplaceSlotOnMax) { toast(`Max ${MAX_SCAN_PHOTOS} photos reached — tap Finish & Search`); return; }
     if (camMode === 'pile' && pilePhotos.length >= 4) { toast('Max 4 pile photos reached — tap Finish & Analyze'); return; }
     const video = document.getElementById('camVideo');
     if (!video.videoWidth && !camImageCapture) return;
@@ -2374,7 +2503,7 @@ Return ONLY valid JSON:
           pair.cropBox = null;
           pair.rotationDeg = 0;
           let placed;
-          if (stagedPhotos.length >= 4 && camReplaceSlotOnMax) {
+          if (stagedPhotos.length >= MAX_SCAN_PHOTOS && camReplaceSlotOnMax) {
             if (Array.isArray(stagedSlots.extras) && stagedSlots.extras.length > 0) {
               const lastIdx = stagedSlots.extras.length - 1;
               stagedSlots.extras[lastIdx] = pair;
@@ -2387,18 +2516,25 @@ Return ONLY valid JSON:
           } else {
             placed = assignPhotoToFirstEmptySlot(pair);
           }
-          if (placed.slotKey === 'spine') {
-            stagedSpineSourceUrl = pair.origDataUrl || pair.saveWebp;
-            stagedSpineThumbUrl = pair.saveWebp;
-            stagedSpineFlipped = false;
-          }
           updateStageUI();
           updateCameraOverlayUI();
+          const nNow = getStagedPhotoCount();
           if (placed.replaced) toast('Media close-up captured! Tap 🔍 Finish & Search');
-          else if (placed.slotKey === 'front') toast('Front + Side A captured! Flip for Back + Side B');
-          else if (placed.slotKey === 'back') toast('Back + Side B captured! Snap Spine (optional) or Finish & Search');
-          else if (placed.slotKey === 'spine') toast('Spine captured! Review orientation or tap 🔍 Finish & Search');
-          else toast('Extra shot captured! Tap 🔍 Finish & Search');
+          else if (activeFormat === 'Vinyl') {
+            if (placed.slotKey === 'front') toast('Front Cover captured! Flip for Back Cover');
+            else if (placed.slotKey === 'back') toast('Back Cover captured! Snap Label Side A');
+            else if (nNow === 3) toast('Label Side A captured! Flip for Label Side B');
+            else if (nNow === 4) toast('Label Side B captured! Snap Extras (optional) or Finish & Search');
+            else toast(`Extra shot (${nNow}/${MAX_SCAN_PHOTOS}) captured! Tap 🔍 Finish & Search`);
+          } else if (activeFormat === 'Auto') {
+            if (placed.slotKey === 'front') toast('Front / Cover captured! Flip for Back / Side B');
+            else if (placed.slotKey === 'back') toast('Back / Side B captured! Snap Spine or Disc/Label (optional) or Finish & Search');
+            else toast(`Shot ${nNow}/${MAX_SCAN_PHOTOS} captured! Tap 🔍 Finish & Search`);
+          } else {
+            if (placed.slotKey === 'front') toast('Front + Side A captured! Flip for Back + Side B');
+            else if (placed.slotKey === 'back') toast('Back + Side B captured! Snap Spine (optional) or Finish & Search');
+            else toast(`Shot ${nNow}/${MAX_SCAN_PHOTOS} captured! Tap 🔍 Finish & Search`);
+          }
         }
       }
     } catch (err) {
@@ -2572,7 +2708,7 @@ Return ONLY valid JSON:
     try {
       for (const file of files) {
         if (myStageSeq !== stageSeq) return;
-        if (getStagedPhotoCount() >= 4) { toast('Max 4 photos per scan'); break; }
+        if (getStagedPhotoCount() >= MAX_SCAN_PHOTOS) { toast(`Max ${MAX_SCAN_PHOTOS} photos per scan`); break; }
         const pair = await decodeBlobToPhotoPair(file, {
           aiMaxDim: 2048,
           aiQuality: 0.90,
@@ -2588,13 +2724,8 @@ Return ONLY valid JSON:
         pair.cropBox = null;
         pair.rotationDeg = 0;
         const placed = assignPhotoToFirstEmptySlot(pair);
-        const lbl = placed.slotKey === 'front' ? 'FRONT' : (placed.slotKey === 'back' ? 'BACK' : (placed.slotKey === 'spine' ? 'SPINE' : `EXTRA ${placed.extraIdx + 1}`));
+        const lbl = formatPhotoRoleLabel(pair.detectedRole, placed.slotKey, placed.extraIdx);
         addedEntries.push({ slotKey: placed.slotKey, extraIdx: placed.extraIdx, label: lbl, photo: pair });
-        if (placed.slotKey === 'spine') {
-          stagedSpineSourceUrl = pair.origDataUrl || pair.saveWebp;
-          stagedSpineThumbUrl = pair.saveWebp;
-          stagedSpineFlipped = false;
-        }
       }
       if (myStageSeq !== stageSeq) return;
       updateStageUI();
@@ -2710,12 +2841,13 @@ Return ONLY valid JSON:
       upcRow.innerHTML = '';
     }
 
-    // Responsive gallery using STABLE NAMED SLOTS (removing Back never shifts Spine or Extra!)
+    // Responsive square-first gallery using STABLE NAMED SLOTS + expanded role badges!
+    // Horizontal .photo-gallery-spine bar ONLY appears once a photo is confirmed as role === 'spine' or cropped in spine mode.
     const coverCards = [];
-    if (stagedSlots.front) coverCards.push({ slotKey: 'front', extraIdx: -1, label: 'FRONT', photo: stagedSlots.front });
-    if (stagedSlots.back) coverCards.push({ slotKey: 'back', extraIdx: -1, label: 'BACK', photo: stagedSlots.back });
+    if (stagedSlots.front) coverCards.push({ slotKey: 'front', extraIdx: -1, label: formatPhotoRoleLabel(stagedSlots.front.detectedRole, 'front', -1), photo: stagedSlots.front });
+    if (stagedSlots.back) coverCards.push({ slotKey: 'back', extraIdx: -1, label: formatPhotoRoleLabel(stagedSlots.back.detectedRole, 'back', -1), photo: stagedSlots.back });
     (stagedSlots.extras || []).forEach((p, i) => {
-      if (p) coverCards.push({ slotKey: 'extra', extraIdx: i, label: i === 0 ? 'EXTRA' : `EXTRA ${i + 1}`, photo: p });
+      if (p) coverCards.push({ slotKey: 'extra', extraIdx: i, label: formatPhotoRoleLabel(p.detectedRole, 'extra', i), photo: p });
     });
 
     let galleryHtml = '';
@@ -2733,7 +2865,10 @@ Return ONLY valid JSON:
       `).join('')}</div>`;
     }
 
-    const spinePreviewSrc = activeSpineUrl || stagedSlots.spine?.saveWebp || '';
+    const confirmedSpine = Boolean(
+      stagedSlots.spine && (stagedSlots.spine.detectedRole === 'spine' || stagedSlots.spine.spineCropped)
+    ) || Boolean(activeSpineUrl);
+    const spinePreviewSrc = confirmedSpine ? (activeSpineUrl || stagedSlots.spine?.saveWebp || '') : '';
     if (spinePreviewSrc) {
       galleryHtml += `
         <div class="photo-gallery-spine">
@@ -2756,7 +2891,7 @@ Return ONLY valid JSON:
     const hintEl = document.getElementById('stagedPhotoHint');
     if (hintEl) {
       const spec = getPhotoQualitySpec();
-      hintEl.textContent = `Tap any photo to inspect · Tap ✂️ to adjust crop · Save quality: ${spec.label}`;
+      hintEl.textContent = `Tap any photo to inspect · Tap ✂️ to adjust crop · ${getStagedPhotoCount()}/${MAX_SCAN_PHOTOS} photos · ${spec.label}`;
     }
     renderInspectorPhotosToSave();
   };
@@ -2767,11 +2902,11 @@ Return ONLY valid JSON:
     const activeSpineUrl = stagedSpineThumbUrl || currentInspected?.spine_thumb_url || currentExtracted?.spine_thumb_url || stagedSlots.spine?.saveWebp || '';
     const cards = [];
     let coverLbIdx = 0;
-    if (stagedSlots.front) cards.push({ slotKey: 'front', extraIdx: -1, lbIdx: coverLbIdx++, label: 'FRONT', src: stagedSlots.front.saveWebp, isSpine: false });
-    if (stagedSlots.back) cards.push({ slotKey: 'back', extraIdx: -1, lbIdx: coverLbIdx++, label: 'BACK', src: stagedSlots.back.saveWebp, isSpine: false });
+    if (stagedSlots.front) cards.push({ slotKey: 'front', extraIdx: -1, lbIdx: coverLbIdx++, label: formatPhotoRoleLabel(stagedSlots.front.detectedRole, 'front', -1), src: stagedSlots.front.saveWebp, isSpine: false });
+    if (stagedSlots.back) cards.push({ slotKey: 'back', extraIdx: -1, lbIdx: coverLbIdx++, label: formatPhotoRoleLabel(stagedSlots.back.detectedRole, 'back', -1), src: stagedSlots.back.saveWebp, isSpine: false });
     if (activeSpineUrl) cards.push({ slotKey: 'spine', extraIdx: -1, lbIdx: -1, label: 'SPINE', src: activeSpineUrl, isSpine: true });
     (stagedSlots.extras || []).forEach((p, i) => {
-      if (p) cards.push({ slotKey: 'extra', extraIdx: i, lbIdx: coverLbIdx++, label: i === 0 ? 'EXTRA' : `EXTRA ${i + 1}`, src: p.saveWebp, isSpine: false });
+      if (p) cards.push({ slotKey: 'extra', extraIdx: i, lbIdx: coverLbIdx++, label: formatPhotoRoleLabel(p.detectedRole, 'extra', i), src: p.saveWebp, isSpine: false });
     });
 
     if (!currentInspected || !cards.length) {
@@ -3365,6 +3500,8 @@ Return ONLY valid JSON:
     if (!artist && !track && !album) return;
 
     const resolvedYear = targetYear ?? (ignoreRunId ? activeStashItem?.year : currentInspected?.year) ?? null;
+    const resolvedItem = ignoreRunId ? activeStashItem : currentInspected;
+    const resolvedIsLive = opts.isLiveAlbum !== undefined ? Boolean(opts.isLiveAlbum) : CC.isLiveRelease(resolvedItem);
     const resolvedArt = artworkUrl !== undefined
       ? artworkUrl
       : (ignoreRunId
@@ -3373,7 +3510,7 @@ Return ONLY valid JSON:
     const resolvedFmt = format || (ignoreRunId ? activeStashItem?.format : currentInspected?.format) || '';
 
     const btnKey = normFull(`${artist}|${track || album}`);
-    const playbackKey = normFull(`${artist}|${track || ''}|${album || ''}|${resolvedYear || ''}`);
+    const playbackKey = normFull(`${artist}|${track || ''}|${album || ''}|${resolvedYear || ''}|${resolvedIsLive ? 'live' : ''}`);
 
     if (playbackKey === activePlaybackKey) {
       if (activeClipState === 'loading') return;
@@ -3415,7 +3552,7 @@ Return ONLY valid JSON:
     document.getElementById('audioProgress').style.width = '0%';
     updateAudioMarquee(`Finding clip & platforms: ${labelTarget}...`);
 
-    const res = await CC.fetchAudioAndPlatforms(artist, track, album, strictTrack, resolvedYear);
+    const res = await CC.fetchAudioAndPlatforms(artist, track, album, strictTrack, resolvedYear, resolvedIsLive);
     if ((!ignoreRunId && myRunId !== scanRunId) || myClipReq !== clipReqId) return;
 
     activePlatforms = res.platforms;
@@ -3531,8 +3668,17 @@ Return ONLY valid JSON:
     }
   };
 
+  function isCurrentScanSealed() {
+    return Boolean(document.getElementById('scanSealedChk')?.checked || scanManualSealed || currentExtracted?.is_sealed);
+  }
+
+  window.onScanSealedToggle = (checked) => {
+    scanManualSealed = Boolean(checked);
+    if (currentExtracted) currentExtracted.is_sealed = scanManualSealed;
+  };
+
   // ==================== SINGLE-ITEM SCAN & ZERO-GUESSING ENGINE ====================
-  window.runFullScan = async () => {
+  window.runFullScan = async () => runButtonGuarded('btnRunSearch', '⏳ Scanning...', async () => {
     scanRunId++;
     const myRunId = scanRunId;
     stopHighlightAudio();
@@ -3550,7 +3696,7 @@ Return ONLY valid JSON:
     }
 
     await runDiscogsSearch(myRunId);
-  };
+  });
 
   window.toggleAutoGradeOnScan = (checked) => {
     const nextVal = Boolean(checked);
@@ -3928,15 +4074,22 @@ Return ONLY valid JSON:
     );
 
     const upcHint = stagedUpc ? `User also scanned UPC barcode: ${stagedUpc}.` : '';
+    const userMarkedSealed = Boolean(document.getElementById('scanSealedChk')?.checked || scanManualSealed);
+    const sealedHint = userMarkedSealed
+      ? 'USER MARKED THIS ITEM AS FACTORY SEALED (shrink-wrapped / unopened): media inside cannot be photographed; inspect outer jacket/case, barcode, and hype stickers only.'
+      : 'FACTORY SEALED DETECTION: Set "is_sealed": true ONLY if you clearly see intact factory shrink-wrap/cellophane or an unbroken factory seal strip covering the unopened item (otherwise false).';
     const sharedOcrInstructions = `
 TRUE VISUAL FORMAT RULE (CRITICAL):
 - Detect "detected_format" STRICTLY from what you physically see in the photos. NEVER guess or override based on any filter!
 - Allowed values: "Cassette" | "CD" | "Vinyl" | "8-Track Cartridge" | "Reel-To-Reel" | "MiniDisc" | "DAT" | "DVD" | "VHS" | "LaserDisc" | "Blu-ray" | "Betamax" | "UMD" | "Shellac" | "SACD" | "File" | "Box Set" | "Unknown".
 - Classify ALL vinyl record sizes/types (LP, 12", 7", 10", Flexi-disc, Lathe Cut) as "Vinyl".
 
+${sealedHint}
+
 PHOTO ROLE IDENTIFICATION (DO NOT ASSUME SLOT ORDER):
 - Photos are submitted as [Photo 0], [Photo 1], ... in arbitrary order. NEVER assume Photo 0 is Front or Photo 2 is Spine!
-- Return "photo_roles": an array of exact length ${stagedPhotos.length}, identifying each photo's true visual role as "front" | "back" | "spine" | "extra".
+- Return "photo_roles": an array of exact length ${stagedPhotos.length}, identifying each photo's true visual role as "front" | "back" | "spine" | "label_a" | "label_b" | "disc" | "extra".
+  * "label_a": Vinyl center label Side A / Side 1; "label_b": Vinyl center label Side B / Side 2; "disc": CD/DVD/MiniDisc face or bare cassette shell; "spine": narrow side edge/spine ONLY.
 - If any photo shows a spine, inspect it closely for catalog #, country text, cut-out markings (hole punches, saw cuts, notched corners, promo stamps), AND return "spine_crop" with its exact 0-based "photo_index".
 - If ONLY the bare cassette shell or bare disc is shown (no case, no J-card, no cover insert), set "has_case_or_insert": false and note loose media in "physical_details".
 
@@ -3976,6 +4129,7 @@ STRICT DISCOGS SELLER GRADING RULES (Be brutally honest and conservative — nev
 Return ONLY valid JSON:
 {
   "detected_format": "Cassette" | "CD" | "Vinyl" | "8-Track Cartridge" | "Reel-To-Reel" | "MiniDisc" | "DAT" | "DVD" | "VHS" | "LaserDisc" | "Blu-ray" | "Betamax" | "UMD" | "Shellac" | "SACD" | "File" | "Box Set" | "Unknown",
+  "is_sealed": true | false,
   "has_case_or_insert": true | false,
   "media_visible": true | false,
   "packaging_visible": true | false,
@@ -3994,7 +4148,7 @@ Return ONLY valid JSON:
   "club_edition": "None" | "CRC" | "BMG" | "Unknown",
   "club_evidence": "exact quoted club text visible in photo, or empty string",
   "physical_details": "detailed plain-English list of EVERY visible physical pressing identifier",
-  "photo_roles": ["front" | "back" | "spine" | "extra" for each submitted photo in order],
+  "photo_roles": ["front" | "back" | "spine" | "label_a" | "label_b" | "disc" | "extra" for each submitted photo in order],
   "photo_crops": [[ymin, xmin, ymax, xmax] for each submitted photo in order],
   "spine_rotation": 0 | 90 | 180 | 270,
   "spine_crop": null or { "photo_index": 0-based photo index containing the clearest spine, "box_2d": [ymin, xmin, ymax, xmax], "rotation_hint": "0" | "90cw" | "90ccw" | "180" },
@@ -4011,6 +4165,7 @@ ${sharedOcrInstructions}
 Return ONLY valid JSON:
 {
   "detected_format": "Cassette" | "CD" | "Vinyl" | "8-Track Cartridge" | "Reel-To-Reel" | "MiniDisc" | "DAT" | "DVD" | "VHS" | "LaserDisc" | "Blu-ray" | "Betamax" | "UMD" | "Shellac" | "SACD" | "File" | "Box Set" | "Unknown",
+  "is_sealed": true | false,
   "has_case_or_insert": true | false,
   "media_visible": true | false,
   "packaging_visible": true | false,
@@ -4029,7 +4184,7 @@ Return ONLY valid JSON:
   "club_edition": "None" | "CRC" | "BMG" | "Unknown",
   "club_evidence": "exact quoted club text visible in photo, or empty string",
   "physical_details": "detailed plain-English list of EVERY visible physical pressing identifier",
-  "photo_roles": ["front" | "back" | "spine" | "extra" for each submitted photo in order],
+  "photo_roles": ["front" | "back" | "spine" | "label_a" | "label_b" | "disc" | "extra" for each submitted photo in order],
   "photo_crops": [[ymin, xmin, ymax, xmax] for each submitted photo in order],
   "spine_rotation": 0 | 90 | 180 | 270,
   "spine_crop": null or { "photo_index": 0-based photo index containing the clearest spine, "box_2d": [ymin, xmin, ymax, xmax], "rotation_hint": "0" | "90cw" | "90ccw" | "180" },
@@ -4164,11 +4319,22 @@ Return ONLY valid JSON:
       }
       if (anyPhotoChanged) updateStageUI();
 
-      // Franken-Copy detection & handling
-      const mismatchType = ['different_album', 'different_pressing', 'different_format'].includes(String(ext.mismatch_type || '').toLowerCase())
-        ? String(ext.mismatch_type).toLowerCase()
-        : 'none';
-      const mismatchReason = String(ext.mismatch_reason || '').trim();
+      // Factory Sealed detection: true when EITHER user checked 🔒 Factory Sealed OR Gemini detected intact shrink-wrap
+      const isSealed = Boolean(userMarkedSealed || ext.is_sealed === true);
+      ext.is_sealed = isSealed;
+      if (isSealed) {
+        scanManualSealed = true;
+        const sealedChk = document.getElementById('scanSealedChk');
+        if (sealedChk) sealedChk.checked = true;
+      }
+
+      // Franken-Copy detection & handling (Factory Sealed bypasses Packaging-Only blocker!)
+      const mismatchType = isSealed
+        ? 'none'
+        : (['different_album', 'different_pressing', 'different_format'].includes(String(ext.mismatch_type || '').toLowerCase())
+          ? String(ext.mismatch_type).toLowerCase()
+          : 'none');
+      const mismatchReason = isSealed ? '' : String(ext.mismatch_reason || '').trim();
 
       if (keepOldGrades && editingStashItem) {
         ext.media_condition = editingStashItem.media_condition || 'Not Graded';
@@ -4176,14 +4342,22 @@ Return ONLY valid JSON:
         ext.condition_note = editingStashItem.condition_note || '';
         ext.graded_by_ai = false;
       } else if (!shouldGradeNow) {
-        ext.media_condition = 'Not Graded';
+        ext.media_condition = isSealed ? 'Mint (M)' : 'Not Graded';
         ext.sleeve_condition = (ext.has_case_or_insert === false || mismatchType === 'different_album' || mismatchType === 'different_format')
           ? 'No Cover'
           : 'Not Graded';
-        ext.condition_note = mismatchType !== 'none' && mismatchReason ? `Franken-copy: ${mismatchReason}` : '';
+        const baseNote = mismatchType !== 'none' && mismatchReason ? `Franken-copy: ${mismatchReason}` : '';
+        ext.condition_note = isSealed ? (baseNote ? `Factory sealed. ${baseNote}` : 'Factory sealed.') : baseNote;
         ext.graded_by_ai = false;
       } else {
         ext.graded_by_ai = true;
+        if (isSealed) {
+          ext.media_condition = 'Mint (M)';
+          const curNote = String(ext.condition_note || '').trim();
+          if (!/sealed/i.test(curNote)) {
+            ext.condition_note = curNote ? `Factory sealed. ${curNote}` : 'Factory sealed.';
+          }
+        }
         if (mismatchType === 'different_album' || mismatchType === 'different_format') {
           ext.sleeve_condition = 'No Cover';
         }
@@ -4196,7 +4370,8 @@ Return ONLY valid JSON:
       const pkgId = ext.packaging_identity && typeof ext.packaging_identity === 'object' ? ext.packaging_identity : {};
       const mediaReadable = ext.media_visible !== false && isIdentityReadable(medId);
       const pkgReadable = isIdentityReadable(pkgId);
-      const frankenMediaUnverified = Boolean(pkgReadable && !mediaReadable);
+      // Bypass Media Unverified (Packaging Only) when Factory Sealed!
+      const frankenMediaUnverified = !isSealed && Boolean(pkgReadable && !mediaReadable);
 
       if (mismatchType !== 'none') {
         ext.is_franken_copy = true;
@@ -4292,6 +4467,7 @@ Return ONLY valid JSON:
       }
 
       const clues = [
+        ext.is_sealed ? '🔒 Factory Sealed' : '',
         ext.is_franken_copy ? `🧟 Franken-Copy: ${ext.franken_note || ext.franken_type}` : '',
         ext.has_case_or_insert === false ? 'Loose media (no case/insert)' : '',
         ext.country_clues && ext.country_clues !== 'Not visible' ? `Country: ${ext.country_clues}` : '',
@@ -4327,6 +4503,44 @@ Return ONLY valid JSON:
     return '';
   }
 
+  function scoreDiscogsSearchCandidate(it, ctx) {
+    const { artist, title, catno, year, photoCountry, prefCountry, clubDetected } = ctx || {};
+    const targetStr = `${artist || ''} ${title || ''}`.trim();
+    const sim = targetStr ? similarity(targetStr, it.title || '') : 0.7;
+    const itemCat = norm(it.catno || '').replace(/\s+/g, '');
+    const rawCat = norm(catno || '').replace(/\s+/g, '');
+    const catMatch = Boolean(rawCat && itemCat && (itemCat === rawCat || itemCat.includes(rawCat) || rawCat.includes(itemCat)));
+    const fmtList = (Array.isArray(it.format) ? it.format : [it.format || '']).join(' ').toLowerCase();
+    const isClub = fmtList.includes('club');
+    const have = it.community?.have || 0;
+    const want = it.community?.want || 0;
+    const yearMatch = Boolean(year && String(it.year || '') === String(year));
+
+    let score = sim * 0.55 + (catMatch ? 0.24 : 0) + (yearMatch ? 0.06 : 0);
+    if (it._tier === 'barcode') score += 0.14;
+    if (prefCountry && it.country) {
+      if (norm(it.country) === norm(prefCountry)) score += (photoCountry ? 0.20 : 0.09);
+      else if (photoCountry) score -= 0.18;
+    }
+    if (clubDetected === 'None' && isClub) score -= 0.14;
+    if ((clubDetected === 'CRC' || clubDetected === 'BMG') && isClub) score += 0.18;
+    score += Math.min(0.12, Math.log10(have + want + 1) * 0.04);
+    return { sim, catMatch, isClub, yearMatch, score };
+  }
+
+  function filterAndSortSearchPool(pool, ctx) {
+    const scored = Array.from(pool.values())
+      .map(it => ({ ...it, _check: scoreDiscogsSearchCandidate(it, ctx) }))
+      .filter(it => it._check.sim >= 0.25 || it._check.catMatch || it._tier === 'barcode');
+    const visualFmt = ctx?.visualFmt || '';
+    let finalList = scored;
+    if (visualFmt && visualFmt !== 'Unknown' && visualFmt !== 'Auto') {
+      const fmtMatched = scored.filter(it => candidateMatchesVisualFormat(it, visualFmt));
+      if (fmtMatched.length > 0) finalList = fmtMatched;
+    }
+    return finalList.sort((a, b) => b._check.score - a._check.score);
+  }
+
   window.runDiscogsSearch = async (myRunId = scanRunId) => {
     if (!cfg.discogsToken) { setStatus('', false); toast('Add your Discogs Token in Settings'); return; }
 
@@ -4358,7 +4572,9 @@ Return ONLY valid JSON:
     priorBestVerdict = null;
     deepSearchCancelled = false;
     visibleCandidateIds = null;
-    setStatus('Sweeping Discogs (up to 100 pressings per search)...', true);
+    showEliminatedCandidates = false;
+    broadSearchPending = false;
+    setStatus('Searching Discogs by barcode & catalog #...', true);
 
     const pool = new Map();
     const add = (res, tier) => (res?.results || []).forEach(it => { if (!pool.has(it.id)) pool.set(it.id, { ...it, _tier: tier }); });
@@ -4366,32 +4582,11 @@ Return ONLY valid JSON:
     const photoCountry = inferCountry(currentExtracted?.country_clues);
     const prefCountry = photoCountry || cfg.homeCountry || '';
     const clubDetected = currentExtracted?.club_edition || 'Unknown';
-
-    const scoreItem = (it) => {
-      const targetStr = `${artist} ${title}`.trim();
-      const sim = targetStr ? similarity(targetStr, it.title || '') : 0.7;
-      const itemCat = norm(it.catno || '').replace(/\s+/g, '');
-      const rawCat = norm(catno).replace(/\s+/g, '');
-      const catMatch = Boolean(rawCat && itemCat && (itemCat === rawCat || itemCat.includes(rawCat) || rawCat.includes(itemCat)));
-      const fmtList = (Array.isArray(it.format) ? it.format : [it.format || '']).join(' ').toLowerCase();
-      const isClub = fmtList.includes('club');
-      const have = it.community?.have || 0;
-      const want = it.community?.want || 0;
-      const yearMatch = Boolean(year && String(it.year || '') === year);
-
-      let score = sim * 0.55 + (catMatch ? 0.24 : 0) + (yearMatch ? 0.06 : 0);
-      if (it._tier === 'barcode') score += 0.14;
-      if (prefCountry && it.country) {
-        if (norm(it.country) === norm(prefCountry)) score += (photoCountry ? 0.20 : 0.09);
-        else if (photoCountry) score -= 0.18;
-      }
-      if (clubDetected === 'None' && isClub) score -= 0.14;
-      if ((clubDetected === 'CRC' || clubDetected === 'BMG') && isClub) score += 0.18;
-      score += Math.min(0.12, Math.log10(have + want + 1) * 0.04);
-      return { sim, catMatch, isClub, yearMatch, score };
-    };
+    const ctx = { title, artist, catno, barcode, format, label, year, visualFmt, photoCountry, prefCountry, clubDetected };
+    lastSearchContext = ctx;
 
     try {
+      // Phase 1: Tight barcode & catalog # searches first (Smart Discogs Pool Narrowing)
       if (barcode) {
         const bp = { type: 'release', barcode, per_page: 100 };
         if (format) bp.format = format;
@@ -4405,19 +4600,28 @@ Return ONLY valid JSON:
           add(await CC.discogsFetch('/database/search', { type: 'release', catno: v, format, label, per_page: 100 }), 'variant');
         }
       }
-      if (title || artist) {
+
+      if (myRunId !== scanRunId) return;
+
+      const tightScored = filterAndSortSearchPool(pool, ctx);
+      const tightFmtCount = visualFmt
+        ? tightScored.filter(it => candidateMatchesVisualFormat(it, visualFmt)).length
+        : tightScored.length;
+
+      // Hold broad artist + title search in reserve when tight searches already returned >= 1 format-matching candidate!
+      if (tightFmtCount >= 1 && (title || artist)) {
+        broadSearchPending = true;
+      } else if (title || artist) {
+        setStatus('Sweeping Discogs by artist & title...', true);
         const q = `${artist} ${title}`.trim();
         add(await CC.discogsFetch('/database/search', { type: 'release', q, format, per_page: 100 }), 'text');
         if (pool.size === 0) add(await CC.discogsFetch('/database/search', { type: 'release', q, per_page: 100 }), 'broad');
+        broadSearchPending = false;
       }
 
       if (myRunId !== scanRunId) return;
 
-      const allScored = Array.from(pool.values())
-        .map(it => ({ ...it, _check: scoreItem(it) }))
-        .filter(it => it._check.sim >= 0.25 || it._check.catMatch || it._tier === 'barcode')
-        .sort((a, b) => b._check.score - a._check.score);
-
+      const allScored = filterAndSortSearchPool(pool, ctx);
       currentCandidates = allScored;
       renderCandidates(false);
 
@@ -4450,10 +4654,14 @@ Return ONLY valid JSON:
     document.getElementById('detectiveReasoning').textContent = reason;
     document.getElementById('detectiveQuestionBox').classList.add('hidden');
     const rem = getRemainingUninspectedCount();
+    const deepBtnHtml = rem > 0
+      ? `<button type="button" class="btn btn-purple btn-sm" onclick="runDeepDiscogsSearch()">🔎 Deep Search (${rem} Remaining${broadSearchPending ? ' + Broaden' : ''})</button>`
+      : (broadSearchPending ? `<button type="button" class="btn btn-purple btn-sm" onclick="runDeepDiscogsSearch()">🔎 Broaden Search (All Pressings)</button>` : '');
+    const finalistCnt = currentCandidates.filter(c => !detectiveEliminatedIds.has(c.id)).length || currentCandidates.length;
     document.getElementById('detectiveActions').innerHTML = `
-      ${rem > 0 ? `<button type="button" class="btn btn-purple btn-sm" onclick="runDeepDiscogsSearch()">🔎 Deep Search (${rem} Remaining)</button>` : ''}
+      ${deepBtnHtml}
       ${priorBestVerdict ? `<button type="button" class="btn btn-green btn-sm" onclick="restorePriorMatches()">↩️ Back to Top Matches</button>` : ''}
-      ${currentCandidates.length ? `<button type="button" class="btn btn-secondary btn-sm" onclick="toggleCandidatesPanel()">View All ${currentCandidates.length} Matches</button>` : ''}
+      ${currentCandidates.length ? `<button type="button" class="btn btn-secondary btn-sm" onclick="toggleCandidatesPanel()">⚖️ Compare ${finalistCnt} Finalist${finalistCnt === 1 ? '' : 's'}</button>` : ''}
       <button type="button" class="btn btn-sm" onclick="inspectUnlistedItem()">🎧 Inspect &amp; Save Local Only</button>
       <button type="button" class="btn btn-secondary btn-sm" onclick="openManualModal('id')">🔗 Paste Discogs URL / Edit</button>
     `;
@@ -4478,6 +4686,16 @@ Return ONLY valid JSON:
     }
   };
 
+  window.restoreAiPick = async () => {
+    if (!priorBestVerdict) return;
+    await restorePriorMatches();
+  };
+
+  window.toggleEliminatedCandidates = () => {
+    showEliminatedCandidates = !showEliminatedCandidates;
+    renderCandidates(true);
+  };
+
   window.toggleCandidatesPanel = () => {
     const card = document.getElementById('candidatesCard');
     const willShow = card.classList.contains('hidden');
@@ -4488,20 +4706,58 @@ Return ONLY valid JSON:
     } else card.classList.add('hidden');
   };
 
+  function updateDetectiveManualSelectionHeader(cand) {
+    if (!cand) return;
+    const card = document.getElementById('detectiveCard');
+    if (!card) return;
+    card.classList.remove('hidden');
+    document.getElementById('detectiveBadge').innerHTML = `<span class="badge badge-blue" style="margin:0;">👤 Manual Selection (#${cand.id})</span>`;
+    const meta = [cand.year || '?', cand.country || '?', cand.catno || 'No Cat#'].join(' · ');
+    document.getElementById('detectiveReasoning').textContent = `Manually inspecting #${cand.id} (${meta}). AI verdict paused while you compare.`;
+    document.getElementById('detectiveQuestionBox').classList.add('hidden');
+    const rem = getRemainingUninspectedCount();
+    const finalistCnt = currentCandidates.filter(c => !detectiveEliminatedIds.has(c.id)).length || currentCandidates.length;
+    document.getElementById('detectiveActions').innerHTML = `
+      ${(priorBestVerdict && detectivePickId) ? `<button type="button" class="btn btn-purple btn-sm" onclick="restoreAiPick()">↩️ Back to AI Pick (#${detectivePickId})</button>` : ''}
+      ${rem > 0 ? `<button type="button" class="btn btn-secondary btn-sm" onclick="runDeepDiscogsSearch()">🔎 Deep Search (${rem} Remaining)</button>` : (broadSearchPending ? `<button type="button" class="btn btn-secondary btn-sm" onclick="runDeepDiscogsSearch()">🔎 Broaden Search</button>` : '')}
+      <button type="button" class="btn btn-secondary btn-sm" onclick="toggleCandidatesPanel()">⚖️ Compare ${finalistCnt} Finalist${finalistCnt === 1 ? '' : 's'}</button>
+    `;
+  }
+
+  window.selectCandidateManually = async (idx) => {
+    const cand = currentCandidates[idx];
+    if (!cand) return;
+    if (detectivePickId && Number(cand.id) !== Number(detectivePickId)) {
+      updateDetectiveManualSelectionHeader(cand);
+    } else if (priorBestVerdict && Number(cand.id) === Number(detectivePickId)) {
+      renderDetectiveCard(priorBestVerdict.verdict, priorBestVerdict.isTiebreak);
+    }
+    const isAiTiebreak = Boolean(priorBestVerdict?.isTiebreak && Number(cand.id) === Number(detectivePickId));
+    await inspectCandidate(idx, scanRunId, { isConservativeTiebreak: isAiTiebreak, manualSelect: true });
+  };
+
   function renderCandidates(showPanel = false) {
     const card = document.getElementById('candidatesCard');
     const list = document.getElementById('candidatesList');
+    const elimWrap = document.getElementById('candElimToggleWrap');
     if (showPanel) card.classList.remove('hidden');
 
-    const shown = visibleCandidateIds ? currentCandidates.filter(c => visibleCandidateIds.has(c.id)) : currentCandidates;
-    document.getElementById('candCount').textContent = shown.length;
+    const baseList = visibleCandidateIds ? currentCandidates.filter(c => visibleCandidateIds.has(c.id)) : currentCandidates;
+    const finalists = baseList.filter(c => !detectiveEliminatedIds.has(c.id));
+    const eliminated = baseList.filter(c => detectiveEliminatedIds.has(c.id));
+    const shown = (showEliminatedCandidates || finalists.length === 0) ? baseList : finalists;
+
+    document.getElementById('candCount').textContent = finalists.length > 0 ? finalists.length : baseList.length;
     document.getElementById('btnManualDetective').classList.toggle('hidden', currentCandidates.length === 0);
 
     const rem = getRemainingUninspectedCount();
     const overflowBar = document.getElementById('candOverflowBar');
-    if (rem > 0 && detectiveInspectedCount > 0) {
+    if ((rem > 0 && detectiveInspectedCount > 0) || broadSearchPending) {
       overflowBar.classList.remove('hidden');
-      overflowBar.innerHTML = `<button type="button" class="btn btn-purple btn-sm" style="width:100%;" onclick="runDeepDiscogsSearch()">🔎 Deep Search (Check All ${rem} Remaining Pressings)</button>`;
+      const btnText = rem > 0
+        ? `🔎 Deep Search (Check ${rem} Remaining${broadSearchPending ? ' + Broaden' : ''})`
+        : '🔎 Broaden Search (Check All Artist + Title Pressings)';
+      overflowBar.innerHTML = `<button type="button" class="btn btn-purple btn-sm" style="width:100%;" onclick="runDeepDiscogsSearch()">${btnText}</button>`;
     } else {
       overflowBar.classList.add('hidden');
       overflowBar.innerHTML = '';
@@ -4519,7 +4775,7 @@ Return ONLY valid JSON:
       const lblText = Array.isArray(it.label) ? it.label[0] : (it.label || '');
 
       return `
-        <div class="candidate-card ${isSel ? 'selected' : ''} ${isPick ? 'ai-pick' : ''} ${isElim ? 'eliminated' : ''}" onclick="inspectCandidate(${idx})">
+        <div class="candidate-card ${isSel ? 'selected' : ''} ${isPick ? 'ai-pick' : ''} ${isElim ? 'eliminated' : ''}" onclick="selectCandidateManually(${idx})">
           <img class="candidate-thumb" src="${esc(it.thumb || '')}" onerror="this.style.visibility='hidden'" />
           <div class="candidate-meta">
             <div class="candidate-title">${esc(it.title)}</div>
@@ -4527,6 +4783,7 @@ Return ONLY valid JSON:
             ${diffTxt ? `<div class="candidate-diff">${esc(diffTxt)}</div>` : ''}
             <div>
               ${isPick ? `<span class="badge badge-purple">🎯 AI Pick</span>` : ''}
+              ${isElim ? `<span class="badge badge-red">Eliminated</span>` : ''}
               <span class="badge badge-blue">${esc(fmtText)}</span>
               <span class="badge badge-mono">👥 ${have} have · ${want} want</span>
             </div>
@@ -4534,6 +4791,16 @@ Return ONLY valid JSON:
         </div>
       `;
     }).join('');
+
+    if (elimWrap) {
+      if (eliminated.length > 0 && finalists.length > 0) {
+        elimWrap.classList.remove('hidden');
+        elimWrap.innerHTML = `<button type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="toggleEliminatedCandidates()">${showEliminatedCandidates ? `Hide ${eliminated.length} eliminated` : `Show ${eliminated.length} eliminated`}</button>`;
+      } else {
+        elimWrap.classList.add('hidden');
+        elimWrap.innerHTML = '';
+      }
+    }
   }
 
   function candidateMatchesVisualFormat(dossierOrCand, visualFmt) {
@@ -4646,39 +4913,59 @@ Return ONLY valid JSON:
 
     setStatus(`${progressPrefix} Verifying ${dossiers.length} pressing(s) on ${aiEngineLabel()}...`, true, { cancellable: true });
 
+    const slotEntries = getStagedSlotEntries().filter(e => e.photo?.apiB64);
+    const attachedSlotTags = slotEntries.map(e => e.tag);
+    const hasFrontPhoto = slotEntries.some(e => e.slotKey === 'front' || e.photo?.detectedRole === 'front');
+    const hasBackPhoto = slotEntries.some(e => e.slotKey === 'back' || e.photo?.detectedRole === 'back');
+    const hasSpinePhoto = slotEntries.some(e => e.slotKey === 'spine' || e.photo?.detectedRole === 'spine');
+    const hasLabelOrDiscPhoto = slotEntries.some(e => ['label_a', 'label_b', 'disc', 'extra'].includes(String(e.photo?.detectedRole || '').toLowerCase()) || e.slotKey === 'extra');
+    const missingSlotTags = [];
+    if (!hasFrontPhoto) missingSlotTags.push('[Front]');
+    if (!hasBackPhoto) missingSlotTags.push('[Back]');
+    if (!hasSpinePhoto) missingSlotTags.push('[Spine]');
+    const slotInventoryLine = slotEntries.length
+      ? `Attached photo slots: ${attachedSlotTags.join(', ')}.${missingSlotTags.length ? ` NOT photographed: ${missingSlotTags.join(', ')}.` : ' All standard slots attached.'}`
+      : 'Attached photo slots: NONE (metadata/UPC search only).';
+
+    const isSealedNow = isCurrentScanSealed();
+    const sealedRuleBlock = isSealedNow
+      ? `FACTORY SEALED ITEM RULE (CRITICAL):
+- This item is FACTORY SEALED (shrink-wrapped / unopened). The inner disc/shell/runout/matrix CANNOT be inspected!
+- Verify STRICTLY from the outer jacket/case, barcode, catalog #, and hype stickers.
+- NEVER ask questions about the sealed disc, cassette shell, center label, or runout/matrix inside!
+- If 2+ pressings match all outer jacket/barcode/hype-sticker clues and ONLY differ internally (inside the seal), resolve via "outcome": "likely_match" AND "conservative_tiebreak": true (highest community.have count).`
+      : '';
+
     const prompt = `You are a STRICT, ZERO-GUESSING Discogs Verification Engine. Accuracy is everything. NEVER guess or force a contradictory match!
-Compare the user's photo(s), visible songs, catalog #, barcode, and physical details against ALL ${dossiers.length} complete, untruncated Discogs listings below.
+Compare the user's labeled photo(s), visible songs, catalog #, barcode, and physical details against ALL ${dossiers.length} complete, untruncated Discogs listings below.
+
+PHOTO SLOT INVENTORY & ANTI-HALLUCINATION EVIDENCE GATE (ABSOLUTE):
+- ${slotInventoryLine}
+- STRICTLY FORBIDDEN: NEVER claim any detail from a Discogs pressing note (spine letters/codes, matrix/runout etchings, inner sleeve codes, unseen back cover, unseen Side B, or unseen disc face) as a visual match unless it is DIRECTLY LEGIBLE inside one of the attached photo slots above!
+- Whenever you return "outcome": "exact_match", you MUST populate "visual_proof" with concrete, verbatim observations cited by attached slot tag (e.g., ["[Front] catalog # MCAC-5460 on top left", "[Label A] Side 1 rainbow MCA label, SR plant code"]). Do NOT cite any slot listed under NOT photographed!
 
 RULE #0 — HARD FORMAT GATE (ABSOLUTE, NON-NEGOTIABLE):
 - Visually detected physical format in the user's photos: "${visualFormat || 'Unknown'}" (User format filter: "${requestedFormat}").
 - Cassette ≠ CD ≠ Vinyl. If the photos show a Cassette, EVERY CD or Vinyl listing is STRICTLY DISQUALIFIED (put its ID in "eliminated_ids"). Same for CD vs Cassette/Vinyl and Vinyl vs Cassette/CD.
-- If ZERO candidates in the list below match the actual physical format shown in the photos, you MUST return "outcome": "not_found" with a blunt explanation (e.g., "Photos show a Cassette, not Vinyl — switch format filter to Auto or Cassette"). NEVER call a wrong-format listing an exact_match or likely_match!
+- If ZERO candidates in the list below match the actual physical format shown in the photos, you MUST return "outcome": "not_found" with a blunt explanation. NEVER call a wrong-format listing an exact_match or likely_match!
 
 RULE #0.5 — FRANKEN-COPY / PACKAGING-VS-MEDIA GUARD (CRITICAL):
-- Always inspect BOTH the physical media (cassette shell / CD disc / vinyl label) AND any visible packaging (J-card / jacket / insert).
-- If the physical media contradicts the packaging (different album/artist/pressing), NEVER silently return "likely_match" or "exact_match" for the packaging while ignoring a different tape/disc! Verify strictly against the active target identity (${frankenState?.active ? (frankenState.mode === 'packaging' ? 'PACKAGING (user explicitly chose packaging)' : 'PHYSICAL MEDIA (default for Franken-Copy)') : 'PHYSICAL MEDIA & matching packaging'}).
+- Always inspect BOTH the physical media (cassette shell / CD disc / vinyl label) AND any visible packaging (J-card / jacket / insert), unless is_sealed is true.
+- If the physical media contradicts the packaging, verify strictly against the active target identity (${frankenState?.active ? (frankenState.mode === 'packaging' ? 'PACKAGING (user explicitly chose packaging)' : 'PHYSICAL MEDIA (default for Franken-Copy)') : 'PHYSICAL MEDIA & matching packaging'}).
 
-STRICT PHOTO-SCOPE / LOOSE-TAPE AWARENESS (CRITICAL):
-- The user ALWAYS photographs Front of Case + Side A together and Back of Case + Side B together.
-- If NO case, J-card, jacket, or cover insert appears in the photos (or "has_case_or_insert" is false), treat this item as LOOSE MEDIA (no case/insert).
-- STRICTLY FORBIDDEN: For loose media with no case/insert, you are STRICTLY FORBIDDEN from asking questions about missing cases, J-cards, spines, cover logos, back-cover barcodes, or inserts (e.g., NEVER ask "Is there a W on the case?" or "Does the J-card have a barcode?"). Those parts do not exist!
-- ALLOWED QUESTIONS: You MAY still ask about physical details on the cassette/disc ITSELF that aren't visible in the two flat photos (e.g., "Made in U.S.A." molded into the top edge of the shell, screw count on an obscured edge, inner ring/hub code on a CD/vinyl).
+${sealedRuleBlock}
 
-CONSERVATIVE TIE-BREAKER RULE (HONEST LABELING):
-- When 2 or more pressings match EVERY visible shell/disc clue with ZERO contradictions and ONLY differ by a missing case/J-card/insert (or other uncheckable details not verifiable on the physical item in hand), DO NOT stall on unanswerable questions!
-- Instead, return "outcome": "likely_match" AND "conservative_tiebreak": true (NEVER call a tie-breaker "exact_match"!), and select the MOST COMMON / CONSERVATIVE pressing (highest "have" count in community.have) so the user never over-values a common tape as a rare variant. Explain clearly in "reasoning" which candidates tied on shell clues and why the most common pressing was chosen conservatively.
+STRICT PHOTO-SCOPE / LOOSE-TAPE AWARENESS:
+- If NO case, J-card, jacket, or cover insert appears in the photos (or "has_case_or_insert" is false), treat this item as LOOSE MEDIA (no case/insert) and NEVER ask questions about missing cases, J-cards, spines, or back-cover barcodes.
 
-STRICT VERIFICATION RULES:
+STRICT VERIFICATION PRIORITY ORDER (ASK QUESTIONS FIRST — TIGHTER TIE-BREAKER):
 1. CHECK FOR CONTRADICTIONS FIRST:
-   - If the visible songs on the tape DO NOT match a listing's tracklist, DISQUALIFY it.
-   - If the photo clearly shows a specific timing window scale (e.g. "100-50-0") and a listing says "0-50-0" or blank, DISQUALIFY it.
-   - If the photo clearly shows a plant code (e.g. "SR") and a listing says "AR", DISQUALIFY it.
-   - If the photo clearly shows a shell color, country, club edition ("CRC"/"BMG" vs retail), or barcode presence/absence that contradicts a listing, DISQUALIFY it.
-2. FOUR HONEST OUTCOMES:
-   - "exact_match": ONLY when ONE listing uniquely aligns with ALL visible evidence with ZERO contradictions and NO other plausible tie remains ("conservative_tiebreak": false).
-   - "likely_match": When 2+ plausible pressings match all visible shell/disc clues and only differ by absent/uncheckable case/J-card details, resolved via the Conservative Tie-Breaker (highest "have" count, "conservative_tiebreak": true).
-   - "needs_user": ONLY when 2+ listings remain plausible without contradiction AND differ by a physically CHECKABLE detail on the actual item in hand. Ask ONE crystal-clear, jargon-free question.
-   - "not_found": When EVERY listing has clear contradictions. NEVER force a wrong listing!
+   - Disqualify any listing whose tracklist, timing window scale, plant code, shell/label color, country, club edition ("CRC"/"BMG" vs retail), or barcode contradicts directly visible photo evidence.
+2. FOUR HONEST OUTCOMES (IN STRICT PRIORITY ORDER):
+   a) "not_found": Every listing has clear contradictions. NEVER force a wrong listing!
+   b) "exact_match": ONLY when ONE listing uniquely aligns with ALL visible evidence with ZERO contradictions, NO other plausible contender remains, AND you can cite concrete legible proof in "visual_proof" from attached slots ("conservative_tiebreak": false).
+   c) "needs_user" (STRICTLY PRECEDES conservative_tiebreak!): Whenever 2+ plausible finalists remain AND they differ on ANY physically checkable detail on the item in hand — INCLUDING an unphotographed side (Back cover/barcode, Side B, Spine, matrix/runout etchings, inner sleeve, molded shell edge) — you MUST return "needs_user" with ONE crystal-clear, jargon-free question!
+   d) "likely_match" (Conservative Tie-Breaker — LAST RESORT ONLY): Allowed ONLY when (i) has_case_or_insert === false (missing packaging), OR (ii) is_sealed === true (differences are strictly inside the factory seal), OR (iii) surviving pressings have ZERO physically checkable differences anywhere on the physical item in hand. Select the highest community.have pressing, set "conservative_tiebreak": true, and explain clearly why.
 
 Scanned Info: ${JSON.stringify({
   title: document.getElementById('fTitle').value,
@@ -4688,7 +4975,10 @@ Scanned Info: ${JSON.stringify({
   year: document.getElementById('fYear').value,
   visual_format: visualFormat || 'Unknown',
   requested_format: requestedFormat,
+  is_sealed: isSealedNow,
   has_case_or_insert: currentExtracted?.has_case_or_insert ?? null,
+  attached_slots: attachedSlotTags,
+  missing_slots: missingSlotTags,
   country_clues: currentExtracted?.country_clues || 'Not visible',
   club_edition: currentExtracted?.club_edition || 'Unknown',
   club_evidence: currentExtracted?.club_evidence || '',
@@ -4705,7 +4995,8 @@ Return ONLY valid JSON:
   "conservative_tiebreak": true | false,
   "best_release_id": number or null,
   "eliminated_ids": [numbers disqualified by contradictions],
-  "reasoning": "1-2 blunt, factual sentences explaining what matched, what contradicted, or why the conservative highest-have tie-breaker was applied.",
+  "visual_proof": ["[Slot] exact visible text/feature seen in attached photo (REQUIRED for exact_match)"],
+  "reasoning": "1-2 blunt, factual sentences explaining what matched, what contradicted, or what distinguishes surviving finalists.",
   "candidate_diffs": [{ "id": number, "short_diff": "plain-English 6-12 word summary of distinguishing features" }],
   "question": null or {
     "prompt": "Direct, plain-English question about a CHECKABLE detail on the physical item in hand",
@@ -4714,7 +5005,11 @@ Return ONLY valid JSON:
   }
 }`;
 
-    const parts = [{ text: prompt }, ...stagedPhotos.map(p => ({ inline_data: { mime_type: 'image/jpeg', data: p.apiB64 } }))];
+    const parts = [{ text: prompt }];
+    slotEntries.forEach(e => {
+      parts.push({ text: e.tag });
+      parts.push({ inline_data: { mime_type: 'image/jpeg', data: e.photo.apiB64 } });
+    });
     const verdict = await CC.callAI(parts, 'MEDIUM', { retryLabel });
     if (myRunId !== scanRunId || deepSearchCancelled) return null;
 
@@ -4784,6 +5079,27 @@ Return ONLY valid JSON:
       }
     }
 
+    // ANTI-HALLUCINATION VISUAL EVIDENCE GATE (JS Post-Validation):
+    // Downgrade exact_match -> likely_match if visual_proof is empty or cites a missing/unphotographed slot!
+    if (verdict.outcome === 'exact_match' && slotEntries.length > 0) {
+      const proofs = Array.isArray(verdict.visual_proof)
+        ? verdict.visual_proof.map(s => String(s || '').trim()).filter(Boolean)
+        : [];
+      const proofBlob = `${proofs.join(' ')} ${verdict.reasoning || ''}`;
+      const citesMissingSpine = !hasSpinePhoto && (/\[\s*spine\s*\]/i.test(proofBlob) || /\bspine\b/i.test(proofs.join(' ')));
+      const citesMissingBack = !hasBackPhoto && (/\[\s*back\s*\]/i.test(proofBlob) || /\bback\s+(?:cover|jacket|insert|barcode)\b/i.test(proofs.join(' ')));
+      const citesMissingRunout = !hasLabelOrDiscPhoto && /\b(matrix|runout|deadwax)\b/i.test(proofs.join(' ')) && !/\b(matrix|runout|deadwax)\b/i.test(String(currentExtracted?.physical_details || ''));
+
+      if (proofs.length === 0 || citesMissingSpine || citesMissingBack || citesMissingRunout) {
+        verdict.outcome = 'likely_match';
+        verdict.conservative_tiebreak = true;
+        const gateReason = proofs.length === 0
+          ? 'No slot-cited visual proof returned'
+          : (citesMissingSpine ? 'Referenced spine without a spine photo' : (citesMissingBack ? 'Referenced back cover without a back photo' : 'Referenced matrix/runout without a close-up photo'));
+        verdict.reasoning = `${String(verdict.reasoning || '').trim()} (Downgraded to Likely Match: ${gateReason}.)`.trim();
+      }
+    }
+
     batchFetchedIds.forEach(id => detectiveInspectedIds.add(id));
     detectiveInspectedCount = detectiveInspectedIds.size;
     safeDiffs.forEach(d => { if (d && d.id && d.short_diff) detectiveDiffs[d.id] = d.short_diff; });
@@ -4791,7 +5107,7 @@ Return ONLY valid JSON:
     return verdict;
   }
 
-  window.runVariantDetective = async (subsetIds = null, myRunId = scanRunId, offset = 0) => {
+  window.runVariantDetective = async (subsetIds = null, myRunId = scanRunId, offset = 0) => runButtonGuarded('btnManualDetective', '⏳ Verifying...', async () => {
     if (!CC.isAiReady() || !currentCandidates.length) return;
     deepSearchCancelled = false;
 
@@ -4815,6 +5131,7 @@ Return ONLY valid JSON:
         const rem = getRemainingUninspectedCount();
         let msg = verdict.reasoning || 'None of the top inspected Discogs listings match your photos/tracks.';
         if (rem > 0) msg += ` (${rem} more Discogs pressing(s) can be checked with Deep Search.)`;
+        else if (broadSearchPending) msg += ' (Tap Broaden Search to sweep all artist + title pressings.)';
         showNotFoundOutcome(msg);
         return;
       }
@@ -4847,18 +5164,63 @@ Return ONLY valid JSON:
       `;
       renderCandidates(true);
     }
-  };
+  });
 
-  window.runDeepDiscogsSearch = async () => {
-    if (!CC.isAiReady() || !currentCandidates.length) return;
+  window.runDeepDiscogsSearch = async () => runButtonGuarded('__deepSearchGuard', '', async () => {
+    if (!CC.isAiReady()) return;
     const myRunId = scanRunId;
     deepSearchCancelled = false;
 
+    // If tight search held the broad artist + title search in reserve, fetch it now and merge new format-matching pressings!
+    if (broadSearchPending && lastSearchContext && (lastSearchContext.title || lastSearchContext.artist)) {
+      const ctx = lastSearchContext;
+      setStatus('🔎 Broadening Discogs search (artist + title)...', true, { cancellable: true });
+      try {
+        const pool = new Map();
+        currentCandidates.forEach(c => pool.set(c.id, c));
+        const add = (res, tier) => (res?.results || []).forEach(it => { if (!pool.has(it.id)) pool.set(it.id, { ...it, _tier: tier }); });
+        const q = `${ctx.artist} ${ctx.title}`.trim();
+        add(await CC.discogsFetch('/database/search', { type: 'release', q, format: ctx.format, per_page: 100 }), 'text');
+        if (pool.size === currentCandidates.length && ctx.format) {
+          add(await CC.discogsFetch('/database/search', { type: 'release', q, per_page: 100 }), 'broad');
+        }
+        if (myRunId !== scanRunId || deepSearchCancelled) return;
+        currentCandidates = filterAndSortSearchPool(pool, ctx);
+        broadSearchPending = false;
+        renderCandidates(false);
+      } catch (err) {
+        setStatus('', false);
+        toast('Broaden search error: ' + err.message, 4000);
+        return;
+      }
+    }
+
+    if (!currentCandidates.length) return;
     const remainingAll = currentCandidates.filter(c => !detectiveInspectedIds.has(c.id));
     if (!remainingAll.length) {
+      setStatus('', false);
       toast('All Discogs candidates have already been checked');
       return;
     }
+
+    // Carry-Forward Finalists: always carry reigning champion + up to 5 non-eliminated contenders from earlier passes
+    const buildCarryForward = () => {
+      const carried = [];
+      const seen = new Set();
+      const champId = priorBestVerdict?.verdict?.best_release_id || detectivePickId;
+      if (champId) {
+        const champ = currentCandidates.find(c => Number(c.id) === Number(champId));
+        if (champ) { carried.push(champ); seen.add(champ.id); }
+      }
+      for (const c of currentCandidates) {
+        if (carried.length >= 6) break;
+        if (!seen.has(c.id) && detectiveInspectedIds.has(c.id) && !detectiveEliminatedIds.has(c.id)) {
+          carried.push(c);
+          seen.add(c.id);
+        }
+      }
+      return carried;
+    };
 
     const totalBatches = Math.ceil(remainingAll.length / VERIFY_DEEP_BATCH);
     let lastReason = '';
@@ -4866,7 +5228,12 @@ Return ONLY valid JSON:
     try {
       for (let b = 0; b < totalBatches; b++) {
         if (myRunId !== scanRunId || deepSearchCancelled) return;
-        const batch = remainingAll.slice(b * VERIFY_DEEP_BATCH, (b + 1) * VERIFY_DEEP_BATCH);
+        const freshSlice = remainingAll.slice(b * VERIFY_DEEP_BATCH, (b + 1) * VERIFY_DEEP_BATCH);
+        const carry = buildCarryForward();
+        const batchMap = new Map();
+        [...carry, ...freshSlice].forEach(c => { if (c && !batchMap.has(c.id)) batchMap.set(c.id, c); });
+        const batch = Array.from(batchMap.values());
+
         const verdict = await verifyCandidateBatch(batch, myRunId, {
           maxSiblings: 8,
           progressPrefix: `🔎 Deep Search (${b + 1}/${totalBatches}):`,
@@ -4908,22 +5275,34 @@ Return ONLY valid JSON:
       toast('Deep Search stopped: ' + err.message, 4500);
       renderCandidates(true);
     }
-  };
+  });
 
   function renderDetectiveCard(verdict, isTiebreak = false) {
     const card = document.getElementById('detectiveCard');
     card.classList.remove('hidden');
 
+    const rem = getRemainingUninspectedCount();
     const isExact = verdict.outcome === 'exact_match' && !isTiebreak;
     const badgeEl = document.getElementById('detectiveBadge');
     if (isExact) {
-      badgeEl.innerHTML = `<span class="badge badge-green" style="margin:0;">✅ Exact Match</span>`;
+      if (rem > 0) {
+        badgeEl.innerHTML = `<span class="badge badge-green" style="margin:0;">✅ Best of Top 15 (${rem} unchecked)</span>`;
+      } else if (broadSearchPending) {
+        badgeEl.innerHTML = `<span class="badge badge-green" style="margin:0;">✅ Best of Cat#/UPC (broad unchecked)</span>`;
+      } else {
+        badgeEl.innerHTML = `<span class="badge badge-green" style="margin:0;">✅ Exact Match</span>`;
+      }
     } else if (isTiebreak) {
       badgeEl.innerHTML = `<span class="badge badge-yellow" style="margin:0;">🎯 Likely Match (Most Common)</span>`;
     } else {
       badgeEl.innerHTML = `<span class="badge badge-yellow" style="margin:0;">❓ Needs Your Call</span>`;
     }
     document.getElementById('detectiveReasoning').textContent = verdict.reasoning || '';
+
+    const plausible = currentCandidates.filter(c => !detectiveEliminatedIds.has(c.id));
+    const finalistCount = plausible.length || currentCandidates.length;
+    const mostCommon = plausible.slice().sort((a, b) => (b.community?.have || 0) - (a.community?.have || 0))[0] || null;
+    const mostCommonIdx = mostCommon ? currentCandidates.indexOf(mostCommon) : -1;
 
     const qBox = document.getElementById('detectiveQuestionBox');
     if (!isExact && !isTiebreak && verdict.question?.options?.length) {
@@ -4936,7 +5315,11 @@ Return ONLY valid JSON:
           ${window._detectiveOptions.map((opt, i) => `
             <button class="opt-btn" onclick="answerDetective(${i})">${esc(opt.label)}</button>
           `).join('')}
-          <button class="opt-btn fallback-opt" onclick="toggleCandidatesPanel()">🔎 None of these / inspect all ${currentCandidates.length} listings</button>
+          <button class="opt-btn fallback-opt" onclick="toggleCandidatesPanel()">⚖️ Compare ${finalistCount} Finalist${finalistCount === 1 ? '' : 's'}</button>
+        </div>
+        <div class="inline-actions" style="margin-top:8px;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="openCameraViewfinder('single')">📷 Add Missing Side</button>
+          ${(mostCommon && mostCommonIdx !== -1) ? `<button type="button" class="btn btn-green btn-sm" onclick="pickConservativeCommon(${mostCommonIdx})">🎯 Pick Most Common (#${mostCommon.id} · ${mostCommon.community?.have || 0} have)</button>` : ''}
         </div>
       `;
     } else {
@@ -4944,15 +5327,14 @@ Return ONLY valid JSON:
       qBox.innerHTML = '';
     }
 
-    const rem = getRemainingUninspectedCount();
-    const plausible = currentCandidates.filter(c => !detectiveEliminatedIds.has(c.id));
-    const mostCommon = plausible.slice().sort((a, b) => (b.community?.have || 0) - (a.community?.have || 0))[0] || null;
-    const mostCommonIdx = mostCommon ? currentCandidates.indexOf(mostCommon) : -1;
+    const deepActionHtml = rem > 0
+      ? `<button type="button" class="btn btn-purple btn-sm" onclick="runDeepDiscogsSearch()">🔎 Deep Search (${rem} Remaining)</button>`
+      : (broadSearchPending ? `<button type="button" class="btn btn-purple btn-sm" onclick="runDeepDiscogsSearch()">🔎 Broaden Search</button>` : '');
 
     document.getElementById('detectiveActions').innerHTML = `
-      ${(!isExact && !isTiebreak && mostCommon && mostCommonIdx !== -1) ? `<button type="button" class="btn btn-green btn-sm" onclick="pickConservativeCommon(${mostCommonIdx})">🎯 Pick Most Common (#${mostCommon.id} · ${mostCommon.community?.have || 0} have)</button>` : ''}
-      ${rem > 0 ? `<button type="button" class="btn btn-purple btn-sm" onclick="runDeepDiscogsSearch()">🔎 Deep Search (${rem} Remaining)</button>` : ''}
-      <button type="button" class="btn btn-secondary btn-sm" onclick="toggleCandidatesPanel()">View All ${currentCandidates.length} Matches</button>
+      ${(!isExact && !isTiebreak && !(verdict.question?.options?.length) && mostCommon && mostCommonIdx !== -1) ? `<button type="button" class="btn btn-green btn-sm" onclick="pickConservativeCommon(${mostCommonIdx})">🎯 Pick Most Common (#${mostCommon.id} · ${mostCommon.community?.have || 0} have)</button>` : ''}
+      ${deepActionHtml}
+      <button type="button" class="btn btn-secondary btn-sm" onclick="toggleCandidatesPanel()">⚖️ Compare ${finalistCount} Finalist${finalistCount === 1 ? '' : 's'}</button>
       <button type="button" class="btn btn-secondary btn-sm" onclick="openCameraViewfinder('single')">📷 Add Photo</button>
       <button type="button" class="btn btn-secondary btn-sm" onclick="openManualModal('id')">🔗 Paste URL/ID</button>
     `;
@@ -5125,24 +5507,31 @@ Return ONLY valid JSON:
       if (prevAlbumKey && prevAlbumKey !== nextAlbumKey) stopHighlightAudio();
 
       const keepOldGrades = Boolean(editingStashItem && !document.getElementById('chkRegradeEdit').checked);
-      const mediaCond = keepOldGrades
+      const isSealedItem = Boolean(isCurrentScanSealed() || (editingStashItem && editingStashItem.is_sealed));
+      let mediaCond = keepOldGrades
         ? (editingStashItem.media_condition || 'Not Graded')
-        : normalizeGrade(currentExtracted?.media_condition, MEDIA_GRADES, 'Not Graded');
+        : normalizeGrade(currentExtracted?.media_condition, MEDIA_GRADES, isSealedItem ? 'Mint (M)' : 'Not Graded');
       const sleeveCond = keepOldGrades
         ? (editingStashItem.sleeve_condition || 'Not Graded')
         : normalizeGrade(currentExtracted?.sleeve_condition, SLEEVE_GRADES, 'Not Graded');
-      const condNote = keepOldGrades
+      let condNote = keepOldGrades
         ? (editingStashItem.condition_note || '')
         : (currentExtracted?.condition_note || '');
+      if (isSealedItem && !keepOldGrades) {
+        if (!mediaCond || mediaCond === 'Not Graded') mediaCond = 'Mint (M)';
+        if (!/sealed/i.test(condNote)) condNote = condNote ? `Factory sealed. ${condNote}` : 'Factory sealed.';
+      }
       const spineThumb = stagedSpineThumbUrl || currentExtracted?.spine_thumb_url || (editingStashItem?.spine_thumb_url || '');
       const spineSource = stagedSpineSourceUrl || currentExtracted?.spine_source_url || (editingStashItem?.spine_source_url || '');
       const spineFlipped = stagedSpineThumbUrl ? Boolean(stagedSpineFlipped) : Boolean(currentExtracted?.spine_flipped ?? editingStashItem?.spine_flipped);
 
       currentInspected = {
         discogs_id: release.id, master_id: masterId, title: albumTitle, artist: artistName, catno, format,
+        formats: release.formats || [],
         year: release.year || cand.year || '', label, country: release.country || cand.country || '',
         genres: [...(release.genres || []), ...(release.styles || [])],
         media_condition: mediaCond, sleeve_condition: sleeveCond, condition_note: condNote,
+        is_sealed: isSealedItem,
         spine_thumb_url: spineThumb, spine_source_url: spineSource, spine_flipped: spineFlipped,
         lowest_price: lowestPrice, lowest_currency: lowestCurrency,
         vg_plus_price: vgPlusPrice, vg_plus_currency: vgPlusCurrency,
@@ -5191,6 +5580,13 @@ Return ONLY valid JSON:
 
     const otherPressingMatches = findOtherPressingMatches(null, null, artist, title);
     const keepOldGrades = Boolean(editingStashItem && !document.getElementById('chkRegradeEdit').checked);
+    const isSealedItem = Boolean(isCurrentScanSealed() || (editingStashItem && editingStashItem.is_sealed));
+    let uMediaCond = keepOldGrades ? (editingStashItem.media_condition || 'Not Graded') : normalizeGrade(currentExtracted?.media_condition, MEDIA_GRADES, isSealedItem ? 'Mint (M)' : 'Not Graded');
+    let uCondNote = keepOldGrades ? (editingStashItem.condition_note || '') : (currentExtracted?.condition_note || '');
+    if (isSealedItem && !keepOldGrades) {
+      if (!uMediaCond || uMediaCond === 'Not Graded') uMediaCond = 'Mint (M)';
+      if (!/sealed/i.test(uCondNote)) uCondNote = uCondNote ? `Factory sealed. ${uCondNote}` : 'Factory sealed.';
+    }
     currentInspected = {
       discogs_id: null, master_id: null, title, artist,
       catno: document.getElementById('fCatno').value.trim(),
@@ -5198,9 +5594,10 @@ Return ONLY valid JSON:
       year: document.getElementById('fYear').value.trim(),
       label: document.getElementById('fLabel').value.trim(),
       country: '', genres: [],
-      media_condition: keepOldGrades ? (editingStashItem.media_condition || 'Not Graded') : normalizeGrade(currentExtracted?.media_condition, MEDIA_GRADES, 'Not Graded'),
+      media_condition: uMediaCond,
       sleeve_condition: keepOldGrades ? (editingStashItem.sleeve_condition || 'Not Graded') : normalizeGrade(currentExtracted?.sleeve_condition, SLEEVE_GRADES, 'Not Graded'),
-      condition_note: keepOldGrades ? (editingStashItem.condition_note || '') : (currentExtracted?.condition_note || ''),
+      condition_note: uCondNote,
+      is_sealed: isSealedItem,
       spine_thumb_url: stagedSpineThumbUrl || currentExtracted?.spine_thumb_url || (editingStashItem?.spine_thumb_url || ''),
       spine_source_url: stagedSpineSourceUrl || currentExtracted?.spine_source_url || (editingStashItem?.spine_source_url || ''),
       spine_flipped: stagedSpineThumbUrl ? Boolean(stagedSpineFlipped) : Boolean(currentExtracted?.spine_flipped ?? editingStashItem?.spine_flipped),
@@ -5304,13 +5701,39 @@ Return ONLY valid JSON:
     if (saveLocalBtn) saveLocalBtn.disabled = isLocked;
   };
 
+  function getStashDuplicateCopyKey(it) {
+    if (!it) return '';
+    if (it.discogs_id && Number(it.discogs_id) > 0) return `dc:${Number(it.discogs_id)}`;
+    return `loc:${norm(it.artist || '')}|${norm(it.title || '')}|${norm(it.format || '')}|${norm(it.catno || '')}`;
+  }
+
+  function computeStashCopyIndexMap(items) {
+    const groups = new Map();
+    (items || []).forEach(it => {
+      const k = getStashDuplicateCopyKey(it);
+      if (!k || k === 'loc:|||') return;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(it);
+    });
+    const map = new Map();
+    groups.forEach(arr => {
+      arr.sort((a, b) => (Number(a.created_at || 0) - Number(b.created_at || 0)) || (Number(a.id || 0) - Number(b.id || 0)));
+      const total = arr.length;
+      arr.forEach((it, idx) => {
+        if (it.id !== undefined && it.id !== null) map.set(it.id, { copyNum: idx + 1, total });
+      });
+    });
+    return map;
+  }
+
   function renderInspector(item, hasDiscogs) {
     document.getElementById('inspectorCard').classList.remove('hidden');
     document.getElementById('inspTitle').textContent = `${item.artist} — ${item.title}`;
     document.getElementById('inspSub').textContent = `${item.format} · ${item.country || '?'} · ${item.year || '?'} · ${item.label || 'Unknown Label'} · ${item.catno || 'No Cat#'}`;
-    document.getElementById('inspBadge').innerHTML = hasDiscogs
+    const sealedBadgeHtml = item.is_sealed ? `<span class="badge badge-green">🔒 SEALED</span>` : '';
+    document.getElementById('inspBadge').innerHTML = (hasDiscogs
       ? `<span class="badge ${item.is_conservative_tiebreak ? 'badge-yellow' : 'badge-blue'}">#${item.discogs_id}</span>`
-      : `<span class="badge badge-yellow">Unlisted</span>`;
+      : `<span class="badge badge-yellow">Unlisted</span>`) + sealedBadgeHtml;
 
     let alerts = '';
     const effFmtFilter = getEffectiveScanFormat();
@@ -5318,15 +5741,33 @@ Return ONLY valid JSON:
     if (effFmtFilter !== 'Auto' && visFmt && !CC.matchesMediaFormat(visFmt, effFmtFilter)) {
       alerts += `<div class="alert-box alert-format-warn">⚠️ Photo shows ${esc(visFmt)}, but format filter is set to ${esc(effFmtFilter)}.</div>`;
     }
-    const exactStashDup = !editingStashItem && stashCache.find(s => item.discogs_id && Number(s.discogs_id) === Number(item.discogs_id));
-    if (exactStashDup) {
-      alerts += `<div class="alert-box alert-dup">⚠️ Exact pressing already in your Local Stash (${new Date(exactStashDup.created_at).toLocaleDateString()}).</div>`;
-    }
 
-    const isEditingSameSynced = Boolean(editingStashItem && editingStashItem.synced_to_discogs && Number(editingStashItem.discogs_id) === Number(item.discogs_id));
-    if (hasDiscogs && (item.discogs_owned_count || 0) > (isEditingSameSynced ? 1 : 0)) {
-      const cnt = item.discogs_owned_count;
-      alerts += `<div class="alert-box alert-dup">💿 Exact pressing already in your live Discogs Collection (${cnt} cop${cnt === 1 ? 'y' : 'ies'} owned on @${esc(cfg.discogsUser || 'Discogs')}).</div>`;
+    // Multiple Copies of the Exact Same Release (supports Copy #2, Copy #3, etc.)
+    const curDupKey = getStashDuplicateCopyKey(item);
+    const existingStashCopies = !editingStashItem && curDupKey && curDupKey !== 'loc:|||'
+      ? stashCache.filter(s => getStashDuplicateCopyKey(s) === curDupKey)
+      : [];
+    const liveDiscogsOwned = (!editingStashItem && hasDiscogs) ? Number(item.discogs_owned_count || 0) : 0;
+    const existingCopyCount = Math.max(existingStashCopies.length, liveDiscogsOwned);
+    const nextCopyNum = existingCopyCount + 1;
+
+    if (!editingStashItem && existingCopyCount >= 1) {
+      const copySummaries = existingStashCopies.slice(0, 3).map(c => {
+        const g = formatGridGrade(c.media_condition, c.sleeve_condition);
+        const fName = c.synced_to_discogs ? getFolderNameById(c.discogs_folder_id || '1') : 'Local';
+        return `${g !== '—' ? g : 'Not Graded'} · ${fName}`;
+      });
+      const detailStr = copySummaries.length
+        ? ` (${copySummaries.join('; ')})`
+        : (liveDiscogsOwned > 0 ? ` (on @${cfg.discogsUser || 'Discogs'})` : '');
+      const relLbl = hasDiscogs ? `#${item.discogs_id}` : `"${item.title}"`;
+      alerts += `<div class="alert-box alert-dup">📀 You already own ${existingCopyCount} cop${existingCopyCount === 1 ? 'y' : 'ies'} of ${esc(relLbl)}${esc(detailStr)} — saving will add <strong>Copy #${nextCopyNum}</strong> as a separate entry.</div>`;
+    } else if (editingStashItem && hasDiscogs) {
+      const isEditingSameSynced = Boolean(editingStashItem.synced_to_discogs && Number(editingStashItem.discogs_id) === Number(item.discogs_id));
+      if ((item.discogs_owned_count || 0) > (isEditingSameSynced ? 1 : 0)) {
+        const cnt = item.discogs_owned_count;
+        alerts += `<div class="alert-box alert-dup">💿 Exact pressing already in your live Discogs Collection (${cnt} cop${cnt === 1 ? 'y' : 'ies'} owned on @${esc(cfg.discogsUser || 'Discogs')}).</div>`;
+      }
     }
 
     if (Array.isArray(item.other_pressing_matches) && item.other_pressing_matches.length) {
@@ -5370,6 +5811,9 @@ Return ONLY valid JSON:
       if (keptEdit) {
         hintEl.textContent = 'Kept Saved Grade';
         hintEl.className = 'badge badge-purple';
+      } else if (item.is_sealed && !isAiGraded) {
+        hintEl.textContent = '🔒 Sealed (M)';
+        hintEl.className = 'badge badge-green';
       } else if (stagedPhotos.length && !isAiGraded) {
         hintEl.textContent = 'Not Graded Yet';
         hintEl.className = 'badge badge-yellow';
@@ -5400,9 +5844,17 @@ Return ONLY valid JSON:
 
     const btnWrong = document.getElementById('btnWrongPressing');
     if (currentCandidates.length > 1) {
+      const finalistCnt = currentCandidates.filter(c => !detectiveEliminatedIds.has(c.id)).length || currentCandidates.length;
       btnWrong.classList.remove('hidden');
-      btnWrong.textContent = `Wrong pressing? View all ${currentCandidates.length} Discogs matches ▾`;
+      btnWrong.textContent = `⚖️ Compare ${finalistCnt} Finalist${finalistCnt === 1 ? '' : 's'} ▾`;
     } else btnWrong.classList.add('hidden');
+
+    const dcSearchLink = document.getElementById('inspDiscogsSearchLink');
+    if (dcSearchLink) {
+      const dcQ = [item.artist, item.title, item.catno].filter(Boolean).join(' ').trim();
+      dcSearchLink.href = `https://www.discogs.com/search/?q=${encodeURIComponent(dcQ)}&type=release`;
+      dcSearchLink.classList.toggle('hidden', !dcQ);
+    }
 
     // Conservative Tie-Breaker explicit confirmation checkbox
     const tbWrap = document.getElementById('tiebreakConfirmWrap');
@@ -5421,6 +5873,10 @@ Return ONLY valid JSON:
     if (editingStashItem) {
       saveBtn.textContent = !hasDiscogs ? 'Not on Discogs (Update Local Below)' : '✅ Update Stash & Sync/Swap Discogs';
       saveLocalBtn.textContent = '💾 Update Local Stash Only';
+    } else if (existingCopyCount >= 1) {
+      saveBtn.textContent = !hasDiscogs ? 'Not on Discogs (Use Save Local Below)'
+        : (!cfg.discogsUser ? 'Verify Discogs in Settings to Enable Save' : `✅ Add Copy #${nextCopyNum} to Discogs + Local Stash`);
+      saveLocalBtn.textContent = `💾 Save Copy #${nextCopyNum} Locally`;
     } else {
       saveBtn.textContent = !hasDiscogs ? 'Not on Discogs (Use Save Local Only below)'
         : (!cfg.discogsUser ? 'Verify Discogs in Settings to Enable Save' : '✅ Confirm & Add to Discogs + Local Stash');
@@ -5514,11 +5970,15 @@ Return ONLY valid JSON:
         clauses.push(`${clauses.length ? 'and ' : 'you have '}${plOnlyOnRel.length} playlist track${plOnlyOnRel.length === 1 ? '' : 's'} (${list}${more})`);
       }
       if (altHits.length) {
+        const isLiveRel = CC.isLiveRelease(item);
         const altList = joinHumanList(altHits.slice(0, 3).map(h => {
           const base = fmtHit(h);
-          const hint = h.matchedSpotifyTitle && norm(h.matchedSpotifyTitle) !== norm(h.title)
-            ? ` (you like &ldquo;${esc(h.matchedSpotifyTitle)}&rdquo;)`
-            : ' (you like a live/alt version)';
+          const spIsLive = /\blive\b|\bunplugged\b|\bin\s+concert\b/i.test(String(h.matchedSpotifyTitle || ''));
+          const hint = (isLiveRel && !spIsLive)
+            ? ' (you like the studio version)'
+            : (h.matchedSpotifyTitle && norm(h.matchedSpotifyTitle) !== norm(h.title)
+              ? ` (you like &ldquo;${esc(h.matchedSpotifyTitle)}&rdquo;)`
+              : ' (you like a live/alt version)');
           return `${base}${hint}`;
         }));
         const more = altHits.length > 3 ? ` (+${altHits.length - 3} more)` : '';
@@ -5678,6 +6138,7 @@ Return ONLY valid JSON:
     const artistByKey = new Map();
     const editionPairSet = new Set();
     const editionSourceByPair = new Map();
+    const editionTitleByPair = new Map();
     const loosePairSet = new Set();
     const looseSourceByPair = new Map();
     const looseTitleByPair = new Map();
@@ -5692,6 +6153,7 @@ Return ONLY valid JSON:
       if (edKey) {
         const pk = `${na}|${edKey}`;
         editionPairSet.add(pk);
+        if (cleanTitle && !editionTitleByPair.has(pk)) editionTitleByPair.set(pk, cleanTitle);
         if (src) editionSourceByPair.set(pk, mergeTrackSourceProv(editionSourceByPair.get(pk), src));
       }
       if (looseKey) {
@@ -5735,6 +6197,7 @@ Return ONLY valid JSON:
       artistByKey,
       editionPairSet,
       editionSourceByPair,
+      editionTitleByPair,
       loosePairSet,
       looseSourceByPair,
       looseTitleByPair,
@@ -5766,7 +6229,8 @@ Return ONLY valid JSON:
     const lookup = getSpotifyLookup(spotifyProfile);
     if (!lookup) return empty;
 
-    const { artistByKey, editionPairSet, editionSourceByPair, loosePairSet, looseSourceByPair, looseTitleByPair, hasProvenance } = lookup;
+    const { artistByKey, editionPairSet, editionSourceByPair, editionTitleByPair, loosePairSet, looseSourceByPair, looseTitleByPair, hasProvenance } = lookup;
+    const isLiveAlbum = CC.isLiveRelease(item);
     const matchedArtists = [];
     const likedArtistDetails = [];
     const playlistOnlyArtistDetails = [];
@@ -5880,7 +6344,13 @@ Return ONLY valid JSON:
         if (hits.length) {
           matchedPairKeys = hits;
           matchedCand = c;
-          matchQuality = 'exact';
+          const spTitle = editionTitleByPair?.get(hits[0]) || '';
+          if (isLiveAlbum && !/\blive\b|\bunplugged\b|\bin\s+concert\b/i.test(spTitle)) {
+            matchQuality = 'alt_version';
+            matchedSpotifyTitle = spTitle;
+          } else {
+            matchQuality = 'exact';
+          }
           break;
         }
       }
@@ -5915,9 +6385,11 @@ Return ONLY valid JSON:
           else altMatchedTracks.push(label);
 
           let mergedSrc = null;
-          const srcMap = matchQuality === 'exact' ? editionSourceByPair : looseSourceByPair;
+          const srcMap = (matchQuality === 'exact' || matchedPairKeys.some(pk => editionSourceByPair.has(pk)))
+            ? editionSourceByPair
+            : looseSourceByPair;
           for (const pk of matchedPairKeys) {
-            const s = srcMap.get(pk);
+            const s = srcMap.get(pk) || looseSourceByPair.get(pk);
             if (s) mergedSrc = mergeTrackSourceProv(mergedSrc, s);
           }
           const src = mergedSrc;
@@ -6053,9 +6525,13 @@ Return ONLY valid JSON:
     const photoCount = labeledImgParts.filter(p => p.inline_data).length || stagedPhotos.length;
     setStatus(`✨ AI grading ${photoCount} labeled photo(s) on ${aiEngineLabel()}...`, true, { cancellable: true });
 
-    const prompt = `You are a strict, conservative Discogs/Goldmine visual grading expert. Inspect EVERY attached labeled photo ([Front], [Back], [Spine], [Extra ...]) closely for every physical flaw on the media, case, sleeve, insert, and spine.
+    const isSealedNow = Boolean(targetItem.is_sealed || isCurrentScanSealed());
+    const sealedGradeRule = isSealedNow
+      ? `\nFACTORY SEALED RULE: This item is FACTORY SEALED (shrink-wrapped / unopened). Set "media_condition": "Mint (M)", grade the outer jacket/case/shrink-wrap honestly for "sleeve_condition", and start "condition_note" with "Factory sealed." followed by outer sleeve/shrink observations.`
+      : '';
+    const prompt = `You are a strict, conservative Discogs/Goldmine visual grading expert. Inspect EVERY attached labeled photo ([Front], [Back], [Spine], [Label A], [Label B], [Disc], [Extra ...]) closely for every physical flaw on the media, case, sleeve, insert, and spine.
 
-Item: "${targetItem.artist} - ${targetItem.title}" (${targetItem.format || 'Cassette'})
+Item: "${targetItem.artist} - ${targetItem.title}" (${targetItem.format || 'Cassette'})${sealedGradeRule}
 
 PHOTO-SCOPE, SPINE & VERBATIM MARKING RULES:
 - If ONLY the bare cassette shell or bare disc is shown (no case, no J-card, no cover insert), set "sleeve_condition": "No Cover" and note loose media in "condition_note".
@@ -6092,9 +6568,15 @@ Return ONLY valid JSON:
       const res = await CC.callAI(parts, 'MEDIUM', { retryLabel: 'AI Visual Grade' });
       if (myRun !== scanRunId || currentInspected !== targetItem) return;
 
-      const newMedia = normalizeGrade(res.media_condition, MEDIA_GRADES, 'Not Graded');
+      let newMedia = normalizeGrade(res.media_condition, MEDIA_GRADES, 'Not Graded');
       const newSleeve = normalizeGrade(res.sleeve_condition, SLEEVE_GRADES, 'Not Graded');
-      const newNote = String(res.condition_note || '').trim();
+      let newNote = String(res.condition_note || '').trim();
+      if (isSealedNow) {
+        newMedia = 'Mint (M)';
+        if (!/sealed/i.test(newNote)) {
+          newNote = newNote ? `Factory sealed. ${newNote}` : 'Factory sealed.';
+        }
+      }
 
       document.getElementById('gMediaCond').value = newMedia;
       document.getElementById('gSleeveCond').value = newSleeve;
@@ -6137,6 +6619,24 @@ Return ONLY valid JSON:
   };
 
   // Shared DRY Taste prompt builder used by runTasteAnalysis, recalibrateSingleStashItem, and recalibrateStashBatch
+  function hasTasteData() {
+    return Boolean(
+      (spotifyProfile?.totalTracks > 0) ||
+      (spotifyProfile?.totalArtists > 0) ||
+      String(spotifyProfile?.tasteDna || '').trim() ||
+      String(spotifyProfile?.softSpots || '').trim()
+    );
+  }
+
+  window.openTasteSettings = () => {
+    switchView('settings');
+    const acc = document.getElementById('accMusic');
+    if (acc) {
+      acc.open = true;
+      acc.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
   function buildTasteEvaluationPrompt(itemsOrSingle, opts = {}) {
     const isBatch = Array.isArray(itemsOrSingle);
     const dna = spotifyProfile?.tasteDna || 'No written Taste Profile yet.';
@@ -6147,6 +6647,7 @@ Return ONLY valid JSON:
    - Liked Songs, Top Tracks, Top Artists, and Saved Albums are STRONG personal favorites — boost the score and NEVER dismiss them as outside the user's taste!
    - Playlist-Only matches (0 Liked Songs / 0 Top / 0 Saved Albums) indicate CASUAL familiarity, NOT a core obsession. State this honestly in "summary" and judge the album fairly against the Taste Profile instead of inflating it to an automatic 9–10.
 2. SOFT SPOTS EQUAL WEIGHT: If this release fits ANY genre, style, era, or mood listed in "Soft Spots & Niche Pockets", score it enthusiastically as a genuine match on par with Core Obsessions.
+3. LIVE-ALBUM ACCURACY: Whenever "is_live_album" is true, NEVER refer to tracks on this live album as "studio cuts" or "studio recordings" — describe them accurately as live performances.
 Verdict rules: "KEEP" if score >= 7, "LISTEN" if 5-6, "SELL / SKIP" if <= 4.`;
 
     if (isBatch) {
@@ -6156,6 +6657,7 @@ Verdict rules: "KEEP" if score >= 7, "LISTEN" if 5-6, "SELL / SKIP" if <= 4.`;
         title: it.title,
         year: it.year || '',
         format: it.format || '',
+        is_live_album: CC.isLiveRelease(it),
         genres: (it.genres || []).slice(0, 6),
         sample_tracks: (it.tracklist || []).slice(0, 24).map(t => t.artist ? `${t.artist} - ${t.title}` : t.title),
         liked_songs_literally_on_this_release: (lm.albumTrackHits || []).filter(h => (h.liked || h.top) && h.matchQuality !== 'alt_version').map(h => h.artist ? `${h.artist} - ${h.title}` : h.title),
@@ -6174,8 +6676,8 @@ User's Explicit Soft Spots & Niche Pockets (FIRST-CLASS WEIGHT — treat these w
 ${softSpots}
 
 ${hardRules}
-3. Evaluate BOTH the specific album/release (era, genre, studio album vs compilation) AND the artist.
-4. For each release, provide brief musical/pop-culture context ("context_note", 1 short sentence or ""), the best preview track ("litmus_track" & "litmus_artist"), and up to 4 standout/recognizable songs in "notable_songs" (or [] if none).
+4. Evaluate BOTH the specific album/release (era, genre, studio vs live album vs compilation) AND the artist.
+5. For each release, provide brief musical/pop-culture context ("context_note", 1 short sentence or ""), the best preview track ("litmus_track" & "litmus_artist"), and up to 4 standout/recognizable songs in "notable_songs" (or [] if none).
 
 Releases:
 ${JSON.stringify(payload)}
@@ -6200,6 +6702,7 @@ Return ONLY valid JSON:
     }
 
     const item = itemsOrSingle;
+    const isLiveAlbum = CC.isLiveRelease(item);
     const sm = opts.localMatch || item.spotify_matches || {};
     const tracksStr = (item.tracklist || []).map(t => t.artist ? `${t.artist} - ${t.title}` : t.title).join('; ');
     const onReleaseLiked = (sm.albumTrackHits || []).filter(h => (h.liked || h.top) && h.matchQuality !== 'alt_version').map(h => h.artist ? `${h.artist} - ${h.title}` : h.title);
@@ -6216,7 +6719,7 @@ Return ONLY valid JSON:
 
     return `Evaluate this physical music release strictly against the user's musical taste profile and provide brief musical/pop-culture context. Speak directly to "you".
 
-Release: "${item.artist} - ${item.title}" (${item.year || '?'}, ${item.format}, Genres: ${(item.genres || []).join(', ') || 'unknown'}).
+Release: "${item.artist} - ${item.title}" (${item.year || '?'}, ${item.format}, is_live_album: ${isLiveAlbum}, Genres: ${(item.genres || []).join(', ') || 'unknown'}).
 Full Tracklist: ${tracksStr || 'Unknown'}.
 Exact Local Matches Across ALL ${spotifyProfile?.totalTracks || 0} Spotify Tracks / ${spotifyProfile?.totalArtists || 0} Artists:
 ${spEvidenceBlock}
@@ -6291,7 +6794,41 @@ Include up to 6 genuinely recognizable songs in notable_songs (or empty array if
       return;
     }
 
-    const cacheKey = `${norm(item.artist)}|${norm(item.title)}|v233`;
+    // Skip fake 6/10 Taste score when user has neither a Taste Profile nor Spotify library yet (still load 30s audio preview!)
+    if (!hasTasteData()) {
+      document.getElementById('tasteScore').textContent = '—';
+      document.getElementById('tasteBody').innerHTML = `
+        <div style="margin-bottom:8px;">Set up your Taste Profile or import Spotify in Settings to unlock personalized scores.</div>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="openTasteSettings()">⚙️ Set Up Taste</button>
+      `;
+      document.getElementById('contextBox').classList.add('hidden');
+      document.getElementById('tasteHits').innerHTML = '';
+      const firstTrack = item.tracklist?.[0];
+      const previewTrack = firstTrack?.title || '';
+      const previewArtist = firstTrack?.artist || item.artist || '';
+      if (previewTrack) {
+        loadHighlightClip(previewArtist, previewTrack, item.title, myRunId, {
+          forceReplace: true,
+          forcePlay: cfg.autoPlayHighlight,
+          strictTrack: true,
+          notifyUser: false,
+          targetYear: item.year,
+          isLiveAlbum: CC.isLiveRelease(item)
+        });
+      } else if (item.title) {
+        loadHighlightClip(item.artist, '', item.title, myRunId, {
+          forceReplace: true,
+          forcePlay: cfg.autoPlayHighlight,
+          strictTrack: false,
+          notifyUser: false,
+          targetYear: item.year,
+          isLiveAlbum: CC.isLiveRelease(item)
+        });
+      }
+      return;
+    }
+
+    const cacheKey = `${norm(item.artist)}|${norm(item.title)}|${TASTE_CACHE_VER}`;
     if (tasteCache.has(cacheKey)) {
       if (myRunId !== scanRunId || myInspectSeq !== inspectSeq || currentInspected !== item) return;
       applyTasteUI(item, tasteCache.get(cacheKey), myRunId);
@@ -7231,7 +7768,7 @@ Return ONLY valid JSON:
     return q;
   }
 
-  window.runPileScan = async () => {
+  window.runPileScan = async () => runButtonGuarded('btnRunPileScan', '⏳ Analyzing...', async () => {
     if (!pilePhotos.length) return;
     if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); switchView('settings'); return; }
 
@@ -7421,7 +7958,7 @@ Return ONLY valid JSON:
       setStatus('', false);
       if (err.name !== 'AbortError') toast('Pile scan error: ' + err.message, 4500);
     }
-  };
+  });
 
   window.jumpFromPileToSingle = (idx) => {
     if (!pileResults[idx]) return;
@@ -7648,15 +8185,19 @@ Return ONLY valid JSON:
       defaultFolderId: CC.resolveTargetDiscogsFolderId(currentInspected?.format || ''),
       frankenSnap: (frankenState?.active && frankenState.mismatchType && frankenState.mismatchType !== 'none')
         ? { is_franken_copy: true, franken_type: frankenState.mismatchType || '', franken_note: frankenState.reason || '' }
-        : { is_franken_copy: Boolean(currentInspected?.is_franken_copy || currentExtracted?.is_franken_copy), franken_type: currentInspected?.franken_type || currentExtracted?.franken_type || '', franken_note: currentInspected?.franken_note || currentExtracted?.franken_note || '' }
+        : { is_franken_copy: Boolean(currentInspected?.is_franken_copy || currentExtracted?.is_franken_copy), franken_type: currentInspected?.franken_type || currentExtracted?.franken_type || '', franken_note: currentInspected?.franken_note || currentExtracted?.franken_note || '' },
+      isSealed: Boolean(currentInspected?.is_sealed || isCurrentScanSealed() || (editingStashItem && editingStashItem.is_sealed))
     };
     snap.inspected.media_condition = snap.mediaCond;
     snap.inspected.sleeve_condition = snap.sleeveCond;
     snap.inspected.condition_note = snap.condNote;
+    snap.inspected.is_sealed = snap.isSealed;
 
     const isEditing = Boolean(snap.editingItem);
     const oldItem = snap.editingItem;
-    const ledgerKey = isEditing && oldItem?.id ? `stash:${oldItem.id}` : `rel:${snap.inspected.discogs_id || 'local'}`;
+    const ledgerKey = isEditing && oldItem?.id
+      ? `stash:${oldItem.id}`
+      : `rel:${snap.inspected.discogs_id || 'local'}:copy:${Date.now()}`;
     const relKey = snap.inspected.discogs_id ? `rel:${snap.inspected.discogs_id}` : '';
     const lockKeys = Array.from(new Set([ledgerKey, relKey].filter(Boolean)));
 
@@ -7715,7 +8256,8 @@ Return ONLY valid JSON:
           : (changedRelease ? 0 : (oldItem?.discogs_folder_verified_at || 0));
         const rawRec = {
           ...cleanInspected,
-          sync_id: (isEditing && oldItem.sync_id) ? oldItem.sync_id : (snap.inspected.sync_id || CC.generateSyncId()),
+          sync_id: (isEditing && oldItem.sync_id) ? oldItem.sync_id : CC.generateSyncId(),
+          is_sealed: Boolean(snap.isSealed),
           is_conservative_tiebreak: Boolean(snap.inspected.is_conservative_tiebreak),
           tiebreak_confirmed: Boolean(!snap.inspected.is_conservative_tiebreak || snap.tiebreakChecked),
           synced_to_discogs: synced,
@@ -7775,7 +8317,9 @@ Return ONLY valid JSON:
             pendingDiscogsSync = false;
           } else {
             // 1. Durable Add-First with unified cross-path ledger + folder-safe reconciliation
-            const added = await ensureDiscogsInstanceDurable(ledgerKey, snap.inspected.discogs_id, snap.defaultFolderId, relKey ? [relKey] : []);
+            // When adding a new copy (not editing), pass only ledgerKey so Copy #2/#3 always POSTs a brand new Discogs instance!
+            const altLedgerKeys = isEditing && relKey ? [relKey] : [];
+            const added = await ensureDiscogsInstanceDurable(ledgerKey, snap.inspected.discogs_id, snap.defaultFolderId, altLedgerKeys);
             folderId = added.folderId;
             instanceId = added.instanceId;
             verifiedOnDiscogsNow = true;
@@ -7902,7 +8446,7 @@ Return ONLY valid JSON:
   };
 
   // Offline Thrift Queue: "📥 Save Now, Verify Later" — 100% offline, ZERO Gemini/Discogs calls!
-  window.saveUnverifiedOffline = async () => {
+  window.saveUnverifiedOffline = async () => runButtonGuarded('btnSaveOffline', '⏳ Saving...', async () => {
     const titleVal = document.getElementById('fTitle').value.trim();
     const artistVal = document.getElementById('fArtist').value.trim();
     const catnoVal = document.getElementById('fCatno').value.trim();
@@ -7928,6 +8472,7 @@ Return ONLY valid JSON:
     const derived = CC.deriveThumbsFromSlots(photoSlots, '');
     const spineThumb = stagedSpineThumbUrl || stagedSlots.spine?.saveWebp || '';
     const spineSource = stagedSpineSourceUrl || stagedSlots.spine?.origDataUrl || spineThumb;
+    const isSealedNow = isCurrentScanSealed();
 
     const rec = CC.stampStashRevision({
       sync_id: CC.generateSyncId(),
@@ -7940,9 +8485,12 @@ Return ONLY valid JSON:
       year: document.getElementById('fYear').value.trim(),
       country: '',
       genres: [],
-      media_condition: 'Not Graded',
+      media_condition: isSealedNow ? 'Mint (M)' : 'Not Graded',
       sleeve_condition: 'Not Graded',
-      condition_note: barcodeVal ? `Queued offline (UPC: ${barcodeVal})` : 'Queued offline — ready to verify at home.',
+      condition_note: isSealedNow
+        ? (barcodeVal ? `Factory sealed. Queued offline (UPC: ${barcodeVal})` : 'Factory sealed. Queued offline — ready to verify at home.')
+        : (barcodeVal ? `Queued offline (UPC: ${barcodeVal})` : 'Queued offline — ready to verify at home.'),
+      is_sealed: isSealedNow,
       needs_verification: true,
       is_franken_copy: false,
       franken_type: '',
@@ -7967,7 +8515,7 @@ Return ONLY valid JSON:
     scheduleGoogleAutoSync();
     resetScanner();
     toast('📥 Saved to Offline Queue (⏳ To Verify) — ready for next scan!', 3400);
-  };
+  });
 
   async function hydratePhotoPairFromSavedDataUrl(dataUrl, isSpine = false, markAutoCropped = true) {
     const s = String(dataUrl || '').trim();
@@ -8004,6 +8552,9 @@ Return ONLY valid JSON:
       document.getElementById('fBarcode').value = stagedUpc;
     }
     if (it.format) setSelectFormatValue('fFormat', it.format);
+    scanManualSealed = Boolean(it.is_sealed);
+    const editSealedChk = document.getElementById('scanSealedChk');
+    if (editSealedChk) editSealedChk.checked = scanManualSealed;
 
     if (preloadPhotos || isQueued) {
       setStatus('Loading saved photos into scanner...', true);
@@ -8013,12 +8564,14 @@ Return ONLY valid JSON:
       if (it.spine_thumb_url) {
         stagedSlots.spine = await hydratePhotoPairFromSavedDataUrl(it.spine_thumb_url, !isQueued, !isQueued);
         if (stagedSlots.spine) {
+          stagedSlots.spine.detectedRole = 'spine';
           stagedSpineThumbUrl = it.spine_thumb_url;
           stagedSpineSourceUrl = it.spine_source_url || it.spine_thumb_url;
           stagedSpineFlipped = Boolean(it.spine_flipped);
         }
       }
-      for (const ex of (slots.extras || []).slice(0, 2)) {
+      const maxExtras = Math.max(0, MAX_SCAN_PHOTOS - (stagedSlots.front ? 1 : 0) - (stagedSlots.back ? 1 : 0) - (stagedSlots.spine ? 1 : 0));
+      for (const ex of (slots.extras || []).slice(0, maxExtras)) {
         const pair = await hydratePhotoPairFromSavedDataUrl(ex, false, !isQueued);
         if (pair) stagedSlots.extras.push(pair);
       }
@@ -8063,6 +8616,12 @@ Return ONLY valid JSON:
     currentExtracted = null;
     currentCandidates = [];
     visibleCandidateIds = null;
+    broadSearchPending = false;
+    lastSearchContext = null;
+    showEliminatedCandidates = false;
+    scanManualSealed = false;
+    const sealedResetChk = document.getElementById('scanSealedChk');
+    if (sealedResetChk) sealedResetChk.checked = false;
     detectiveDiffs = {};
     detectivePickId = null;
     detectiveEliminatedIds = new Set();
@@ -8453,6 +9012,8 @@ Return ONLY valid JSON:
       return;
     }
 
+    const copyIndexMap = computeStashCopyIndexMap(stashCache);
+
     const renderStashCard = (it) => {
       const priceText = it.est_price != null ? formatMoney(it.est_price, it.est_currency || 'USD') : '—';
       const priceCls = it.est_price == null ? 'c-muted' : (it.is_high_value ? 'c-yellow' : '');
@@ -8474,7 +9035,10 @@ Return ONLY valid JSON:
         syncText = 'PENDING'; syncCls = 'c-red';
       }
 
+      const copyInfo = copyIndexMap.get(it.id);
       const flags = [
+        it.is_sealed ? `<span class="badge badge-green">🔒 SEALED</span>` : '',
+        (copyInfo && copyInfo.total > 1) ? `<span class="badge badge-blue">COPY ${copyInfo.copyNum}/${copyInfo.total}</span>` : '',
         it.needs_verification ? `<span class="badge badge-yellow">⏳ TO VERIFY</span>` : '',
         it.is_franken_copy ? `<span class="badge badge-red">🧟 FRANKEN</span>` : '',
         it.is_high_value ? `<span class="badge badge-yellow">🔥 VALUE</span>` : '',
@@ -8565,7 +9129,7 @@ Return ONLY valid JSON:
     'notable_songs', 'litmus_track', 'litmus_artist', 'taste_scored_at'
   ];
 
-  window.recalibrateSingleStashItem = async (id) => {
+  window.recalibrateSingleStashItem = async (id) => runButtonGuarded('sdBtnRescore', '⏳ Re-Scoring...', async () => {
     const it = stashCache.find(x => x.id === id);
     if (!it) return;
     if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); return; }
@@ -8578,11 +9142,6 @@ Return ONLY valid JSON:
     const fallbackTrack = it.tracklist?.[0]?.title || it.litmus_track || '';
     const capturedFp = getPressingFingerprint(it);
     const startProfileTs = getLatestTasteProfileTime();
-    const rescoreBtn = document.getElementById('sdBtnRescore');
-    if (rescoreBtn) {
-      rescoreBtn.disabled = true;
-      rescoreBtn.textContent = '⏳ Re-Scoring...';
-    }
 
     const localMatch = checkLocalSpotify(it);
     it.spotify_matches = localMatch;
@@ -8619,7 +9178,7 @@ Return ONLY valid JSON:
         TASTE_FIELDS
       );
 
-      tasteCache.delete(`${norm(origArtist)}|${norm(origTitle)}|v233`);
+      tasteCache.delete(`${norm(origArtist)}|${norm(origTitle)}|${TASTE_CACHE_VER}`);
       await loadStashCache();
       renderStash();
       setStatus('', false);
@@ -8644,15 +9203,10 @@ Return ONLY valid JSON:
       if (err.name !== 'AbortError') toast('Re-score failed: ' + err.message, 4500);
     } finally {
       if (rescoringStashItemId === id) rescoringStashItemId = null;
-      const b = document.getElementById('sdBtnRescore');
-      if (b && activeStashItem?.id === id) {
-        b.disabled = false;
-        b.textContent = '🔄 Re-Score';
-      }
     }
-  };
+  });
 
-  window.recalibrateStashBatch = async (opts = {}) => {
+  window.recalibrateStashBatch = async (opts = {}) => runButtonGuarded('btnRecalibrateStash', '⏳ Recalibrating...', async () => {
     const { silentConfirm = false, skipConfirm = false, scope = null, suppressAutoSync = false } = (opts && typeof opts === 'object') ? opts : {};
     const noPrompt = Boolean(silentConfirm || skipConfirm);
     if (!CC.isAiReady()) { if (!noPrompt) toast('Add your Gemini API Key in Settings first'); return { updated: 0, failed: 0, skipped: true }; }
@@ -8824,7 +9378,7 @@ Return ONLY valid JSON:
       recalibrateProgressText = '';
       updateRecalibrateStashBtn();
     }
-  };
+  });
 
   function getStashPhotoSlots(it) {
     return CC.normalizePhotoSlots(it);
@@ -9683,6 +10237,14 @@ Return ONLY valid JSON:
       `;
     }
 
+    const sdCopyMap = computeStashCopyIndexMap(stashCache);
+    const sdCopyInfo = sdCopyMap.get(it.id);
+    const sdRightBadges = [
+      it.is_sealed ? `<span class="badge badge-green">🔒 SEALED</span>` : '',
+      (sdCopyInfo && sdCopyInfo.total > 1) ? `<span class="badge badge-blue">COPY ${sdCopyInfo.copyNum}/${sdCopyInfo.total}</span>` : '',
+      hasDiscogs ? `<span class="badge ${it.is_conservative_tiebreak ? 'badge-yellow' : 'badge-blue'}">#${it.discogs_id}</span>` : `<span class="badge badge-yellow">Unlisted</span>`
+    ].filter(Boolean).join('');
+
     const body = document.getElementById('sdBody');
     body.innerHTML = `
       ${galleryHtml}
@@ -9692,7 +10254,7 @@ Return ONLY valid JSON:
           <h2 style="margin:0 0 2px;">${esc(it.artist)} — ${esc(it.title)}</h2>
           <div style="font-size:0.84rem; color:var(--muted);">${esc(it.format)} · ${esc(it.country || '?')} · ${esc(it.year || '?')} · ${esc(it.label || 'Unknown Label')} · ${esc(it.catno || 'No Cat#')}</div>
         </div>
-        ${hasDiscogs ? `<span class="badge ${it.is_conservative_tiebreak ? 'badge-yellow' : 'badge-blue'}">#${it.discogs_id}</span>` : `<span class="badge badge-yellow">Unlisted</span>`}
+        <div style="display:flex; flex-wrap:wrap; justify-content:flex-end; gap:4px;">${sdRightBadges}</div>
       </div>
 
       ${alerts}
@@ -10273,6 +10835,7 @@ Return ONLY valid JSON:
     const sum = document.getElementById('googleSyncSummary');
     const mismatchBox = document.getElementById('googleAccountMismatchBox');
     const conflictsBox = document.getElementById('googleConflictsBox');
+    const secBanner = document.getElementById('googleRemoteSecretsBanner');
     const btnIn = document.getElementById('btnGoogleSignIn');
     const signedInRow = document.getElementById('googleSignedInRow');
     const btnSync = document.getElementById('btnGoogleSyncNow');
@@ -10281,9 +10844,15 @@ Return ONLY valid JSON:
     const signedIn = CC.isGoogleSignedIn();
     const hasClient = Boolean(CC.getGoogleClientId());
     const pending = CC.getPendingCloudChanges();
+    const secretsNeedUpload = Boolean(cfg.googleSyncSecrets && cfg.secretsDirty);
     const lastLoadStr = cfg.googleLastLoadAt ? new Date(cfg.googleLastLoadAt).toLocaleString() : 'Never';
     const lastSyncStr = cfg.googleLastSyncAt ? new Date(cfg.googleLastSyncAt).toLocaleString() : 'Never';
     const activeEmail = cfg.googleEmail || cfg.googleBoundEmail || '';
+
+    if (secBanner) {
+      const showSecBanner = Boolean(signedIn && hasRemoteCloudSecrets && (!CC.isAiReady() || !cfg.discogsToken));
+      secBanner.classList.toggle('hidden', !showSecBanner);
+    }
 
     // Account mismatch warning box
     if (mismatchBox) {
@@ -10352,7 +10921,7 @@ Return ONLY valid JSON:
       if (signedInRow) signedInRow.classList.remove('hidden');
       if (btnSync) {
         btnSync.classList.remove('hidden');
-        btnSync.disabled = Boolean(googleSyncInFlight || (pending === 0 && !cloudEmptyAwaitingPublish));
+        btnSync.disabled = Boolean(googleSyncInFlight || (pending === 0 && !cloudEmptyAwaitingPublish && !secretsNeedUpload));
       }
       if (btnOut) btnOut.classList.remove('hidden');
     } else if (hasClient) {
@@ -10426,6 +10995,11 @@ Return ONLY valid JSON:
   window.handleCloudPillClick = () => {
     if (CC.isGoogleSignedIn() && !cloudAccountMismatch) {
       syncGoogleDriveNow();
+      return;
+    }
+    const wasConnected = Boolean(cfg.googleBoundEmail || cfg.googleEmail || cfg.googleLastSyncAt || cfg.googleLastLoadAt);
+    if (wasConnected && !cloudAccountMismatch) {
+      googleConnectAndLoad();
       return;
     }
     switchView('settings');
@@ -10520,6 +11094,7 @@ Return ONLY valid JSON:
         }
 
         cloudAccountMismatch = null;
+        hasRemoteCloudSecrets = Boolean(res.hasRemoteSecrets);
         if (res.emptyCloud) {
           cloudEmptyAwaitingPublish = Boolean(res.hasLocalData && !cfg.googleBoundEmail);
           await refreshAllAfterCloudPull(res);
@@ -10556,18 +11131,44 @@ Return ONLY valid JSON:
     });
   }
 
-  // 1. Connect Google Drive: sign in -> identify account -> immediately await initial pull in ONE click
-  window.googleConnectAndLoad = async () => {
+  // One-tap load of saved API keys from Google Drive (fresh device helper in Settings #1)
+  window.loadRemoteSecretsFromUI = async () => runButtonGuarded('btnLoadCloudSecrets', '⏳ Loading Keys...', async () => {
+    setStatus('🔑 Loading saved API keys from Google Drive...', true);
+    try {
+      const res = await CC.loadRemoteSecretsNow();
+      setStatus('', false);
+      if (res?.ok && res.loadedKeys?.length) {
+        const chk = document.getElementById('cfgGoogleSyncSecrets');
+        if (chk) chk.checked = true;
+        applySyncedSettingsToUI();
+        updateSettingsDirtyButtons();
+        updateCloudUI();
+        toast(`🔑 Loaded ${res.loadedKeys.length} saved credential(s) & enabled Key Sync!`, 4200);
+        return true;
+      }
+      toast('No saved API keys found in Drive', 3200);
+      return false;
+    } catch (err) {
+      setStatus('', false);
+      toast('Could not load saved keys: ' + (err?.message || 'Error'), 4500);
+      return false;
+    }
+  });
+
+  // 1. Connect Google Drive: sign in (1-tap hint skips consent) -> identify account -> immediately await initial pull in ONE click
+  window.googleConnectAndLoad = async () => runButtonGuarded('btnGoogleSignIn', '⏳ Connecting...', async () => {
     saveSettings(true, 'cloud');
     try {
-      await CC.requestGoogleAccessToken('');
+      const hintEmail = cfg.googleEmail || cfg.googleBoundEmail || '';
+      await CC.requestGoogleAccessToken('', hintEmail);
       updateCloudUI();
-      await performSharedGooglePull({ quiet: false });
+      return await performSharedGooglePull({ quiet: false });
     } catch (err) {
       toast('Connect Google Drive: ' + (err?.message || 'Cancelled'), 4500);
       updateCloudUI();
+      return null;
     }
-  };
+  });
 
   // Alias for any legacy callers
   window.googleSignInAndSync = window.googleConnectAndLoad;
@@ -10605,6 +11206,7 @@ Return ONLY valid JSON:
         }
         cloudAccountMismatch = null;
         cloudEmptyAwaitingPublish = false;
+        hasRemoteCloudSecrets = Boolean(res.hasRemoteSecrets);
         await refreshAllAfterCloudPull(res);
         if (res.remainingPending > 0) cloudFollowupNeeded = true;
         if (!quiet) {
@@ -10615,11 +11217,12 @@ Return ONLY valid JSON:
             const photoNote = (res.uploadedPhotos || res.downloadedPhotos)
               ? ` · ↑${res.uploadedPhotos} ↓${res.downloadedPhotos} photos`
               : '';
+            const compactNote = res.compactedBatches ? ` · 🗜️ compacted ${res.compactedBatches}` : '';
             const warnNote = res.partialErrors?.length
               ? ` · ⚠️ ${res.partialErrors.length} warning(s)`
               : '';
             const confNote = res.conflicts?.length ? ` · ⚠️ ${res.conflicts.length} conflict(s)` : '';
-            toast(`☁️ Synced ${res.stashCount} Stash item(s) (↑${res.uploadedBatches} batch${res.uploadedBatches === 1 ? '' : 'es'})${photoNote}${confNote}${warnNote}`, 4200);
+            toast(`☁️ Synced ${res.stashCount} Stash item(s) (↑${res.uploadedBatches} batch${res.uploadedBatches === 1 ? '' : 'es'})${photoNote}${compactNote}${confNote}${warnNote}`, 4200);
           }
         }
         return res;
@@ -10633,10 +11236,10 @@ Return ONLY valid JSON:
     });
   }
 
-  window.syncGoogleDriveNow = async () => {
+  window.syncGoogleDriveNow = async () => runButtonGuarded('btnGoogleSyncNow', '⏳ Syncing...', async () => {
     saveSettings(true, 'cloud');
-    await runGoogleSyncFlow({ interactive: true, quiet: false, publishInitialLocal: true });
-  };
+    return await runGoogleSyncFlow({ interactive: true, quiet: false, publishInitialLocal: true });
+  });
 
   window.googleReconnectPreviousAccount = async () => {
     const prevEmail = cloudAccountMismatch?.previousEmail || cfg.googleBoundEmail || '';
@@ -10707,16 +11310,17 @@ Return ONLY valid JSON:
 
   // Single-flight per account Discogs collection & folder reconciliation (explicit user-triggered only; Drive-first gated!)
   window.syncWithDiscogsUI = async (manual = true, quiet = false, opts = {}) => {
-    const { skipDriveGate = false, suppressAutoSync = false } = (opts && typeof opts === 'object') ? opts : {};
-    if (manual && !suppressAutoSync) saveSettings(true, 'discogs');
-    const account = (cfg.discogsUser || '').trim();
-    if (!cfg.discogsToken || !account) {
-      if (manual) toast('Verify your Discogs account in Settings first');
-      return null;
-    }
-    if (activeDiscogsRefreshPromise && activeDiscogsRefreshAccount === account) {
-      return activeDiscogsRefreshPromise;
-    }
+    const runImpl = async () => {
+      const { skipDriveGate = false, suppressAutoSync = false } = (opts && typeof opts === 'object') ? opts : {};
+      if (manual && !suppressAutoSync) saveSettings(true, 'discogs');
+      const account = (cfg.discogsUser || '').trim();
+      if (!cfg.discogsToken || !account) {
+        if (manual) toast('Verify your Discogs account in Settings first');
+        return null;
+      }
+      if (activeDiscogsRefreshPromise && activeDiscogsRefreshAccount === account) {
+        return activeDiscogsRefreshPromise;
+      }
 
     // Drive-Before-Discogs Safety Gate (skipped when called inside Rebuild Workflow, where Drive runs explicitly in Steps 1 & 6):
     // 1) If Google Drive is connected & signed in -> sync Drive FIRST so photos, spines & grades load before checking Discogs.
@@ -10826,41 +11430,35 @@ Return ONLY valid JSON:
       }
     })();
 
-    activeDiscogsRefreshAccount = account;
-    activeDiscogsRefreshPromise = run;
-    return run;
+      activeDiscogsRefreshAccount = account;
+      activeDiscogsRefreshPromise = run;
+      return run;
+    };
+    return manual ? runButtonGuarded('btnSyncDiscogsIndex', '⏳ Syncing...', runImpl) : runImpl();
   };
 
   window.syncDiscogsCollectionUI = () => syncWithDiscogsUI(true, false);
 
+  window.autoSavePreference = (scope = 'all') => {
+    saveSettings(true, scope);
+    toast('Saved', 1200);
+  };
+
   window.updateSettingsDirtyButtons = () => {
     const gKey = (document.getElementById('cfgGeminiKey')?.value || '').trim();
-    const gModel = document.getElementById('cfgGeminiModel')?.value || 'gemini-3.5-flash-lite';
-    const gAutoPlay = Boolean(document.getElementById('cfgAutoPlay')?.checked);
-    const gAutoDet = Boolean(document.getElementById('cfgAutoDetective')?.checked);
-    const geminiDirty =
-      gKey !== String(cfg.geminiKey || '') ||
-      gModel !== String(cfg.geminiModel || 'gemini-3.5-flash-lite') ||
-      gAutoPlay !== (cfg.autoPlayHighlight !== false) ||
-      gAutoDet !== (cfg.autoDetective !== false);
+    const geminiDirty = gKey !== String(cfg.geminiKey || '');
     const btnG = document.getElementById('btnSaveGemini');
     if (btnG) btnG.disabled = !geminiDirty;
 
     const dTok = (document.getElementById('cfgDiscogsToken')?.value || '').trim();
-    const dFld = document.getElementById('cfgDiscogsFolder')?.value || '1';
-    const dHome = document.getElementById('cfgHomeCountry')?.value ?? 'US';
-    const dThresh = Number(document.getElementById('cfgThreshold')?.value) || 20;
-    const dVg = Boolean(document.getElementById('cfgFetchVg')?.checked);
-    const dVoice = Boolean(document.getElementById('cfgVoice')?.checked);
-    const discogsDirty =
-      dTok !== String(cfg.discogsToken || '') ||
-      dFld !== String(cfg.discogsFolderId || '1') ||
-      dHome !== String(cfg.homeCountry ?? 'US') ||
-      dThresh !== Number(cfg.threshold ?? 20) ||
-      dVg !== (cfg.fetchVgSuggestions !== false) ||
-      dVoice !== Boolean(cfg.voice);
+    const discogsDirty = dTok !== String(cfg.discogsToken || '');
     const btnD = document.getElementById('btnSaveDiscogs');
     if (btnD) btnD.disabled = !discogsDirty;
+
+    const spCid = (document.getElementById('cfgSpotifyClientId')?.value || '').trim();
+    const spCidDirty = spCid !== String(cfg.spotifyClientId || '');
+    const btnSpCid = document.getElementById('btnSaveSpotifyClientId');
+    if (btnSpCid) btnSpCid.disabled = !spCidDirty;
 
     const tDna = (document.getElementById('cfgTasteDna')?.value || '').trim();
     const tSoft = (document.getElementById('cfgSoftSpots')?.value || '').trim();
@@ -11214,6 +11812,7 @@ Return ONLY valid JSON:
       'geminiKey', 'discogsToken', 'discogsUser', 'discogsFolderId',
       'discogsFolders', 'discogsFields', 'spotifyClientId'
     ];
+    const prevSyncSecrets = Boolean(cfg.googleSyncSecrets);
     const prevVals = {};
     prefKeys.forEach(k => { prevVals[k] = JSON.stringify(cfg[k]); });
     secretKeys.forEach(k => { prevVals[k] = JSON.stringify(cfg[k]); });
@@ -11253,13 +11852,19 @@ Return ONLY valid JSON:
     }
 
     const prefsChanged = prefKeys.some(k => JSON.stringify(cfg[k]) !== prevVals[k]);
-    const secretsChanged = Boolean(cfg.googleSyncSecrets) && secretKeys.some(k => JSON.stringify(cfg[k]) !== prevVals[k]);
+    const anySecretValueChanged = secretKeys.some(k => JSON.stringify(cfg[k]) !== prevVals[k]);
+    const syncSecretsJustEnabled = !prevSyncSecrets && Boolean(cfg.googleSyncSecrets);
+    if (syncSecretsJustEnabled || anySecretValueChanged) {
+      cfg.secretsDirty = true;
+    }
+    const secretsChanged = Boolean(cfg.googleSyncSecrets) && (anySecretValueChanged || syncSecretsJustEnabled);
     const syncedSettingChanged = prefsChanged || secretsChanged;
 
     CC.persistCfg(syncedSettingChanged);
     refreshNotice();
     updateStageUI();
     updateSettingsDirtyButtons();
+    updateCloudUI();
 
     if (prefsChanged) {
       const outPrefs = { cfgUpdatedAt: Number(cfg.cfgUpdatedAt || Date.now()) };
@@ -11268,19 +11873,21 @@ Return ONLY valid JSON:
         updateCloudUI();
         scheduleGoogleAutoSync();
       }).catch(() => {});
+    } else if (secretsChanged) {
+      scheduleGoogleAutoSync();
     }
     if (!silent) {
       toast('Settings saved!');
     }
   };
 
-  window.testAiConnection = async () => {
+  window.testAiConnection = async () => runButtonGuarded('btnTestGemini', '⏳ Testing...', async () => {
     saveSettings(true, 'gemini');
     const badge = document.getElementById('aiStatusBadge');
     if (!CC.isAiReady()) {
       badge.style.color = 'var(--red)';
       badge.textContent = '❌ Paste API key';
-      return;
+      return false;
     }
     badge.style.color = 'var(--muted)';
     badge.textContent = 'Testing Gemini...';
@@ -11291,17 +11898,19 @@ Return ONLY valid JSON:
       badge.textContent = `✅ Connected (${cfg.geminiModel})`;
       setStatus('', false);
       toast(`✅ Connected to ${aiEngineLabel()}!`);
+      return true;
     } catch (err) {
       setStatus('', false);
       badge.style.color = 'var(--red)';
       badge.textContent = '❌ Error';
       if (err.name !== 'AbortError') toast('Gemini test failed: ' + err.message, 5200);
+      return false;
     }
-  };
+  });
 
-  window.verifyDiscogsAccount = async () => {
+  window.verifyDiscogsAccount = async () => runButtonGuarded('btnVerifyDiscogs', '⏳ Verifying...', async () => {
     saveSettings(true, 'discogs');
-    if (!cfg.discogsToken) { toast('Paste your Discogs Token first'); return; }
+    if (!cfg.discogsToken) { toast('Paste your Discogs Token first'); return false; }
     setStatus('Verifying Discogs, folders & grading fields...', true);
     try {
       const id = await CC.discogsFetch('/oauth/identity');
@@ -11321,11 +11930,13 @@ Return ONLY valid JSON:
         activeDiscogsFolderFilter = null;
       }
 
-      populateFolders(); CC.persistCfg(); refreshNotice();
+      if (cfg.googleSyncSecrets) cfg.secretsDirty = true;
+      populateFolders(); CC.persistCfg(); refreshNotice(); updateCloudUI();
       setStatus('', false);
       toast(`✅ Connected as @${id.username} — tap Sync with Discogs when ready to pull your collection.`, 4200);
-    } catch (err) { setStatus('', false); toast('Discogs verify failed: ' + err.message, 4000); }
-  };
+      return true;
+    } catch (err) { setStatus('', false); toast('Discogs verify failed: ' + err.message, 4000); return false; }
+  });
 
   function populateFolders() {
     const sel = document.getElementById('cfgDiscogsFolder');
@@ -11667,6 +12278,283 @@ Return ONLY valid JSON:
     }
   }
 
+  // ==================== FIRST-RUN WELCOME & GATED SETUP WIZARD ====================
+  function updateOnboardingNavState() {
+    const topBar = document.getElementById('obTopBar');
+    const stepLbl = document.getElementById('obStepLabel');
+    const fill = document.getElementById('obProgressFill');
+    if (topBar) topBar.classList.toggle('hidden', obCurrentStep === 0);
+    if (stepLbl && obCurrentStep > 0) stepLbl.textContent = `STEP ${obCurrentStep} OF 4`;
+    if (fill && obCurrentStep > 0) fill.style.width = `${Math.min(100, (obCurrentStep / 4) * 100)}%`;
+
+    for (let i = 0; i <= 4; i++) {
+      const s = document.getElementById(`obSlide${i}`);
+      if (s) s.classList.toggle('hidden', i !== obCurrentStep);
+    }
+
+    const s1Next = document.getElementById('obStep1NextBtn');
+    if (s1Next) {
+      s1Next.textContent = CC.isGoogleSignedIn() ? 'Next →' : 'Skip for Now →';
+      s1Next.className = CC.isGoogleSignedIn() ? 'btn btn-green btn-sm' : 'btn btn-sm';
+    }
+    const s2Next = document.getElementById('obStep2NextBtn');
+    if (s2Next) s2Next.disabled = !obGeminiVerified;
+    const s3Next = document.getElementById('obStep3NextBtn');
+    if (s3Next) s3Next.disabled = !obDiscogsVerified;
+  }
+
+  window.openOnboardingWizard = (startStep = 0) => {
+    const modal = document.getElementById('onboardingModal');
+    if (!modal) return;
+    obCurrentStep = Math.max(0, Math.min(4, Number(startStep) || 0));
+    obGeminiVerified = false;
+    obDiscogsVerified = false;
+
+    const gInput = document.getElementById('obGeminiKey');
+    if (gInput) gInput.value = cfg.geminiKey || '';
+    const dInput = document.getElementById('obDiscogsToken');
+    if (dInput) dInput.value = cfg.discogsToken || '';
+    const spCid = document.getElementById('obSpotifyClientId');
+    if (spCid) spCid.value = cfg.spotifyClientId || '';
+    const redirEl = document.getElementById('obRedirectUriText');
+    if (redirEl) redirEl.textContent = CC.REDIRECT_URI;
+    const dnaEl = document.getElementById('obTasteDna');
+    if (dnaEl) dnaEl.value = spotifyProfile?.tasteDna || '';
+    const ssEl = document.getElementById('obSoftSpots');
+    if (ssEl) ssEl.value = spotifyProfile?.softSpots || '';
+
+    const driveSt = document.getElementById('obDriveStatus');
+    if (driveSt) {
+      driveSt.style.color = CC.isGoogleSignedIn() ? 'var(--green)' : 'var(--muted)';
+      driveSt.textContent = CC.isGoogleSignedIn() ? `✅ Connected as ${cfg.googleEmail || cfg.googleBoundEmail || 'Google'}` : '';
+    }
+    const secBox = document.getElementById('obRemoteSecretsBox');
+    if (secBox) secBox.classList.toggle('hidden', !(CC.isGoogleSignedIn() && hasRemoteCloudSecrets));
+
+    const gSt = document.getElementById('obGeminiStatus');
+    if (gSt) { gSt.textContent = ''; gSt.style.color = 'var(--muted)'; }
+    const dSt = document.getElementById('obDiscogsStatus');
+    if (dSt) { dSt.textContent = ''; dSt.style.color = 'var(--muted)'; }
+    const pSt = document.getElementById('obPremiumStatus');
+    if (pSt) { pSt.textContent = ''; pSt.style.color = 'var(--muted)'; }
+    const fSt = document.getElementById('obFreeStatus');
+    if (fSt) { fSt.textContent = ''; fSt.style.color = 'var(--muted)'; }
+
+    obResetTasteBranch();
+    updateOnboardingNavState();
+    modal.classList.remove('hidden');
+  };
+
+  window.obGoStep = (step) => {
+    const target = Math.max(0, Math.min(4, Number(step) || 0));
+    if (target > 2 && !obGeminiVerified) {
+      toast('Test & verify your Gemini API Key before continuing', 2600);
+      return;
+    }
+    if (target > 3 && !obDiscogsVerified) {
+      toast('Verify your Discogs token before continuing', 2600);
+      return;
+    }
+    obCurrentStep = target;
+    updateOnboardingNavState();
+  };
+
+  window.obConnectGoogleDrive = async () => runButtonGuarded('obBtnConnectDrive', '⏳ Connecting...', async () => {
+    const st = document.getElementById('obDriveStatus');
+    const secBox = document.getElementById('obRemoteSecretsBox');
+    if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Connecting to Google Drive...'; }
+    try {
+      const hintEmail = cfg.googleEmail || cfg.googleBoundEmail || '';
+      await CC.requestGoogleAccessToken('', hintEmail);
+      updateCloudUI();
+      const res = await performSharedGooglePull({ quiet: false });
+      if (st) {
+        st.style.color = 'var(--green)';
+        st.textContent = `✅ Connected as ${res?.email || cfg.googleEmail || 'Google'}${res?.stashCount ? ` · Loaded ${res.stashCount} item(s)` : ''}`;
+      }
+      const remoteSecFound = Boolean(res?.hasRemoteSecrets || hasRemoteCloudSecrets);
+      if (secBox) secBox.classList.toggle('hidden', !remoteSecFound);
+      // Sync any already-loaded keys into wizard inputs
+      const gInput = document.getElementById('obGeminiKey');
+      if (gInput && cfg.geminiKey) gInput.value = cfg.geminiKey;
+      const dInput = document.getElementById('obDiscogsToken');
+      if (dInput && cfg.discogsToken) dInput.value = cfg.discogsToken;
+      updateOnboardingNavState();
+    } catch (err) {
+      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ ' + (err?.message || 'Sign-in cancelled'); }
+      updateOnboardingNavState();
+    }
+  });
+
+  window.obLoadSavedKeysAndFinish = async () => runButtonGuarded('obBtnLoadSecretsFinish', '⏳ Loading Keys...', async () => {
+    const ok = await loadRemoteSecretsFromUI();
+    if (ok) {
+      finishOnboardingWizard(false);
+    }
+  });
+
+  window.obOnGeminiInput = () => {
+    obGeminiVerified = false;
+    const st = document.getElementById('obGeminiStatus');
+    if (st) st.textContent = '';
+    updateOnboardingNavState();
+  };
+
+  window.obSaveAndTestGemini = async () => runButtonGuarded('obBtnTestGemini', '⏳ Testing...', async () => {
+    const val = (document.getElementById('obGeminiKey')?.value || '').trim();
+    const st = document.getElementById('obGeminiStatus');
+    if (!val) {
+      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ Paste your Gemini API key first.'; }
+      return;
+    }
+    const cfgInput = document.getElementById('cfgGeminiKey');
+    if (cfgInput) cfgInput.value = val;
+    saveSettings(true, 'gemini');
+    if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Testing Gemini connection...'; }
+    try {
+      await CC.callAI([{ text: 'Return ONLY valid JSON: {"ok": true}' }], null, { retryLabel: 'Gemini Test' });
+      obGeminiVerified = true;
+      if (st) { st.style.color = 'var(--green)'; st.textContent = `✅ Gemini verified (${cfg.geminiModel})! Tap Next →`; }
+      const badge = document.getElementById('aiStatusBadge');
+      if (badge) { badge.style.color = 'var(--green)'; badge.textContent = `✅ Connected (${cfg.geminiModel})`; }
+      updateOnboardingNavState();
+    } catch (err) {
+      obGeminiVerified = false;
+      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ ' + (err?.message || 'Gemini test failed'); }
+      updateOnboardingNavState();
+    }
+  });
+
+  window.obOnDiscogsInput = () => {
+    obDiscogsVerified = false;
+    const st = document.getElementById('obDiscogsStatus');
+    if (st) st.textContent = '';
+    updateOnboardingNavState();
+  };
+
+  window.obSaveAndVerifyDiscogs = async () => runButtonGuarded('obBtnVerifyDiscogs', '⏳ Verifying...', async () => {
+    const val = (document.getElementById('obDiscogsToken')?.value || '').trim();
+    const st = document.getElementById('obDiscogsStatus');
+    if (!val) {
+      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ Paste your Discogs Personal Access Token first.'; }
+      return;
+    }
+    const cfgInput = document.getElementById('cfgDiscogsToken');
+    if (cfgInput) cfgInput.value = val;
+    saveSettings(true, 'discogs');
+    if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Verifying Discogs account...'; }
+    const ok = await verifyDiscogsAccount();
+    if (ok) {
+      obDiscogsVerified = true;
+      if (st) { st.style.color = 'var(--green)'; st.textContent = `✅ Verified @${cfg.discogsUser} (${getDiscogsFoldersList().length} folder(s))! Tap Next →`; }
+    } else {
+      obDiscogsVerified = false;
+      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ Discogs verification failed — double-check your token.'; }
+    }
+    updateOnboardingNavState();
+  });
+
+  window.obResetTasteBranch = () => {
+    ['obSpotifyQ2', 'obBranchPremium', 'obBranchFree', 'obBranchNoSpotify', 'obSwitchBranchRow'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.classList.add('hidden');
+    });
+    const q1 = document.getElementById('obSpotifyQ1');
+    if (q1) q1.classList.remove('hidden');
+  };
+
+  window.obChooseHasSpotify = (hasSpotify) => {
+    const q1 = document.getElementById('obSpotifyQ1');
+    if (q1) q1.classList.add('hidden');
+    const sw = document.getElementById('obSwitchBranchRow');
+    if (sw) sw.classList.remove('hidden');
+    if (hasSpotify) {
+      document.getElementById('obSpotifyQ2')?.classList.remove('hidden');
+    } else {
+      document.getElementById('obBranchNoSpotify')?.classList.remove('hidden');
+    }
+  };
+
+  window.obChooseSpotifyPremium = (isPremium) => {
+    document.getElementById('obSpotifyQ2')?.classList.add('hidden');
+    document.getElementById('obSwitchBranchRow')?.classList.remove('hidden');
+    if (isPremium) {
+      document.getElementById('obBranchPremium')?.classList.remove('hidden');
+      const rEl = document.getElementById('obRedirectUriText');
+      if (rEl) rEl.textContent = CC.REDIRECT_URI;
+    } else {
+      document.getElementById('obBranchFree')?.classList.remove('hidden');
+    }
+  };
+
+  window.obSaveSpotifyClientId = () => {
+    const val = (document.getElementById('obSpotifyClientId')?.value || '').trim();
+    const st = document.getElementById('obPremiumStatus');
+    const cfgInput = document.getElementById('cfgSpotifyClientId');
+    if (cfgInput) cfgInput.value = val;
+    saveSettings(true, 'music');
+    if (st) {
+      st.style.color = val ? 'var(--green)' : 'var(--red)';
+      st.textContent = val ? '✅ Spotify Client ID saved!' : '❌ Paste your 32-character Client ID first.';
+    }
+  };
+
+  window.obStartSpotifyLiked = async () => {
+    obSaveSpotifyClientId();
+    if (!cfg.spotifyClientId) return;
+    try { localStorage.setItem(ONBOARDING_DONE_KEY, '1'); } catch (_) {}
+    document.getElementById('onboardingModal')?.classList.add('hidden');
+    await startSpotifyAuth('liked');
+  };
+
+  window.obImportExportifyCsv = async (file) => {
+    if (!file) return;
+    const st = document.getElementById('obFreeStatus');
+    if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Importing CSV...'; }
+    await importExportifyCSV(file);
+    if (st && spotifyProfile?.totalTracks) {
+      st.style.color = 'var(--green)';
+      st.textContent = `✅ Imported ${spotifyProfile.totalTracks.toLocaleString()} tracks & ${spotifyProfile.totalArtists.toLocaleString()} artists! Tap 🧠 Auto-Draft Profile.`;
+    }
+  };
+
+  window.obAutoDraftTaste = async () => runButtonGuarded('obBtnAutoDraft', '⏳ Drafting...', async () => {
+    const st = document.getElementById('obFreeStatus');
+    if (!spotifyProfile?.totalArtists) {
+      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ Import an Exportify .csv file first.'; }
+      return;
+    }
+    if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Drafting Taste Profile from your CSV...'; }
+    await analyzeFullSpotifyDNA();
+    if (st && spotifyProfile?.tasteDna) {
+      st.style.color = 'var(--green)';
+      st.textContent = `✅ Taste Profile drafted (${spotifyProfile.tasteDna.length} chars)! Ready to finish.`;
+    }
+  });
+
+  window.finishOnboardingWizard = async (skipped = false) => {
+    if (!skipped) {
+      const noSpBranch = document.getElementById('obBranchNoSpotify');
+      if (noSpBranch && !noSpBranch.classList.contains('hidden')) {
+        const dna = (document.getElementById('obTasteDna')?.value || '').trim();
+        const ss = (document.getElementById('obSoftSpots')?.value || '').trim();
+        if (dna || ss) {
+          const cfgDna = document.getElementById('cfgTasteDna');
+          const cfgSs = document.getElementById('cfgSoftSpots');
+          if (cfgDna) cfgDna.value = dna;
+          if (cfgSs) cfgSs.value = ss;
+          await saveTasteDnaManual(true);
+        }
+      }
+    }
+    try { localStorage.setItem(ONBOARDING_DONE_KEY, '1'); } catch (_) {}
+    document.getElementById('onboardingModal')?.classList.add('hidden');
+    refreshNotice();
+    updateSettingsDirtyButtons();
+    updateCloudUI();
+    if (!skipped) toast('✅ Setup complete — ready to scan!', 3000);
+  };
+
   // ==================== INIT ====================
   async function init() {
     CC.setStatusCallback(setStatus);
@@ -11746,9 +12634,21 @@ Return ONLY valid JSON:
     const stashSortSel = document.getElementById('stashSort');
     if (stashSortSel) stashSortSel.value = activeStashSort;
 
-    // Quietly pull cloud updates on tab focus/visibility if signed in & stale > 2 min
-    const maybeQuietCloudPull = () => {
+    // Silent Google Drive token refresh on boot if previously signed in and token is expired or within 5 min of expiry
+    const hasKnownGoogleAccount = Boolean(cfg.googleBoundEmail || cfg.googleEmail);
+    if (hasKnownGoogleAccount && CC.isGoogleTokenExpiringSoon(5 * 60 * 1000)) {
+      CC.trySilentGoogleRefresh().then((ok) => {
+        if (ok) updateCloudUI();
+      }).catch(() => {});
+    }
+
+    // Quietly refresh Google token & pull cloud updates on tab focus/visibility if stale > 2 min
+    const maybeQuietCloudPull = async () => {
       if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if ((cfg.googleBoundEmail || cfg.googleEmail) && CC.isGoogleTokenExpiringSoon(5 * 60 * 1000)) {
+        const refreshed = await CC.trySilentGoogleRefresh().catch(() => false);
+        if (refreshed) updateCloudUI();
+      }
       if (!CC.isGoogleSignedIn() || cloudAccountMismatch || googleSyncInFlight) return;
       const now = Date.now();
       const lastCheck = Math.max(Number(cfg.googleLastLoadAt || 0), Number(cfg.googleLastSyncAt || 0), lastQuietFocusPullAt);
@@ -11814,6 +12714,12 @@ Return ONLY valid JSON:
       } catch (e) { setStatus('', false); toast('Spotify error: ' + e.message, 4500); }
     } else {
       try { history.replaceState({ view: 'scan', modal: null }, ''); } catch (_) {}
+      // Show First-Run Welcome & Gated Setup Wizard ONLY on fresh first run
+      let onboardingDone = false;
+      try { onboardingDone = Boolean(localStorage.getItem(ONBOARDING_DONE_KEY)); } catch (_) {}
+      if (!CC.isAiReady() && !cfg.discogsToken && stashCache.length === 0 && !onboardingDone) {
+        openOnboardingWizard(0);
+      }
     }
   }
 

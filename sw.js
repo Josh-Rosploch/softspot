@@ -1,4 +1,4 @@
-const SHELL_VERSION = '2.3.3';
+const SHELL_VERSION = '2.4.0';
 const SCOPE_PATH = new URL(self.registration.scope).pathname;
 
 function hashScopePath(str) {
@@ -22,6 +22,8 @@ const CACHE_NAME = CACHE_PREFIX + 'v' + SHELL_VERSION;
 const SHELL_ASSETS = [
   './',
   './index.html',
+  './privacy.html',
+  './terms.html',
   './style.css?v=' + SHELL_VERSION,
   './apis.js?v=' + SHELL_VERSION,
   './app.js?v=' + SHELL_VERSION
