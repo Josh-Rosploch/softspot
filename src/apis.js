@@ -1,4 +1,4 @@
-/* softspot-shell: 2.7.2 */
+/* softspot-shell: 2.7.4 */
 (() => {
   'use strict';
 
@@ -4175,6 +4175,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
         tasteDna: '',
         tasteProfileOrigin: 'manual',
         tasteManualSeed: '',
+        dnaDraftedLibrarySig: '',
         softSpots: '',
         dnaUpdatedAt: 0
       };
@@ -4189,6 +4190,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
       : {};
     if (!p.tasteProfileOrigin) p.tasteProfileOrigin = 'manual';
     if (typeof p.tasteManualSeed !== 'string') p.tasteManualSeed = '';
+    if (typeof p.dnaDraftedLibrarySig !== 'string') p.dnaDraftedLibrarySig = '';
 
     const rawSources = Array.isArray(p.importedSources) ? p.importedSources : [];
     const structuredSources = rawSources.filter(s => s && typeof s === 'object' && s.sourceId && Array.isArray(s.items));
@@ -5508,6 +5510,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
               tasteDna: nextProf.tasteDna || '',
               tasteProfileOrigin: nextProf.tasteProfileOrigin || 'manual',
               tasteManualSeed: nextProf.tasteManualSeed || '',
+              dnaDraftedLibrarySig: nextProf.dnaDraftedLibrarySig || '',
               softSpots: '',
               dnaUpdatedAt: Number(nextProf.dnaUpdatedAt || editNow)
             }]
@@ -7066,6 +7069,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
         base.tasteDna = sp.tasteDna || '';
         base.tasteProfileOrigin = sp.tasteProfileOrigin || base.tasteProfileOrigin || 'manual';
         base.tasteManualSeed = typeof sp.tasteManualSeed === 'string' ? sp.tasteManualSeed : (base.tasteManualSeed || '');
+        base.dnaDraftedLibrarySig = typeof sp.dnaDraftedLibrarySig === 'string' ? sp.dnaDraftedLibrarySig : (base.dnaDraftedLibrarySig || '');
         base.softSpots = sp.softSpots || '';
         base.dnaUpdatedAt = Number(sp.dnaUpdatedAt || 0);
       }
@@ -7181,6 +7185,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
             tasteDna: op.tasteDna ?? '',
             tasteProfileOrigin: op.tasteProfileOrigin || 'manual',
             tasteManualSeed: typeof op.tasteManualSeed === 'string' ? op.tasteManualSeed : '',
+            dnaDraftedLibrarySig: typeof op.dnaDraftedLibrarySig === 'string' ? op.dnaDraftedLibrarySig : '',
             softSpots: op.softSpots ?? '',
             dnaUpdatedAt: Number(op.dnaUpdatedAt || b.createdAt)
           });
@@ -7523,6 +7528,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
                   nextProf.tasteDna = normCloud.tasteDna || '';
                   nextProf.tasteProfileOrigin = normCloud.tasteProfileOrigin || 'manual';
                   nextProf.tasteManualSeed = typeof normCloud.tasteManualSeed === 'string' ? normCloud.tasteManualSeed : '';
+                  nextProf.dnaDraftedLibrarySig = typeof normCloud.dnaDraftedLibrarySig === 'string' ? normCloud.dnaDraftedLibrarySig : '';
                   nextProf.softSpots = normCloud.softSpots || '';
                   nextProf.dnaUpdatedAt = Number(normCloud.dnaUpdatedAt || 0);
                 }
@@ -7766,6 +7772,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
                   tasteDna: normSp.tasteDna || '',
                   tasteProfileOrigin: normSp.tasteProfileOrigin || 'manual',
                   tasteManualSeed: normSp.tasteManualSeed || '',
+                  dnaDraftedLibrarySig: normSp.dnaDraftedLibrarySig || '',
                   softSpots: '',
                   dnaUpdatedAt: Number(normSp.dnaUpdatedAt || Date.now())
                 });
@@ -8195,6 +8202,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
             tasteDna: latestSpRaw.tasteDna || '',
             tasteProfileOrigin: latestSpRaw.tasteProfileOrigin || 'manual',
             tasteManualSeed: latestSpRaw.tasteManualSeed || '',
+            dnaDraftedLibrarySig: latestSpRaw.dnaDraftedLibrarySig || '',
             softSpots: '',
             dnaUpdatedAt: Number(latestSpRaw.dnaUpdatedAt || 0),
             libraryUpdatedAt: Number(latestSpRaw.libraryUpdatedAt || 0)
@@ -8681,6 +8689,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
                 dna: nextSpotify.tasteDna,
                 orig: nextSpotify.tasteProfileOrigin,
                 seed: nextSpotify.tasteManualSeed,
+                sig: nextSpotify.dnaDraftedLibrarySig,
                 src: nextSpotify.importedSources,
                 del: nextSpotify.deletedSourceIds,
                 svc: nextSpotify.serviceSettings
@@ -8700,6 +8709,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
                 base.tasteDna = normInc.tasteDna || '';
                 base.tasteProfileOrigin = normInc.tasteProfileOrigin || 'manual';
                 base.tasteManualSeed = normInc.tasteManualSeed || '';
+                base.dnaDraftedLibrarySig = normInc.dnaDraftedLibrarySig || '';
                 base.softSpots = normInc.softSpots || '';
                 base.dnaUpdatedAt = incDna;
               }
@@ -8708,6 +8718,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
                 dna: base.tasteDna,
                 orig: base.tasteProfileOrigin,
                 seed: base.tasteManualSeed,
+                sig: base.dnaDraftedLibrarySig,
                 src: base.importedSources,
                 del: base.deletedSourceIds,
                 svc: base.serviceSettings
@@ -8726,6 +8737,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
               tasteDna: nextSpotify.tasteDna || '',
               tasteProfileOrigin: nextSpotify.tasteProfileOrigin || 'manual',
               tasteManualSeed: nextSpotify.tasteManualSeed || '',
+              dnaDraftedLibrarySig: nextSpotify.dnaDraftedLibrarySig || '',
               softSpots: '',
               dnaUpdatedAt: Number(nextSpotify.dnaUpdatedAt || Date.now())
             });

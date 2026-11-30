@@ -1,4 +1,4 @@
-/* softspot-shell: 2.7.2 */
+/* softspot-shell: 2.7.4 */
 (() => {
   'use strict';
   const CC = window.CC;
@@ -41,13 +41,15 @@
   const STASH_SORT_KEY = 'cratecheck_stash_sort_v1';
   const ONBOARDING_DONE_KEY = 'cratecheck_onboarding_done_v1';
   const THEME_KEY = 'cratecheck_theme_v1';
-  const TASTE_CACHE_VER = 'v272';
+  const TASTE_CACHE_VER = 'v274';
   const RAW_EXT_RX = /\.(arw|dng|cr2|cr3|nef|nrw|orf|raf|rw2|pef|srw|raw)$/i;
   const RAW_MIME_RX = /(raw|x-sony-arw|x-canon-cr2|x-nikon-nef|x-adobe-dng)/i;
   const MAX_PHOTO_BYTES = 24 * 1024 * 1024;
   const MAX_PHOTO_PIXELS = 64 * 1000 * 1000;
 
   let scanInFlight = false;
+  let userMarkedLooseMedia = false;
+  let isDraftingTasteNow = false;
   let spotifyProfile = null;
   let pendingSvcUpload = { serviceId: 'spotify', mode: 'add' };
   let obSelectedServiceId = 'spotify';
@@ -698,7 +700,7 @@
       openStashDetail(activeStashItem.id, true);
     }
     if (currentInspected && !document.getElementById('inspectorCard')?.classList.contains('hidden')) {
-      renderInspector();
+      renderInspector(currentInspected, Boolean(currentInspected.discogs_id));
     }
     toast(`Currency set to ${cfg.displayCurrency} (${CC.getCurrencySymbol(cfg.displayCurrency)})`, 1800);
   };
@@ -845,6 +847,18 @@
     return [0, 90, 180, 270].includes(fb) ? fb : 0;
   }
   CC.spineTextDirectionToDeg = spineTextDirectionToDeg;
+
+  // Deterministic content top-edge -> clockwise rotation degrees so covers/cassettes/labels always stand upright
+  function contentTopEdgeToDeg(edge, fallbackDeg = 0) {
+    const e = String(edge || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (e === 'top') return 0;
+    if (e === 'left') return 90;
+    if (e === 'bottom') return 180;
+    if (e === 'right') return 270;
+    const fb = Number(fallbackDeg);
+    return [0, 90, 180, 270].includes(fb) ? fb : 0;
+  }
+  CC.contentTopEdgeToDeg = contentTopEdgeToDeg;
 
   function escapeRegExpStr(s) {
     return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -2031,9 +2045,9 @@
 
   // Shared Gemini Vision auto-crop + role detection helper (MEDIUM thinking, always requires tight box_2d & letter-top spine orientation)
   async function autoCropImageWithGemini(dataUrl, slot = 'auto') {
-    if (!dataUrl || !CC.isAiReady()) return { box_2d: null, spine_rotation: 0, role: null, error: '' };
+    if (!dataUrl || !CC.isAiReady()) return { box_2d: null, spine_rotation: 0, content_rotation: 0, role: null, error: '' };
     const b64 = await renderDataUrlToCompactJpegB64(dataUrl, 1280, 0.84);
-    if (!b64) return { box_2d: null, spine_rotation: 0, role: null, error: '' };
+    if (!b64) return { box_2d: null, spine_rotation: 0, content_rotation: 0, role: null, error: '' };
 
     const isForcedSpine = slot === 'spine';
     const isAutoRole = slot === 'auto';
@@ -2050,7 +2064,8 @@ Return ONLY valid JSON:
 {
   "role": "spine",
   "box_2d": [ymin, xmin, ymax, xmax],
-  "spine_text_direction": "left_to_right" | "right_to_left" | "bottom_to_top" | "top_to_bottom"
+  "spine_text_direction": "left_to_right" | "right_to_left" | "bottom_to_top" | "top_to_bottom",
+  "content_top_edge": "top" | "left" | "bottom" | "right"
 }`
       : `Inspect this photo of physical music media (cassette, CD, vinyl, VHS, 8-track, or an unfolded/flat cassette J-card).
 1. Identify the photo's "role" from what is visually shown (do NOT assume any order):
@@ -2062,11 +2077,13 @@ Return ONLY valid JSON:
    - "disc": close-up of a CD/DVD/MiniDisc disc face or bare cassette shell
    - "extra": gatefold, inner sleeve, runout/matrix close-up, insert, lyric sheet, or defect detail
 2. ALWAYS return "box_2d": [ymin, xmin, ymax, xmax] on a 0-1000 scale tightly framing the physical media/case/sleeve/spine to remove dead table, background, and hand whitespace (even if already tightly framed — NEVER return null!).
-3. If "role" is "spine", return "spine_text_direction" describing the exact reading direction of the spine text in the photo ("left_to_right" = upright horizontal, "right_to_left" = upside-down horizontal, "bottom_to_top" = vertical reading upward, "top_to_bottom" = vertical reading downward). Otherwise return "left_to_right".
+3. Report "content_top_edge": which edge of this photo the TOP of the cover art, cassette shell, or upright text currently faces ("top" = already upright, "left" = sideways with top facing left edge, "bottom" = upside down, "right" = sideways with top facing right edge).
+4. If "role" is "spine", return "spine_text_direction" describing the exact reading direction of the spine text in the photo ("left_to_right" = upright horizontal, "right_to_left" = upside-down horizontal, "bottom_to_top" = vertical reading upward, "top_to_bottom" = vertical reading downward). Otherwise return "left_to_right".
 Return ONLY valid JSON:
 {
   "role": "front" | "back" | "spine" | "label_a" | "label_b" | "disc" | "extra",
   "box_2d": [ymin, xmin, ymax, xmax],
+  "content_top_edge": "top" | "left" | "bottom" | "right",
   "spine_text_direction": "left_to_right" | "right_to_left" | "bottom_to_top" | "top_to_bottom"
 }`;
 
@@ -2080,8 +2097,7 @@ Return ONLY valid JSON:
       const allowedRoles = ['front', 'back', 'spine', 'label_a', 'label_b', 'disc', 'extra'];
       const detectedRole = allowedRoles.includes(rawRole) ? rawRole : (isForcedSpine ? 'spine' : (isAutoRole ? null : slot));
       const treatAsSpine = isForcedSpine || detectedRole === 'spine';
-      const rawBox = Array.isArray(res?.box_2d) && res.box_2d.length === 4 ? res.box_2d.map(Number) : null;
-      const validBox = (rawBox && rawBox.every(Number.isFinite)) ? rawBox : null;
+      const validBox = extractBox2d(res);
       const minSpan = treatAsSpine ? 25 : 120;
       let cleanBox = null;
       if (validBox) {
@@ -2094,10 +2110,17 @@ Return ONLY valid JSON:
         }
       }
       const spineRotation = spineTextDirectionToDeg(res?.spine_text_direction, res?.spine_rotation);
-      return { box_2d: cleanBox, spine_rotation: treatAsSpine ? spineRotation : 0, role: detectedRole, error: '' };
+      const contentRotation = treatAsSpine ? 0 : contentTopEdgeToDeg(res?.content_top_edge, res?.content_rotation);
+      return {
+        box_2d: cleanBox,
+        spine_rotation: treatAsSpine ? spineRotation : 0,
+        content_rotation: contentRotation,
+        role: detectedRole,
+        error: ''
+      };
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
-      return { box_2d: null, spine_rotation: 0, role: null, error: err?.message || 'Auto-crop unavailable' };
+      return { box_2d: null, spine_rotation: 0, content_rotation: 0, role: null, error: err?.message || 'Auto-crop unavailable' };
     }
   }
 
@@ -2194,20 +2217,21 @@ Return ONLY valid JSON:
       const res = await autoCropImageWithGemini(snapUrl, cropState.mode);
       if (!cropState.active) return;
       let box = res.box_2d;
-      if (cropState.mode === 'spine' && res.spine_rotation) {
-        cropState.srcCanvas = rotateCanvasByDeg(cropState.srcCanvas, res.spine_rotation);
-        cropState.rotationDeg = ((Number(cropState.rotationDeg) || 0) + res.spine_rotation) % 360;
+      const autoRot = cropState.mode === 'spine' ? (res.spine_rotation || 0) : (res.content_rotation || 0);
+      if (autoRot) {
+        cropState.srcCanvas = rotateCanvasByDeg(cropState.srcCanvas, autoRot);
+        cropState.rotationDeg = ((Number(cropState.rotationDeg) || 0) + autoRot) % 360;
         cropState.rotatedInModal = true;
-        if (box) box = rotateBox2dClockwise(box, res.spine_rotation);
+        if (box) box = rotateBox2dClockwise(box, autoRot);
       }
       const nextRect = box ? box2dToNormRect(box, 0.025, cropState.mode === 'spine' ? 25 : 150) : null;
       if (nextRect) {
         cropState.rect = nextRect;
         renderCropCanvas();
-        toast('✨ Auto-crop framed!', 1800);
+        toast(autoRot ? '✨ Auto-rotated & framed!' : '✨ Auto-crop framed!', 1800);
       } else {
         renderCropCanvas();
-        toast(res.spine_rotation ? '↻ Spine upright — drag corners if needed' : 'Already tightly framed — drag corners to fine-tune', 2200);
+        toast(autoRot ? '↻ Auto-oriented upright — drag corners if needed' : 'Already tightly framed — drag corners to fine-tune', 2200);
       }
     } catch (err) {
       if (err?.name !== 'AbortError') toast('Auto-crop failed: ' + (err?.message || 'Error'), 3200);
@@ -3374,6 +3398,13 @@ Return ONLY valid JSON:
     }
   };
 
+  function extractBox2d(entry) {
+    const raw = Array.isArray(entry) ? entry : (Array.isArray(entry?.box_2d) ? entry.box_2d : null);
+    if (!raw || raw.length !== 4) return null;
+    const nums = raw.map(Number);
+    return nums.every(Number.isFinite) ? nums : null;
+  }
+
   async function autoCropStagedPhotosNow(targetSlots = null, opts = {}) {
     const { force = false, bypassSetting = false, allowManualOverride = false } = (opts && typeof opts === 'object') ? opts : {};
     const entries = getStagedSlotEntries();
@@ -3427,11 +3458,12 @@ For EACH photo index 0..${prepared.length - 1}:
    - "disc": close-up of a CD/DVD/MiniDisc disc face or bare cassette shell
    - "extra": gatefold, inner sleeve, runout/matrix close-up, insert, lyric sheet, or defect detail
 2. ALWAYS return "box_2d": [ymin, xmin, ymax, xmax] on a 0-1000 scale tightly framing the physical media/case/sleeve/spine to remove dead table, background, and hand whitespace (even if already tightly framed — NEVER return null).
-3. If "role" is "spine", return "spine_text_direction" describing the exact reading direction of the spine text in the photo ("left_to_right" = upright horizontal, "right_to_left" = upside-down horizontal, "bottom_to_top" = vertical reading upward, "top_to_bottom" = vertical reading downward). Otherwise return "left_to_right".
+3. ALWAYS return "content_top_edge": which edge of the photo the TOP of the cover artwork, cassette shell, disc label, or upright text currently faces ("top" = already upright, "left" = sideways with top facing left edge, "bottom" = upside down, "right" = sideways with top facing right edge).
+4. If "role" is "spine", return "spine_text_direction" describing the exact reading direction of the spine text in the photo ("left_to_right" = upright horizontal, "right_to_left" = upside-down horizontal, "bottom_to_top" = vertical reading upward, "top_to_bottom" = vertical reading downward). Otherwise return "left_to_right".
 Return ONLY valid JSON:
 {
   "items": [
-    { "index": 0, "role": "front" | "back" | "spine" | "label_a" | "label_b" | "disc" | "extra", "box_2d": [ymin, xmin, ymax, xmax], "spine_text_direction": "left_to_right" | "right_to_left" | "bottom_to_top" | "top_to_bottom" }
+    { "index": 0, "role": "front" | "back" | "spine" | "label_a" | "label_b" | "disc" | "extra", "box_2d": [ymin, xmin, ymax, xmax], "content_top_edge": "top" | "left" | "bottom" | "right", "spine_text_direction": "left_to_right" | "right_to_left" | "bottom_to_top" | "top_to_bottom" }
   ]
 }`;
 
@@ -3446,8 +3478,8 @@ Return ONLY valid JSON:
 
       const allowedRoles = ['front', 'back', 'spine', 'label_a', 'label_b', 'disc', 'extra'];
       const byIndex = new Map();
-      (Array.isArray(batchRes?.items) ? batchRes.items : []).forEach(it => {
-        const idx = Number(it?.index);
+      (Array.isArray(batchRes?.items) ? batchRes.items : []).forEach((it, i) => {
+        const idx = (it && it.index !== undefined && it.index !== null && it.index !== '') ? Number(it.index) : i;
         if (Number.isInteger(idx) && idx >= 0 && idx < prepared.length && !byIndex.has(idx)) {
           byIndex.set(idx, it);
         }
@@ -3469,8 +3501,7 @@ Return ONLY valid JSON:
           anyRoleDetected = true;
         }
         const isSpine = (detectedRole || entry.slotKey) === 'spine';
-        const rawBox = Array.isArray(raw.box_2d) && raw.box_2d.length === 4 ? raw.box_2d.map(Number) : null;
-        const validBox = (rawBox && rawBox.every(Number.isFinite)) ? rawBox : null;
+        const validBox = extractBox2d(raw);
         const minSpan = isSpine ? 25 : 120;
         let cleanBox = null;
         if (validBox) {
@@ -3482,7 +3513,9 @@ Return ONLY valid JSON:
             cleanBox = [Math.round(y1), Math.round(x1), Math.round(y2), Math.round(x2)];
           }
         }
-        const rot = isSpine ? spineTextDirectionToDeg(raw.spine_text_direction, raw.spine_rotation) : 0;
+        const rot = isSpine
+          ? spineTextDirectionToDeg(raw.spine_text_direction, raw.spine_rotation)
+          : contentTopEdgeToDeg(raw.content_top_edge, raw.content_rotation);
         const needsCrop = Boolean(cleanBox && shouldApplyCropBox(cleanBox));
 
         if (isSpine) {
@@ -3524,14 +3557,22 @@ Return ONLY valid JSON:
               padFrac: 0.025,
               maxLongEdge: spec.raw ? null : spec.maxEdge,
               maxWidthOnly: false,
-              rotationDeg: 0,
+              rotationDeg: rot,
               quality: spec.quality
             });
             if (batchAutoCropCancelled || myStageSeq !== stageSeq) break;
             if (cropped) {
               p.saveWebp = cropped;
               p.cropBox = cleanBox;
-              p.rotationDeg = 0;
+              p.rotationDeg = rot;
+              croppedCount++;
+            }
+          } else if (rot !== 0) {
+            const rotated = await rotateDataUrlByDeg(srcUrl, rot, 'image/webp', spec.quality, spec.raw ? null : spec.maxEdge);
+            if (batchAutoCropCancelled || myStageSeq !== stageSeq) break;
+            if (rotated) {
+              p.saveWebp = rotated;
+              p.rotationDeg = rot;
               croppedCount++;
             }
           }
@@ -3683,7 +3724,7 @@ Return ONLY valid JSON:
       const res = await autoCropImageWithGemini(srcUrl, isSpine ? 'spine' : 'auto');
       setStatus('', false);
       if (mySeq !== stageSeq) return;
-      if (res.error && !res.box_2d && !res.spine_rotation) {
+      if (res.error && !res.box_2d && !res.spine_rotation && !res.content_rotation) {
         toast('Auto-crop: ' + res.error, 3200);
         return;
       }
@@ -3715,6 +3756,15 @@ Return ONLY valid JSON:
             photo.autoCropped = true;
             photo.manualCropped = false;
             photo.spineCropped = true;
+            if (res.role === 'spine' && photo !== stagedSlots.spine) {
+              photo.detectedRole = 'spine';
+              const curEntries = getStagedSlotEntries();
+              const rolePlan = curEntries.map(e => ({
+                photo: e.photo,
+                role: e.photo === photo ? 'spine' : (e.photo.detectedRole || (e.slotKey === 'extra' ? 'extra' : e.slotKey))
+              }));
+              applyDetectedRolesToStagedSlots(rolePlan);
+            }
           }
           if (currentExtracted) {
             currentExtracted.spine_thumb_url = thumbUrl;
@@ -3730,23 +3780,35 @@ Return ONLY valid JSON:
           toast('✨ Spine auto-cropped', 2000);
         }
       } else if (photo) {
+        const rot = res.content_rotation || 0;
         if (res.box_2d && shouldApplyCropBox(res.box_2d)) {
           const cropped = await cropImageByBox(srcUrl, res.box_2d, {
             minBoxSpan: 120,
             padFrac: 0.025,
             maxLongEdge: spec.raw ? null : spec.maxEdge,
             maxWidthOnly: false,
-            rotationDeg: 0,
+            rotationDeg: rot,
             quality: spec.quality
           });
           if (cropped && mySeq === stageSeq) {
             photo.saveWebp = cropped;
             photo.cropBox = res.box_2d;
-            photo.rotationDeg = 0;
+            photo.rotationDeg = rot;
             photo.autoCropped = true;
             photo.manualCropped = false;
             updateStageUI();
-            toast('✨ Photo auto-cropped', 2000);
+            toast(rot ? '✨ Photo auto-rotated & cropped' : '✨ Photo auto-cropped', 2000);
+            return;
+          }
+        } else if (rot !== 0) {
+          const rotated = await rotateDataUrlByDeg(srcUrl, rot, 'image/webp', spec.quality, spec.raw ? null : spec.maxEdge);
+          if (rotated && mySeq === stageSeq) {
+            photo.saveWebp = rotated;
+            photo.rotationDeg = rot;
+            photo.autoCropped = true;
+            photo.manualCropped = false;
+            updateStageUI();
+            toast('↻ Photo auto-rotated upright', 2000);
             return;
           }
         }
@@ -3810,6 +3872,42 @@ Return ONLY valid JSON:
   }
   window.rotateStagedSpine90 = (ev) => rotateStagedSpineByDeg(90, ev);
   window.flipStagedSpine180 = (ev) => rotateStagedSpineByDeg(180, ev);
+
+  window.rotateStagedPhoto90 = async (slotKey, extraIdx = -1, ev = null) => {
+    if (typeof extraIdx === 'object' && extraIdx !== null && ev === null) { ev = extraIdx; extraIdx = -1; }
+    if (ev) ev.stopPropagation();
+    if (slotKey === 'spine') {
+      await rotateStagedSpineByDeg(90, ev);
+      return;
+    }
+    const photo = getStagedSlotPhoto(slotKey, extraIdx);
+    if (!photo) return;
+    const spec = getPhotoQualitySpec();
+    const nextRot = ((Number(photo.rotationDeg) || 0) + 90) % 360;
+    let nextWebp = '';
+    if (photo.origDataUrl && Array.isArray(photo.cropBox) && photo.cropBox.length === 4) {
+      nextWebp = await cropImageByBox(photo.origDataUrl, photo.cropBox, {
+        minBoxSpan: 120,
+        padFrac: 0.025,
+        maxLongEdge: spec.raw ? null : spec.maxEdge,
+        maxWidthOnly: false,
+        rotationDeg: nextRot,
+        quality: spec.quality
+      }) || '';
+    } else if (photo.origDataUrl) {
+      nextWebp = nextRot === 0
+        ? (spec.raw ? photo.origDataUrl : await rotateDataUrlByDeg(photo.origDataUrl, 0, 'image/webp', spec.quality, spec.maxEdge))
+        : await rotateDataUrlByDeg(photo.origDataUrl, nextRot, 'image/webp', spec.quality, spec.raw ? null : spec.maxEdge);
+    } else if (photo.saveWebp) {
+      nextWebp = await rotateDataUrlByDeg(photo.saveWebp, 90, 'image/webp', spec.quality, spec.raw ? null : spec.maxEdge);
+    }
+    if (!nextWebp) return;
+    photo.saveWebp = nextWebp;
+    photo.rotationDeg = nextRot;
+    photo.manualCropped = true;
+    updateStageUI();
+    toast('↻ Rotated 90°', 1400);
+  };
 
   window.openStagedSpineLightbox = () => {
     const src = stagedSpineThumbUrl || currentExtracted?.spine_thumb_url || stagedSlots.spine?.saveWebp || '';
@@ -3880,6 +3978,7 @@ Return ONLY valid JSON:
         <div class="photo-tile" onclick="openStagedLightbox(${lbI})">
           <img src="${c.photo.saveWebp}" alt="" />
           <span class="photo-tile-label">${c.label}</span>
+          <button type="button" class="photo-tile-rotate" onclick="rotateStagedPhoto90('${c.slotKey}', ${c.extraIdx}, event)" title="Rotate ${c.label} 90° CW" aria-label="Rotate ${c.label} 90 degrees clockwise">↻</button>
           <div class="photo-tile-actions">
             <button type="button" class="photo-tile-btn" onclick="autoCropSingleStagedPhoto('${c.slotKey}', ${c.extraIdx}, event)" title="Auto-crop ${c.label} with AI">✨</button>
             <button type="button" class="photo-tile-btn" onclick="openStagedPhotoCrop('${c.slotKey}', ${c.extraIdx}, event)" title="Crop or rotate ${c.label}">✂️</button>
@@ -3955,6 +4054,7 @@ Return ONLY valid JSON:
             </div>
             <div class="insp-save-photo-thumb" onclick="${c.isSpine ? 'openStagedSpineLightbox()' : `openStagedLightbox(${c.lbIdx})`}" title="Tap to inspect">
               <img src="${c.src}" alt="" />
+              <button type="button" class="photo-tile-rotate" onclick="${c.isSpine ? 'rotateStagedSpine90(event)' : `rotateStagedPhoto90('${c.slotKey}', ${c.extraIdx}, event)`}" title="Rotate ${c.label} 90° CW" aria-label="Rotate ${c.label} 90 degrees clockwise">↻</button>
             </div>
             <div class="insp-save-photo-actions">
               <button type="button" class="photo-tile-btn" onclick="autoCropSingleStagedPhoto('${c.slotKey}', ${c.extraIdx}, event)" title="Auto-crop ${c.label} with AI">✨ AI</button>
@@ -4754,6 +4854,7 @@ Return ONLY valid JSON:
       }
       scanRunId++;
       const myRunId = scanRunId;
+      userMarkedLooseMedia = false;
       stopHighlightAudio();
       unlockAudioForAutoplay(false);
       pendingVoiceRetry = null;
@@ -4774,6 +4875,10 @@ Return ONLY valid JSON:
       }
 
       if (stagedPhotos.length > 0) {
+        if (cfg.autoCropPhotos && CC.isAiReady() && stagedPhotos.some(p => p && !p.autoCropped && !p.manualCropped)) {
+          await autoCropStagedPhotosNow();
+          if (myRunId !== scanRunId || batchAutoCropCancelled) return;
+        }
         const ok = await runVisionOCR(myRunId);
         if (!ok || myRunId !== scanRunId) return;
       }
@@ -5274,6 +5379,7 @@ Return ONLY valid JSON:
   "physical_details": "detailed plain-English list of EVERY visible physical pressing identifier including promo/import/obi clues",
   "photo_roles": ["front" | "back" | "spine" | "label_a" | "label_b" | "disc" | "extra" for each submitted photo in order],
   "photo_crops": [[ymin, xmin, ymax, xmax] for each submitted photo in order],
+  "photo_top_edges": ["top" | "left" | "bottom" | "right" indicating which edge the TOP of each submitted photo's cover/cassette/text faces, in order],
   "spine_text_direction": "left_to_right" | "right_to_left" | "bottom_to_top" | "top_to_bottom",
   "spine_crop": null or { "photo_index": 0-based photo index containing the clearest spine or unfolded J-card spine strip, "box_2d": [ymin, xmin, ymax, xmax] },
   "media_defects": ["list every flaw on cassette/disc, or empty array if spotless"],
@@ -5311,6 +5417,7 @@ Return ONLY valid JSON:
   "physical_details": "detailed plain-English list of EVERY visible physical pressing identifier including promo/import/obi clues",
   "photo_roles": ["front" | "back" | "spine" | "label_a" | "label_b" | "disc" | "extra" for each submitted photo in order],
   "photo_crops": [[ymin, xmin, ymax, xmax] for each submitted photo in order],
+  "photo_top_edges": ["top" | "left" | "bottom" | "right" indicating which edge the TOP of each submitted photo's cover/cassette/text faces, in order],
   "spine_text_direction": "left_to_right" | "right_to_left" | "bottom_to_top" | "top_to_bottom",
   "spine_crop": null or { "photo_index": 0-based photo index containing the clearest spine or unfolded J-card spine strip, "box_2d": [ymin, xmin, ymax, xmax] },
   "visible_tracks": ["every song title clearly visible on shell/insert"]
@@ -5348,34 +5455,45 @@ Return ONLY valid JSON:
         if (applyDetectedRolesToStagedSlots(rolePlan)) anyPhotoChanged = true;
       }
 
-      // Auto-crop ONLY photos not already manually or auto-cropped (NEVER undo user manual crops!)
+      // Auto-crop & auto-orient ONLY photos not already manually or auto-cropped (NEVER undo user manual crops!)
       const spec = getPhotoQualitySpec();
       const rawPhotoCrops = Array.isArray(ext.photo_crops) ? ext.photo_crops : [];
+      const rawTopEdges = Array.isArray(ext.photo_top_edges) ? ext.photo_top_edges : [];
       const exactSpineRot = spineTextDirectionToDeg(ext.spine_text_direction, ext.spine_rotation);
 
       if (cfg.autoCropPhotos) {
         for (let i = 0; i < slotEntries.length; i++) {
           const p = slotEntries[i].photo;
           if (!p || p.manualCropped || p.autoCropped || p === stagedSlots.spine) continue;
-          const box = rawPhotoCrops[i];
-          if (!Array.isArray(box) || box.length !== 4 || !shouldApplyCropBox(box)) {
-            p.autoCropped = true;
-            continue;
-          }
+          const box = extractBox2d(rawPhotoCrops[i]);
+          const rot = contentTopEdgeToDeg(rawTopEdges[i], 0);
           const origUrl = p.origDataUrl || (p.apiB64 ? `data:image/jpeg;base64,${p.apiB64}` : p.saveWebp);
-          const cropped = await cropImageByBox(origUrl, box, {
-            minBoxSpan: 120,
-            padFrac: 0.025,
-            maxLongEdge: spec.raw ? null : spec.maxEdge,
-            maxWidthOnly: false,
-            rotationDeg: 0,
-            quality: spec.quality
-          });
-          if (cropped) {
-            p.saveWebp = cropped;
-            p.cropBox = box;
+          if (box && shouldApplyCropBox(box)) {
+            const cropped = await cropImageByBox(origUrl, box, {
+              minBoxSpan: 120,
+              padFrac: 0.025,
+              maxLongEdge: spec.raw ? null : spec.maxEdge,
+              maxWidthOnly: false,
+              rotationDeg: rot,
+              quality: spec.quality
+            });
+            if (cropped) {
+              p.saveWebp = cropped;
+              p.cropBox = box;
+              p.rotationDeg = rot;
+              p.autoCropped = true;
+              anyPhotoChanged = true;
+            }
+          } else if (rot !== 0) {
+            const rotated = await rotateDataUrlByDeg(origUrl, rot, 'image/webp', spec.quality, spec.raw ? null : spec.maxEdge);
+            if (rotated) {
+              p.saveWebp = rotated;
+              p.rotationDeg = rot;
+              anyPhotoChanged = true;
+            }
             p.autoCropped = true;
-            anyPhotoChanged = true;
+          } else {
+            p.autoCropped = true;
           }
         }
       }
@@ -5389,21 +5507,22 @@ Return ONLY valid JSON:
       const spineLockedOrPresent = Boolean(
         stagedSpineManual ||
         stagedSpineDismissed ||
-        stagedSpineThumbUrl ||
         stagedSlots.spine?.manualCropped ||
-        (stagedSlots.spine?.spineCropped && stagedSpineThumbUrl)
+        stagedSlots.spine?.spineCropped
       );
       if (cfg.autoCropPhotos && !spineLockedOrPresent) {
         let effectiveSpineCrop = null;
+        const extSpineBox = extractBox2d(ext.spine_crop);
+        const dedicatedSpineBox = spineOrigIdx >= 0 ? extractBox2d(rawPhotoCrops[spineOrigIdx]) : null;
         if (hasDedicatedSpinePhoto) {
-          if (ext.spine_crop && Array.isArray(ext.spine_crop.box_2d) && Number(ext.spine_crop.photo_index) === spineOrigIdx) {
-            effectiveSpineCrop = ext.spine_crop;
-          } else if (Array.isArray(rawPhotoCrops[spineOrigIdx])) {
-            effectiveSpineCrop = { photo_index: spineOrigIdx, box_2d: rawPhotoCrops[spineOrigIdx] };
+          if (extSpineBox && Number(ext.spine_crop?.photo_index) === spineOrigIdx) {
+            effectiveSpineCrop = { photo_index: spineOrigIdx, box_2d: extSpineBox };
+          } else if (dedicatedSpineBox) {
+            effectiveSpineCrop = { photo_index: spineOrigIdx, box_2d: dedicatedSpineBox };
           }
-        } else if (cfg.autoExtractSpineFromCover && ext.spine_crop && Array.isArray(ext.spine_crop.box_2d)) {
+        } else if (cfg.autoExtractSpineFromCover && extSpineBox) {
           // Only extract spine strip from full cover/J-card photos when user explicitly enabled autoExtractSpineFromCover
-          effectiveSpineCrop = ext.spine_crop;
+          effectiveSpineCrop = { photo_index: Number(ext.spine_crop?.photo_index || 0), box_2d: extSpineBox };
         }
 
         if (effectiveSpineCrop) {
@@ -6150,6 +6269,7 @@ Return ONLY valid JSON:
       : 'Attached photo slots: NONE (metadata/UPC search only).';
 
     const isSealedNow = isCurrentScanSealed();
+    const isLooseMedia = Boolean(userMarkedLooseMedia || currentExtracted?.has_case_or_insert === false);
     const sealedRuleBlock = isSealedNow
       ? `FACTORY SEALED ITEM RULE (CRITICAL):
 - This item is FACTORY SEALED (shrink-wrapped / unopened). The inner disc/shell/runout/matrix CANNOT be inspected!
@@ -6157,6 +6277,16 @@ Return ONLY valid JSON:
 - NEVER ask questions about the sealed disc, cassette shell, center label, or runout/matrix inside!
 - If 2+ pressings match all outer jacket/barcode/hype-sticker clues and ONLY differ internally (inside the seal), resolve via "outcome": "likely_match" AND "conservative_tiebreak": true (highest community.have count).`
       : '';
+    const looseMediaRuleBlock = isLooseMedia
+      ? `HARD LOOSE-MEDIA RULE (ABSOLUTE — NO PACKAGING EXISTS):
+- The user ONLY has the bare physical media (cassette shell / loose disc / loose vinyl record) with NO J-card, NO case, NO jacket, NO sleeve, NO booklet, NO tray inlay, NO spine, and NO outer barcode!
+- STRICTLY FORBIDDEN: NEVER ask ANY question about J-cards, cases, jackets, sleeves, booklets, tray inlays, spines, covers, or outer barcodes!
+- You may ONLY return "needs_user" if 2+ surviving pressings differ on a physically checkable detail on the BARE PHYSICAL MEDIA ITSELF (cassette shell window/screws/plant code/label print, CD hub/IFPI/matrix, vinyl center label/runout).
+- If surviving pressings ONLY differ on missing packaging/J-card/jacket/barcode/spine details, you MUST resolve immediately as "outcome": "likely_match" with "conservative_tiebreak": true (selecting the highest community.have pressing) and explain concisely that packaging is absent.`
+      : '';
+    const rule2cText = isLooseMedia
+      ? `   c) "needs_user": ONLY when 2+ plausible finalists remain AND they differ on a physically checkable detail on the BARE PHYSICAL MEDIA ITSELF (cassette shell window/screws/plant code/Side B label, CD hub/IFPI/matrix, vinyl center label/runout) — NEVER ask about missing cases, J-cards, jackets, sleeves, booklets, spines, or outer barcodes!`
+      : `   c) "needs_user" (STRICTLY PRECEDES conservative_tiebreak!): Whenever 2+ plausible finalists remain AND they differ on ANY physically checkable detail on the item in hand — INCLUDING an unphotographed side (Back cover/barcode, Side B, Spine, matrix/runout etchings, inner sleeve, molded shell edge) — you MUST return "needs_user" with ONE crystal-clear, jargon-free question!`;
 
     const prompt = `You are a STRICT, ZERO-GUESSING Discogs Verification Engine. Accuracy is everything. NEVER guess or force a contradictory match!
 Compare the user's labeled photo(s), visible songs, catalog #, barcode, and physical details against ALL ${dossiers.length} complete, untruncated Discogs listings below.
@@ -6176,6 +6306,7 @@ RULE #0.5 — FRANKEN-COPY / PACKAGING-VS-MEDIA GUARD (CRITICAL):
 - If the physical media contradicts the packaging, verify strictly against the active target identity (${frankenState?.active ? (frankenState.mode === 'packaging' ? 'PACKAGING (user explicitly chose packaging)' : 'PHYSICAL MEDIA (default for Franken-Copy)') : 'PHYSICAL MEDIA & matching packaging'}).
 
 ${sealedRuleBlock}
+${looseMediaRuleBlock}
 
 STRICT PHOTO-SCOPE / LOOSE-TAPE AWARENESS:
 - If NO case, J-card, jacket, or cover insert appears in the photos (or "has_case_or_insert" is false), treat this item as LOOSE MEDIA (no case/insert) and NEVER ask questions about missing cases, J-cards, spines, or back-cover barcodes.
@@ -6186,7 +6317,7 @@ STRICT VERIFICATION PRIORITY ORDER (ASK QUESTIONS FIRST — TIGHTER TIE-BREAKER)
 2. FOUR HONEST OUTCOMES (IN STRICT PRIORITY ORDER):
    a) "not_found": Every listing has clear contradictions. NEVER force a wrong listing!
    b) "exact_match": ONLY when ONE listing uniquely aligns with ALL visible evidence with ZERO contradictions, NO other plausible contender remains, AND you can cite concrete legible proof in "visual_proof" from attached slots ("conservative_tiebreak": false).
-   c) "needs_user" (STRICTLY PRECEDES conservative_tiebreak!): Whenever 2+ plausible finalists remain AND they differ on ANY physically checkable detail on the item in hand — INCLUDING an unphotographed side (Back cover/barcode, Side B, Spine, matrix/runout etchings, inner sleeve, molded shell edge) — you MUST return "needs_user" with ONE crystal-clear, jargon-free question!
+${rule2cText}
    d) "likely_match" (Conservative Tie-Breaker — LAST RESORT ONLY): Allowed ONLY when (i) has_case_or_insert === false (missing packaging), OR (ii) is_sealed === true (differences are strictly inside the factory seal), OR (iii) surviving pressings have ZERO physically checkable differences anywhere on the physical item in hand. Select the highest community.have pressing, set "conservative_tiebreak": true, and explain clearly why.
 
 Scanned Info: ${JSON.stringify({
@@ -6198,7 +6329,7 @@ Scanned Info: ${JSON.stringify({
   visual_format: visualFormat || 'Unknown',
   requested_format: requestedFormat,
   is_sealed: isSealedNow,
-  has_case_or_insert: currentExtracted?.has_case_or_insert ?? null,
+  has_case_or_insert: isLooseMedia ? false : (currentExtracted?.has_case_or_insert ?? null),
   attached_slots: attachedSlotTags,
   missing_slots: missingSlotTags,
   country_clues: currentExtracted?.country_clues || 'Not visible',
@@ -6298,6 +6429,28 @@ Return ONLY valid JSON:
           verdict.reasoning = validRemaining.length
             ? `Blocked wrong-format match: photos show a ${visualFormat}. Pick from the matching ${visualFormat} listings below.`
             : `Photos show a ${visualFormat}, not ${requestedFormat !== 'Auto' ? requestedFormat : 'these listings'} — switch format filter to Auto or ${visualFormat}.`;
+        }
+      }
+    }
+
+    // HARD LOOSE-MEDIA POST-GUARD: if user/OCR marked loose media and Gemini still asks a packaging-only
+    // question (J-card, case, jacket, barcode, etc.) without referencing bare physical media, auto-resolve via
+    // conservative tie-breaker (highest community.have) so the user is never trapped in a packaging loop!
+    if (isLooseMedia && verdict.outcome === 'needs_user') {
+      const qBlob = `${verdict.question?.prompt || ''} ${verdict.question?.how_to_check || ''}`;
+      const asksPackaging = /\b(j-?card|jacket|sleeve|booklet|tray|case|insert|cover|spine|barcode)\b/i.test(qBlob);
+      const asksPhysicalMedia = /\b(shell|cassette|tape|window|screw|disc|hub|ifpi|matrix|runout|label|side\s*a|side\s*b)\b/i.test(qBlob);
+      if (asksPackaging && !asksPhysicalMedia) {
+        const surviving = dossiers
+          .filter(d => !safeElim.includes(Number(d.id)))
+          .sort((a, b) => ((Number(b.have) || 0) - (Number(a.have) || 0)) || (Number(a.id) - Number(b.id)));
+        const pick = surviving[0] || dossiers.slice().sort((a, b) => (Number(b.have) || 0) - (Number(a.have) || 0))[0];
+        if (pick) {
+          verdict.outcome = 'likely_match';
+          verdict.conservative_tiebreak = true;
+          verdict.best_release_id = Number(pick.id);
+          verdict.question = null;
+          verdict.reasoning = `Loose media (no case/insert) — surviving pressings only differ on missing packaging, so selected the most common matching pressing (#${pick.id}, ${pick.have || 0} have).`;
         }
       }
     }
@@ -6535,6 +6688,14 @@ Return ONLY valid JSON:
     if (!isExact && !isTiebreak && verdict.question?.options?.length) {
       qBox.classList.remove('hidden');
       window._detectiveOptions = verdict.question.options;
+      const fmtHint = String(currentExtracted?.detected_format || getEffectiveScanFormat() || document.getElementById('fFormat')?.value || '').toLowerCase();
+      const loosePkgLabel = fmtHint.includes('cassette')
+        ? `🚫 I don't have the J-card / case`
+        : /\bcd\b|sacd/.test(fmtHint)
+          ? `🚫 Loose disc (no case/insert)`
+          : /vinyl|lp|shellac/.test(fmtHint)
+            ? `🚫 Loose record (no jacket)`
+            : `🚫 Don't have the cover / case`;
       qBox.innerHTML = `
         <div style="font-weight:800; font-size:0.92rem;">${esc(verdict.question.prompt)}</div>
         ${verdict.question.how_to_check ? `<div class="detective-hint">👀 ${esc(verdict.question.how_to_check)}</div>` : ''}
@@ -6542,6 +6703,7 @@ Return ONLY valid JSON:
           ${window._detectiveOptions.map((opt, i) => `
             <button class="opt-btn" onclick="answerDetective(${i})">${esc(opt.label)}</button>
           `).join('')}
+          ${!userMarkedLooseMedia ? `<button type="button" class="opt-btn fallback-opt" onclick="answerDetectiveMissingPackaging()">${loosePkgLabel}</button>` : ''}
           <button class="opt-btn fallback-opt" onclick="openCandidatesPanel()">⚖️ Compare ${finalistCount} Finalist${finalistCount === 1 ? '' : 's'}</button>
         </div>
         <div class="inline-actions" style="margin-top:8px;">
@@ -6593,6 +6755,23 @@ Return ONLY valid JSON:
     } else if (ids.length > 1) {
       await runVariantDetective(ids, scanRunId);
     } else renderCandidates(true);
+  };
+
+  window.answerDetectiveMissingPackaging = async () => {
+    userMarkedLooseMedia = true;
+    if (!currentExtracted) currentExtracted = {};
+    currentExtracted.has_case_or_insert = false;
+    currentExtracted.sleeve_condition = 'No Cover';
+    const plausibleIds = currentCandidates
+      .filter(c => !detectiveEliminatedIds.has(c.id))
+      .map(c => c.id);
+    const targetIds = plausibleIds.length ? plausibleIds : currentCandidates.map(c => c.id);
+    if (!targetIds.length) {
+      renderCandidates(true);
+      return;
+    }
+    toast('Re-verifying strictly from the physical media (no packaging)...', 2600);
+    await runVariantDetective(targetIds, scanRunId);
   };
 
   // ==================== INSPECTOR + OTHER-PRESSING CHECK + TASTE SCORING ====================
@@ -8477,6 +8656,97 @@ Include up to 6 genuinely recognizable songs in notable_songs (or empty array if
     el.classList.toggle('is-saving', Boolean(isSaving));
   }
 
+  function getActiveLibraryDraftSig(profile) {
+    const p = profile || spotifyProfile;
+    if (!p || typeof p !== 'object') return '';
+    const svcSettings = (p.serviceSettings && typeof p.serviceSettings === 'object') ? p.serviceSettings : {};
+    const enabledSources = (Array.isArray(p.importedSources) ? p.importedSources : [])
+      .filter(s => s && s.sourceId && s.enabled !== false && svcSettings[s.serviceId]?.enabled !== false)
+      .map(s => `${s.sourceId}|${s.enabled !== false ? 1 : 0}|${Number(s.itemCount ?? s.items?.length ?? 0)}|${Number(s.updatedAt || 0)}`)
+      .sort()
+      .join(';');
+    return `${Number(p.totalTracks || 0)}:${Number(p.totalArtists || 0)}:${enabledSources}`;
+  }
+  CC.getActiveLibraryDraftSig = getActiveLibraryDraftSig;
+
+  function syncAutoDraftButtonsState(liveDnaOverride = null) {
+    const prof = ensureLibraryProfile();
+    const totalArtists = Number(prof.totalArtists || 0);
+    const totalTracks = Number(prof.totalTracks || 0);
+    const enabledSvcCount = Number(prof.enabledServiceCount || 0);
+    const enabledBucketCount = Number(prof.enabledBucketCount || 0);
+    const canDraft = Boolean(enabledBucketCount > 0 && (totalTracks > 0 || totalArtists > 0));
+
+    let dnaText = '';
+    if (typeof liveDnaOverride === 'string') {
+      dnaText = liveDnaOverride.trim();
+    } else {
+      const obEl = document.getElementById('obTasteDna');
+      const cfgEl = document.getElementById('cfgTasteDna');
+      const obModalOpen = Boolean(document.getElementById('onboardingModal') && !document.getElementById('onboardingModal').classList.contains('hidden'));
+      const rawDomVal = obModalOpen ? (obEl?.value ?? cfgEl?.value) : (cfgEl?.value ?? obEl?.value);
+      dnaText = String(rawDomVal !== undefined && rawDomVal !== '' ? rawDomVal : (prof.tasteDna || '')).trim();
+    }
+
+    const currentSig = canDraft ? getActiveLibraryDraftSig(prof) : '';
+    const draftedSig = String(prof.dnaDraftedLibrarySig || '');
+    const isUpToDate = Boolean(canDraft && dnaText && draftedSig && currentSig === draftedSig);
+    const isUpdatedLib = Boolean(canDraft && dnaText && draftedSig && currentSig !== draftedSig);
+
+    const btnDraft = document.getElementById('btnAnalyzeDna');
+    const btnDraftTitle = document.getElementById('btnAnalyzeDnaTitle') || btnDraft?.firstElementChild || null;
+    const btnDraftSub = document.getElementById('btnAnalyzeDnaSub');
+    const obDraftBtn = document.getElementById('obBtnAutoDraft');
+
+    if (isDraftingTasteNow) {
+      if (btnDraft) btnDraft.disabled = true;
+      if (btnDraftTitle) btnDraftTitle.textContent = '⏳ Drafting Profile...';
+      if (btnDraftSub) btnDraftSub.textContent = 'Analyzing your enabled music libraries...';
+      if (obDraftBtn) {
+        obDraftBtn.classList.toggle('hidden', !canDraft);
+        obDraftBtn.disabled = true;
+        obDraftBtn.textContent = '⏳ Drafting Profile...';
+      }
+      return;
+    }
+
+    if (btnDraft) {
+      btnDraft.disabled = !canDraft || isUpToDate;
+      btnDraft.title = isUpToDate ? 'Upload more music or toggle playlists to re-draft' : '';
+    }
+    if (btnDraftTitle) {
+      btnDraftTitle.textContent = !canDraft
+        ? '🧠 Auto-Draft Profile from Music Library'
+        : isUpToDate
+          ? '✅ Auto-Drafted from Music Library'
+          : isUpdatedLib
+            ? '🧠 Re-Draft Profile from Updated Library'
+            : '🧠 Auto-Draft Profile from Music Library';
+    }
+    if (btnDraftSub) {
+      btnDraftSub.textContent = !canDraft
+        ? 'Import a .zip or .csv above to enable'
+        : isUpToDate
+          ? 'Up to date — upload more music or change playlists to re-draft'
+          : isUpdatedLib
+            ? `Drafts from ${enabledSvcCount} enabled service${enabledSvcCount === 1 ? '' : 's'} · ${totalTracks.toLocaleString()} tracks · ${totalArtists.toLocaleString()} artists`
+            : `Drafts from ${enabledSvcCount} enabled service${enabledSvcCount === 1 ? '' : 's'} · ${totalTracks.toLocaleString()} tracks`;
+    }
+
+    if (obDraftBtn) {
+      obDraftBtn.classList.toggle('hidden', !canDraft);
+      obDraftBtn.disabled = !canDraft || isUpToDate;
+      obDraftBtn.title = isUpToDate ? 'Upload more music or toggle playlists to re-draft' : '';
+      obDraftBtn.textContent = !canDraft
+        ? '🧠 Auto-Draft Profile from Imported Tracks'
+        : isUpToDate
+          ? '✅ Auto-Drafted from Library'
+          : isUpdatedLib
+            ? '🧠 Re-Draft Profile (Library Updated)'
+            : `🧠 Auto-Draft Profile from Imported Tracks (${totalTracks.toLocaleString()} tracks)`;
+    }
+  }
+
   window.onTasteDnaInput = (source = 'settings') => {
     const srcId = source === 'onboarding' ? 'obTasteDna' : 'cfgTasteDna';
     const otherId = source === 'onboarding' ? 'cfgTasteDna' : 'obTasteDna';
@@ -8492,6 +8762,7 @@ Include up to 6 genuinely recognizable songs in notable_songs (or empty array if
         updateTasteExpandButtons();
       }
     }
+    syncAutoDraftButtonsState(val);
 
     if (source === 'settings') {
       setAutoSaveIndicator('tasteSaveState', 'Saving...', true);
@@ -8542,8 +8813,8 @@ Include up to 6 genuinely recognizable songs in notable_songs (or empty array if
       return false;
     }
 
-    const btn = document.getElementById('btnAnalyzeDna');
-    if (btn) btn.disabled = true;
+    isDraftingTasteNow = true;
+    syncAutoDraftButtonsState();
 
     try {
       const fp = spotifyProfile.tasteFingerprint || CC.computeLibraryTasteFingerprint(spotifyProfile);
@@ -8592,10 +8863,12 @@ Write a dense, super-specific ~400-word Taste Profile dossier with these exact 4
       const finalDna = (await CC.callAI([{ text: prompt }], 'MEDIUM', { expectJSON: false, retryLabel: 'Taste Profile Draft' })).trim();
       if (!finalDna) throw new Error('Empty Taste Profile response from Gemini');
 
+      const draftedSig = getActiveLibraryDraftSig(spotifyProfile);
       const updRes = await CC.updateMusicProfile((prof, { now }) => {
         prof.tasteDna = finalDna;
         prof.tasteProfileOrigin = 'ai_drafted';
         prof.tasteManualSeed = '';
+        prof.dnaDraftedLibrarySig = draftedSig;
         prof.softSpots = '';
         prof.dnaUpdatedAt = now;
         return prof;
@@ -8606,6 +8879,7 @@ Write a dense, super-specific ~400-word Taste Profile dossier with these exact 4
       if (cfgDna) cfgDna.value = finalDna;
       const obDna = document.getElementById('obTasteDna');
       if (obDna) obDna.value = finalDna;
+      isDraftingTasteNow = false;
       setAutoSaveIndicator('tasteSaveState', '✓ Auto-saved');
       updateSpotifyUI();
       setStatus('', false);
@@ -8614,10 +8888,12 @@ Write a dense, super-specific ~400-word Taste Profile dossier with these exact 4
       toast(`🧠 Taste Profile drafted from ${spotifyProfile.totalArtists.toLocaleString()} artists & ${spotifyProfile.totalTracks.toLocaleString()} tracks!`, 4200);
       return true;
     } catch (err) {
+      isDraftingTasteNow = false;
       setStatus('', false);
       if (err.name !== 'AbortError') toast('Taste Profile error: ' + err.message, 4500);
       return false;
     } finally {
+      isDraftingTasteNow = false;
       updateSpotifyUI();
     }
   };
@@ -10573,6 +10849,7 @@ Return ONLY valid JSON:
     const sealedResetChk = document.getElementById('scanSealedChk');
     if (sealedResetChk) sealedResetChk.checked = false;
     scanManualSigned = false;
+    userMarkedLooseMedia = false;
     const signedResetChk = document.getElementById('scanSignedChk');
     if (signedResetChk) signedResetChk.checked = false;
     detectiveDiffs = {};
@@ -11581,8 +11858,9 @@ Return ONLY valid JSON:
           setStatus(`✂️ Auto-cropping ${slotTitle}...`, true, { cancellable: true });
           const ac = await autoCropImageWithGemini(fullSrc, isSpine ? 'spine' : 'cover');
           let box = ac.box_2d;
-          if (isSpine && ac.spine_rotation) {
-            initialRotation = ac.spine_rotation;
+          const acRot = isSpine ? (ac.spine_rotation || 0) : (ac.content_rotation || 0);
+          if (acRot) {
+            initialRotation = acRot;
             if (box) box = rotateBox2dClockwise(box, initialRotation);
           }
           const detRect = box ? box2dToNormRect(box, 0.025, isSpine ? 25 : 150) : null;
@@ -11651,16 +11929,20 @@ Return ONLY valid JSON:
           setStatus(`✂️ Auto-cropping Extra ${i + 1}/${files.length}...`, true, { cancellable: true });
           const ac = await autoCropImageWithGemini(pair.origDataUrl || pair.saveWebp, 'cover');
           if (batchAutoCropCancelled) { setStatus('', false); return; }
+          const acRot = ac.content_rotation || 0;
           if (ac.box_2d) {
             const cropped = await cropImageByBox(pair.origDataUrl || pair.saveWebp, ac.box_2d, {
               minBoxSpan: 150,
               padFrac: 0.025,
               maxLongEdge: spec.raw ? null : spec.maxEdge,
               maxWidthOnly: false,
-              rotationDeg: 0,
+              rotationDeg: acRot,
               quality: spec.quality
             });
             if (cropped) finalWebp = cropped;
+          } else if (acRot !== 0) {
+            const rotated = await rotateDataUrlByDeg(pair.origDataUrl || pair.saveWebp, acRot, 'image/webp', spec.quality, spec.raw ? null : spec.maxEdge);
+            if (rotated) finalWebp = rotated;
           }
         }
         processedExtras.push(finalWebp);
@@ -11861,6 +12143,51 @@ Return ONLY valid JSON:
   }
   window.rotateStashSpine90 = (id, ev) => rotateStashSpineByDeg(id, 90, ev);
   window.flipStashSpine180 = (id, ev) => rotateStashSpineByDeg(id, 180, ev);
+
+  window.rotateStashPhoto90 = async (id, slotKey, extraIdx = -1, ev = null) => {
+    if (typeof extraIdx === 'object' && extraIdx !== null && ev === null) { ev = extraIdx; extraIdx = -1; }
+    if (ev) ev.stopPropagation();
+    const numId = Number(id);
+    const it = stashCache.find(x => x.id === numId);
+    if (!it) return;
+    if (slotKey === 'spine') {
+      await rotateStashSpine90(numId, ev);
+      return;
+    }
+    const slots = getStashPhotoSlots(it);
+    const curSrc = slotKey === 'front'
+      ? slots.front
+      : (slotKey === 'back' ? slots.back : (slotKey === 'extra' ? (slots.extras?.[extraIdx] || '') : ''));
+    if (!curSrc || isUnresolvedDriveRef(curSrc) || !String(curSrc).startsWith('data:image/')) {
+      toast('Wait for cloud photo to load before rotating', 2400);
+      return;
+    }
+    const spec = getPhotoQualitySpec();
+    const rotated = await rotateDataUrlByDeg(curSrc, 90, 'image/webp', spec.quality, spec.raw ? null : spec.maxEdge);
+    if (!rotated) return;
+    const res = await CC.mutateStashItemIfAlive(numId, it.sync_id || '', (liveRow) => {
+      const nextSlots = CC.normalizePhotoSlots(liveRow);
+      if (slotKey === 'front') nextSlots.front = rotated;
+      else if (slotKey === 'back') nextSlots.back = rotated;
+      else if (slotKey === 'extra' && extraIdx >= 0 && extraIdx < nextSlots.extras.length) {
+        nextSlots.extras[extraIdx] = rotated;
+      }
+      const derived = CC.deriveThumbsFromSlots(nextSlots, liveRow.discogs_thumb || '');
+      return {
+        ...liveRow,
+        photo_slots: nextSlots,
+        thumbs: derived.thumbs,
+        thumb_data_url: derived.thumb_data_url
+      };
+    }, ['photo_slots', 'thumbs', 'thumb_data_url']);
+    if (res.aborted) return;
+    await loadStashCache();
+    renderStash();
+    updateCloudUI();
+    scheduleGoogleAutoSync();
+    if (activeStashItem?.id === numId) openStashDetail(numId, true);
+    toast('↻ Photo rotated 90°', 1500);
+  };
 
   window.updateLocalIntendedFolder = async (id, folderId) => {
     const it = stashCache.find(x => x.id === id);
@@ -12166,6 +12493,7 @@ Return ONLY valid JSON:
         <div class="photo-tile" onclick="openStashLightbox(${i})" title="Tap to zoom fullscreen">
           ${renderPhotoImgOrPlaceholder(tile.src, '', 'alt=""')}
           <span class="photo-tile-label">${tile.label}</span>
+          ${(!isUnresolvedDriveRef(tile.src) && String(tile.src || '').startsWith('data:image/')) ? `<button type="button" class="photo-tile-rotate" onclick="rotateStashPhoto90(${it.id}, '${tile.slotKey}', ${tile.extraIdx}, event)" title="Rotate ${tile.label} 90° CW" aria-label="Rotate ${tile.label} 90 degrees clockwise">↻</button>` : ''}
           ${stashPhotoManagerOpen ? `<div class="photo-tile-actions"><button type="button" class="photo-tile-btn" onclick="triggerStashPhotoReplace('${tile.slotKey}', ${tile.extraIdx}, event)" title="Replace photo">🔄</button><button type="button" class="photo-tile-btn" onclick="openStashPhotoCrop(${it.id}, '${tile.slotKey}', ${tile.extraIdx}, event)" title="Crop or rotate photo">✂️</button><button type="button" class="photo-tile-btn danger" onclick="removeStashPhotoSlot(${it.id}, '${tile.slotKey}', ${tile.extraIdx}, event)" title="Delete photo">✕</button></div>` : ''}
         </div>
       `).join('')}</div>`;
@@ -14725,20 +15053,7 @@ Return ONLY valid JSON:
 
     if (btnClear) btnClear.disabled = !hasAnyBuckets;
 
-    if (btnDraft) {
-      btnDraft.disabled = !canDraft;
-    }
-    if (btnDraftSub) {
-      btnDraftSub.textContent = canDraft
-        ? `Drafts from ${enabledSvcCount} enabled service${enabledSvcCount === 1 ? '' : 's'} · ${totalTracks.toLocaleString()} tracks`
-        : 'Import & enable at least 1 playlist above to draft';
-    }
-    if (obDraftBtn) {
-      obDraftBtn.disabled = !canDraft;
-      obDraftBtn.textContent = canDraft
-        ? `🧠 Auto-Draft Profile (${totalTracks.toLocaleString()} tracks)`
-        : '🧠 Auto-Draft Profile';
-    }
+    syncAutoDraftButtonsState();
 
     if (dnaSum) {
       const originTag = prof.tasteProfileOrigin === 'ai_drafted'
@@ -14977,19 +15292,12 @@ Return ONLY valid JSON:
       s4Next.className = hasImportedMusic ? 'btn btn-green btn-sm' : 'btn btn-sm';
     }
 
-    // Step 5: Unified Taste Profile (single editable #obTasteDna + Auto-Draft button when tracks exist)
-    const autoDraftBtn = document.getElementById('obBtnAutoDraft');
-    if (autoDraftBtn) {
-      autoDraftBtn.classList.toggle('hidden', !hasImportedMusic);
-      autoDraftBtn.disabled = !hasImportedMusic;
-      if (hasImportedMusic && !autoDraftBtn.textContent.includes('⏳')) {
-        autoDraftBtn.textContent = `🧠 Auto-Draft Profile from Imported Tracks (${Number(spotifyProfile.totalTracks || 0).toLocaleString()} tracks)`;
-      }
-    }
+    // Step 5: Unified Taste Profile (single editable #obTasteDna + smart Auto-Draft button state)
     const obDna = document.getElementById('obTasteDna');
     if (obDna && document.activeElement !== obDna && !obDna.value.trim() && String(spotifyProfile?.tasteDna || '').trim()) {
       obDna.value = spotifyProfile.tasteDna;
     }
+    syncAutoDraftButtonsState();
     updateTasteExpandButtons();
     const finBtn = document.getElementById('obFinishBtn');
     if (finBtn) finBtn.disabled = false;
@@ -15316,15 +15624,20 @@ Return ONLY valid JSON:
     updateOnboardingNavState();
   };
 
-  window.obAutoDraftTaste = async () => runButtonGuarded('obBtnAutoDraft', '⏳ Drafting...', async () => {
+  window.obAutoDraftTaste = async () => runButtonGuarded('obBtnAutoDraft', '⏳ Drafting Profile...', async () => {
+    const btn = document.getElementById('obBtnAutoDraft');
     const st = document.getElementById('obManualStatus');
     if (!spotifyProfile?.totalArtists) {
       if (st) { st.style.color = 'var(--red-text)'; st.textContent = '❌ Import a music library in Step 4 first.'; }
       return;
     }
-    if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Drafting Taste Profile from your imported tracks...'; }
-    await analyzeFullSpotifyDNA();
-    if (spotifyProfile?.tasteDna) {
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ Drafting Profile...';
+    }
+    if (st) { st.style.color = 'var(--muted)'; st.textContent = '⏳ Drafting your Taste Profile from imported tracks...'; }
+    const ok = await analyzeFullSpotifyDNA();
+    if (ok && spotifyProfile?.tasteDna) {
       const obDna = document.getElementById('obTasteDna');
       if (obDna) obDna.value = spotifyProfile.tasteDna;
       const cfgDna = document.getElementById('cfgTasteDna');
@@ -15333,6 +15646,9 @@ Return ONLY valid JSON:
         st.style.color = 'var(--green-text)';
         st.textContent = `✅ Taste Profile drafted (${spotifyProfile.tasteDna.length} chars) — tweak freely above, then tap Finish Setup.`;
       }
+    } else if (!ok && st) {
+      st.style.color = 'var(--muted)';
+      st.textContent = '';
     }
     updateTasteExpandButtons();
     updateOnboardingNavState();

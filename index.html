@@ -34,13 +34,13 @@
   <link rel="icon" type="image/svg+xml" href="logo/favicon.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="logo/favicon-32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="logo/apple-touch-icon.png" />
-  <link rel="stylesheet" href="src/style.css?v=2.7.2" />
+  <link rel="stylesheet" href="src/style.css?v=2.7.4" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
 
 <header>
-  <div class="brand" role="button" tabindex="0" title="Back to Scanner" onclick="switchView('scan')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();switchView('scan');}" style="cursor:pointer;"><img class="brand-logo" src="logo/logo.svg" alt="Soft Spot" /> <span class="ver-tag">v2.7.2</span></div>
+  <div class="brand" role="button" tabindex="0" title="Back to Scanner" onclick="switchView('scan')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();switchView('scan');}" style="cursor:pointer;"><img class="brand-logo" src="logo/logo.svg" alt="Soft Spot" /> <span class="ver-tag">v2.7.4</span></div>
   <div class="status-pills">
     <button id="themeQuickBtn" type="button" class="pill theme-pill-btn" title="Toggle Dark / Light Mode" aria-label="Toggle Dark or Light Mode" onclick="toggleAppTheme()">☀️</button>
     <span id="cloudPill" class="pill" title="Google Cloud Sync" onclick="handleCloudPillClick()">☁️ Off</span>
@@ -51,6 +51,13 @@
 </header>
 
 <main>
+  <!-- Global Setup Banner (visible across Scan, Stash & Settings whenever Gemini or Discogs is missing/invalid) -->
+  <div id="settingsSetupBanner" class="setup-banner-card hidden">
+    <div style="font-weight:800; font-size:0.92rem; color:var(--yellow-text); margin-bottom:4px;">🧭 Finish One-Time Setup</div>
+    <div id="settingsSetupMissing" style="font-size:0.8rem; color:var(--yellow-soft); margin-bottom:8px;">Configure your Gemini API Key and Discogs Token to unlock scanning &amp; pressing verification.</div>
+    <button type="button" class="btn btn-green btn-sm" style="width:100%;" onclick="openSetupWizardAtMissingStep()">🧭 Start / Resume Setup Guide</button>
+  </div>
+
   <!-- ==================== SCANNER VIEW ==================== -->
   <section id="view-scan" class="view active">
     <!-- Edit / Re-Check Existing Stash Item Banner -->
@@ -490,13 +497,6 @@
 
   <!-- ==================== SETTINGS VIEW (5 CLEAN ACCORDIONS) ==================== -->
   <section id="view-settings" class="view">
-    <!-- Top-of-Settings Setup Guide Banner (auto-shown while Gemini or Discogs is missing) -->
-    <div id="settingsSetupBanner" class="setup-banner-card hidden">
-      <div style="font-weight:800; font-size:0.92rem; color:var(--yellow-text); margin-bottom:4px;">🧭 Finish One-Time Setup</div>
-      <div id="settingsSetupMissing" style="font-size:0.8rem; color:var(--yellow-soft); margin-bottom:8px;">Configure your Gemini API Key and Discogs Token to unlock scanning &amp; pressing verification.</div>
-      <button type="button" class="btn btn-green btn-sm" style="width:100%;" onclick="openSetupWizardAtMissingStep()">🧭 Start / Resume Setup Guide</button>
-    </div>
-
     <!-- 1. General -->
     <details id="accGeneral" class="acc-card">
       <summary class="acc-summary">
@@ -894,7 +894,7 @@
 
         <!-- BIG PRIMARY AUTO-DRAFT BUTTON DIRECTLY BELOW ALL SERVICES -->
         <button id="btnAnalyzeDna" type="button" class="btn btn-green btn-draft-primary" onclick="analyzeFullSpotifyDNA()" disabled>
-          <span>🧠 Auto-Draft Profile from Music Library</span>
+          <span id="btnAnalyzeDnaTitle">🧠 Auto-Draft Profile from Music Library</span>
           <span id="btnAnalyzeDnaSub" class="btn-draft-sub">Import a .zip or .csv above to enable</span>
         </button>
 
@@ -1145,7 +1145,7 @@
     <!-- Slide 0: Minimalist Welcome (Mandatory Free Setup) -->
     <div id="obSlide0" class="ob-slide">
       <img class="ob-hero-logo" src="logo/logo.svg" alt="Soft Spot" />
-      <div class="ob-kicker">VERSION 2.7.2</div>
+      <div class="ob-kicker">VERSION 2.7.4</div>
       <h2 class="ob-title">Physical Media Scanner &amp; Catalog</h2>
       <p class="ob-lead">
         Snap photos → verify the exact pressing → check real Discogs value &amp; personal taste → catalog straight to your Stash &amp; Discogs.
@@ -1440,7 +1440,7 @@
 
 <div id="toast" class="toast"></div>
 
-<script src="src/apis.js?v=2.7.2"></script>
-<script src="src/app.js?v=2.7.2"></script>
+<script src="src/apis.js?v=2.7.4"></script>
+<script src="src/app.js?v=2.7.4"></script>
 </body>
 </html>
