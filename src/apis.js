@@ -1,4 +1,4 @@
-/* softspot-shell: 2.6.3 */
+/* softspot-shell: 2.7.0 */
 (() => {
   'use strict';
 
@@ -200,6 +200,7 @@
     discogsToken: '',
     discogsUser: '',
     discogsFolderId: '1',
+    discogsCustomFolderRule: '',
     discogsFolders: [{ id: 1, name: 'Uncategorized' }],
     discogsFields: { media: 1, sleeve: 2, notes: 3 },
     homeCountry: '',
@@ -475,75 +476,145 @@
   // Backward-compatible alias
   CC.normTrackBase = CC.normTrackEdition;
 
-  // Auto-Match Target Discogs Folder by item format when cfg.discogsFolderId === 'auto'
-  CC.resolveTargetDiscogsFolderId = (itemFormat = '', explicitFolderId = null) => {
-    const rawTarget = explicitFolderId !== null && explicitFolderId !== undefined && explicitFolderId !== ''
-      ? String(explicitFolderId)
-      : String(CC.cfg.discogsFolderId || '1');
-    if (rawTarget !== 'auto') return rawTarget || '1';
+  // Smart Target Discogs Folder Resolution (Format / Artist / Decade / Genre / Custom AI Rule)
+  CC.isAutoDiscogsFolderMode = (mode) => ['auto', 'auto_artist', 'auto_decade', 'auto_genre', 'auto_custom'].includes(String(mode || ''));
 
-    const normFmt = CC.normalizeDiscogsFormat(itemFormat || '');
-    if (!normFmt || normFmt === 'Unknown') return '1';
-    const folders = (Array.isArray(CC.cfg.discogsFolders) ? CC.cfg.discogsFolders : []).filter(f => Number(f.id) !== 0 && Number(f.id) !== 1);
-    if (!folders.length) return '1';
-
-    const cleanKey = (str) => CC.foldText(str || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-    const stripPlural = (str) => str.replace(/\b(tapes|records|discs|cartridges|cassettes|cds|vinyls|dvds|vhs|blurays|blu rays|minidiscs|box sets|files)\b/g, (m) => {
-      const map = { tapes: 'tape', records: 'record', discs: 'disc', cartridges: 'cartridge', cassettes: 'cassette', cds: 'cd', vinyls: 'vinyl', dvds: 'dvd', vhs: 'vhs', blurays: 'blu ray', 'blu rays': 'blu ray', minidiscs: 'minidisc', 'box sets': 'box set', files: 'file' };
-      return map[m] || m;
-    }).replace(/s\b/g, '').trim();
-
-    const fmtKey = cleanKey(normFmt);
-    const fmtSing = stripPlural(fmtKey);
-    const shortAliases = {
-      '8 track cartridge': ['8 track', '8 tracks', '8track', '8tracks'],
-      'reel to reel': ['reel to reel', 'reel', 'reels'],
-      'vinyl': ['vinyl', 'vinyls', 'lp', 'lps', 'records'],
-      'cassette': ['cassette', 'cassettes', 'tape', 'tapes'],
-      'cd': ['cd', 'cds', 'compact disc', 'compact discs'],
-      'dvd': ['dvd', 'dvds'],
-      'vhs': ['vhs', 'vhs tapes'],
-      'blu ray': ['blu ray', 'blu rays', 'bluray', 'blurays'],
-      'minidisc': ['minidisc', 'minidiscs', 'mini disc', 'mini discs']
-    };
-    const candidates = new Set([fmtKey, fmtSing, ...(shortAliases[fmtKey] || [])].filter(Boolean));
-
-    // Pass 1: exact normalized match or singular/plural match
-    for (const f of folders) {
-      const fk = cleanKey(f.name);
-      const fs = stripPlural(fk);
-      if (candidates.has(fk) || candidates.has(fs)) return String(f.id);
+  function computeDeterministicFolderName(mode, item) {
+    const it = (item && typeof item === 'object') ? item : { format: String(item || '') };
+    if (mode === 'auto') {
+      const normFmt = CC.normalizeDiscogsFormat(it.format || '');
+      return (normFmt && !/^(unknown|auto|other)$/i.test(normFmt)) ? normFmt : '';
     }
-    // Pass 2: folder name starts with or contains format word cleanly (e.g. "Vinyl Records")
-    for (const f of folders) {
-      const fk = cleanKey(f.name);
-      const words = new Set(fk.split(' ').filter(Boolean));
-      for (const c of candidates) {
-        if (c.length >= 2 && (words.has(c) || fk.includes(c))) return String(f.id);
+    if (mode === 'auto_artist') {
+      const raw = String(it.artist || '').replace(/\s*\(\d+\)\s*$/, '').trim();
+      const first = raw.split(/\s+(?:feat\.?|ft\.?|featuring)\s+/i)[0].trim();
+      return (first && !/^(unknown|various|various artists)$/i.test(first)) ? first.slice(0, 60) : (first ? 'Various Artists' : '');
+    }
+    if (mode === 'auto_decade') {
+      const m = String(it.year || '').match(/\b(19\d\d|20\d\d)\b/);
+      if (!m) return '';
+      const yr = Number(m[1]);
+      const dec = Math.floor(yr / 10) * 10;
+      return `${dec}s`;
+    }
+    if (mode === 'auto_genre') {
+      const g = Array.isArray(it.genres) ? it.genres.find(x => String(x || '').trim()) : String(it.genre || '').trim();
+      return g ? String(g).trim().slice(0, 50) : '';
+    }
+    return '';
+  }
+
+  function findMatchingDiscogsFolderId(mode, targetName) {
+    const folders = (Array.isArray(CC.cfg.discogsFolders) ? CC.cfg.discogsFolders : []).filter(f => Number(f.id) !== 0 && Number(f.id) !== 1);
+    if (!folders.length || !targetName) return '1';
+    const cleanKey = (str) => CC.foldText(str || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+    if (mode === 'auto') {
+      const stripPlural = (str) => str.replace(/\b(tapes|records|discs|cartridges|cassettes|cds|vinyls|dvds|vhs|blurays|blu rays|minidiscs|box sets|files)\b/g, (m) => {
+        const map = { tapes: 'tape', records: 'record', discs: 'disc', cartridges: 'cartridge', cassettes: 'cassette', cds: 'cd', vinyls: 'vinyl', dvds: 'dvd', vhs: 'vhs', blurays: 'blu ray', 'blu rays': 'blu ray', minidiscs: 'minidisc', 'box sets': 'box set', files: 'file' };
+        return map[m] || m;
+      }).replace(/s\b/g, '').trim();
+
+      const fmtKey = cleanKey(targetName);
+      const fmtSing = stripPlural(fmtKey);
+      const shortAliases = {
+        '8 track cartridge': ['8 track', '8 tracks', '8track', '8tracks'],
+        'reel to reel': ['reel to reel', 'reel', 'reels'],
+        'vinyl': ['vinyl', 'vinyls', 'lp', 'lps', 'records'],
+        'cassette': ['cassette', 'cassettes', 'tape', 'tapes'],
+        'cd': ['cd', 'cds', 'compact disc', 'compact discs'],
+        'dvd': ['dvd', 'dvds'],
+        'vhs': ['vhs', 'vhs tapes'],
+        'blu ray': ['blu ray', 'blu rays', 'bluray', 'blurays'],
+        'minidisc': ['minidisc', 'minidiscs', 'mini disc', 'mini discs']
+      };
+      const candidates = new Set([fmtKey, fmtSing, ...(shortAliases[fmtKey] || [])].filter(Boolean));
+      for (const f of folders) {
+        const fk = cleanKey(f.name);
+        const fs = stripPlural(fk);
+        if (candidates.has(fk) || candidates.has(fs)) return String(f.id);
       }
+      for (const f of folders) {
+        const fk = cleanKey(f.name);
+        const words = new Set(fk.split(' ').filter(Boolean));
+        for (const c of candidates) {
+          if (c.length >= 2 && (words.has(c) || fk.includes(c))) return String(f.id);
+        }
+      }
+      return '1';
+    }
+
+    // Exact case-insensitive normalized match for Artist, Decade, Genre & Custom folders
+    const wantKey = cleanKey(targetName);
+    if (!wantKey) return '1';
+    for (const f of folders) {
+      if (cleanKey(f.name) === wantKey) return String(f.id);
     }
     return '1';
-  };
+  }
 
-  // Auto-Create Missing Format Folders on Discogs when cfg.discogsFolderId === 'auto'
-  CC.ensureDiscogsFormatFolder = async (itemFormat = '', explicitFolderId = null) => {
+  CC.resolveTargetDiscogsFolderId = (itemOrFormat = '', explicitFolderId = null) => {
     const rawTarget = explicitFolderId !== null && explicitFolderId !== undefined && explicitFolderId !== ''
       ? String(explicitFolderId)
       : String(CC.cfg.discogsFolderId || '1');
-    if (rawTarget !== 'auto') {
+    if (!CC.isAutoDiscogsFolderMode(rawTarget)) return rawTarget || '1';
+    if (rawTarget === 'auto_custom') return '1';
+    const targetName = computeDeterministicFolderName(rawTarget, itemOrFormat);
+    if (!targetName) return '1';
+    return findMatchingDiscogsFolderId(rawTarget, targetName);
+  };
+
+  // Smart Auto-Folder Router: resolves or auto-creates target Discogs folder for Format / Artist / Decade / Genre / Custom AI Rule
+  CC.ensureDiscogsTargetFolder = async (itemOrFormat = '', explicitFolderId = null) => {
+    const rawTarget = explicitFolderId !== null && explicitFolderId !== undefined && explicitFolderId !== ''
+      ? String(explicitFolderId)
+      : String(CC.cfg.discogsFolderId || '1');
+    if (!CC.isAutoDiscogsFolderMode(rawTarget)) {
       return { folderId: rawTarget || '1', created: false, folderName: '' };
     }
 
-    const resolved = CC.resolveTargetDiscogsFolderId(itemFormat, 'auto');
-    if (resolved && resolved !== '1') {
-      const existing = (CC.cfg.discogsFolders || []).find(f => String(f.id) === String(resolved));
-      return { folderId: String(resolved), created: false, folderName: existing?.name || '' };
+    const it = (itemOrFormat && typeof itemOrFormat === 'object') ? itemOrFormat : { format: String(itemOrFormat || '') };
+    const account = (CC.cfg.discogsUser || '').trim();
+    if (!account || !CC.cfg.discogsToken) {
+      return { folderId: '1', created: false, folderName: 'Uncategorized' };
     }
 
-    const normFmt = CC.normalizeDiscogsFormat(itemFormat || '');
-    const account = (CC.cfg.discogsUser || '').trim();
-    if (!normFmt || /^(unknown|auto|other)$/i.test(normFmt) || !account || !CC.cfg.discogsToken) {
-      return { folderId: '1', created: false, folderName: 'Uncategorized' };
+    let desiredName = '';
+    if (rawTarget === 'auto_custom') {
+      const rule = String(CC.cfg.discogsCustomFolderRule || '').trim();
+      if (!rule || !CC.isAiReady() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        return { folderId: '1', created: false, folderName: 'Uncategorized' };
+      }
+      try {
+        const existingNames = (CC.cfg.discogsFolders || [])
+          .filter(f => Number(f.id) !== 0 && Number(f.id) !== 1)
+          .map(f => String(f.name || '').trim())
+          .filter(Boolean);
+        const prompt = `Pick the best Discogs collection folder name for this item following the user's rule.
+User rule: "${rule}"
+Existing folders: ${JSON.stringify(existingNames)}
+Item: artist="${it.artist || ''}", title="${it.title || ''}", format="${it.format || ''}", year="${it.year || ''}", genres=${JSON.stringify((it.genres || []).slice(0, 4))}, label="${it.label || ''}"
+Prefer an existing folder name if it matches the rule; otherwise return a short clean new folder name (max 40 chars), or "Uncategorized" if unsure.
+Return ONLY valid JSON: {"folder_name": "..."}`;
+        const aiRes = await CC.callAI([{ text: prompt }], null, { retryLabel: 'Custom Folder Router', maxOutputTokens: 120 });
+        desiredName = String(aiRes?.folder_name || '').trim().slice(0, 50);
+      } catch (_) {
+        return { folderId: '1', created: false, folderName: 'Uncategorized' };
+      }
+      if (!desiredName || /^uncategorized$/i.test(desiredName)) {
+        return { folderId: '1', created: false, folderName: 'Uncategorized' };
+      }
+    } else {
+      desiredName = computeDeterministicFolderName(rawTarget, it);
+      if (!desiredName) {
+        return { folderId: '1', created: false, folderName: 'Uncategorized' };
+      }
+    }
+
+    const matchedId = findMatchingDiscogsFolderId(rawTarget, desiredName);
+    if (matchedId && matchedId !== '1') {
+      const existing = (CC.cfg.discogsFolders || []).find(f => String(f.id) === String(matchedId));
+      return { folderId: String(matchedId), created: false, folderName: existing?.name || desiredName };
     }
 
     try {
@@ -551,11 +622,11 @@
         `/users/${encodeURIComponent(account)}/collection/folders`,
         {},
         'POST',
-        { name: normFmt }
+        { name: desiredName }
       );
       const newId = Number(created?.id || 0);
       if (newId > 0) {
-        const newName = String(created?.name || normFmt).trim() || normFmt;
+        const newName = String(created?.name || desiredName).trim() || desiredName;
         const list = Array.isArray(CC.cfg.discogsFolders) ? CC.cfg.discogsFolders.slice() : [{ id: 1, name: 'Uncategorized' }];
         if (!list.some(f => Number(f.id) === newId)) {
           list.push({ id: newId, name: newName, count: 0 });
@@ -573,6 +644,9 @@
     }
     return { folderId: '1', created: false, folderName: 'Uncategorized' };
   };
+
+  // Backward-compatible alias
+  CC.ensureDiscogsFormatFolder = CC.ensureDiscogsTargetFolder;
 
   function tokenSim(na, nb) {
     const ta = new Set(na.split(' ').filter(w => w.length > 1));
@@ -4818,7 +4892,7 @@
   const PREF_KEYS = [
     'theme', 'geminiModel', 'geminiPaidTier', 'autoPlayHighlight', 'autoDetective', 'autoGradeOnScan',
     'autoCropPhotos', 'photoQuality',
-    'displayCurrency', 'fetchVgSuggestions', 'threshold', 'voice',
+    'displayCurrency', 'fetchVgSuggestions', 'threshold', 'voice', 'discogsCustomFolderRule',
     'showSpotify', 'showApple', 'showTidal', 'showYoutubeMusic', 'showAmazonMusic',
     'showDeezer', 'showSoundCloud', 'showQobuz', 'showPandora', 'showLastFm', 'showYoutube'
   ];
@@ -4831,6 +4905,7 @@
   const STASH_MERGE_FIELDS = [
     'title', 'artist', 'catno', 'format', 'year', 'label', 'country', 'genres',
     'media_condition', 'sleeve_condition', 'condition_note',
+    'playback_status', 'playback_issues', 'playback_side',
     'photo_slots', 'thumbs', 'thumb_data_url', 'spine_thumb_url', 'spine_source_url', 'spine_flipped',
     'taste_score', 'taste_verdict', 'taste_summary', 'context_note',
     'notable_songs', 'litmus_track', 'litmus_artist', 'taste_scored_at',
@@ -8172,6 +8247,61 @@
     }
     CC.signOutGoogle();
     return { ok: true, deletedCount };
+  };
+
+  // Clean Google Account Switch: clears ONLY local browser data (Stash, meta, local keys/settings),
+  // NEVER touches the previous account's cloud backup, keeps the new OAuth token, and binds newEmail cleanly!
+  CC.wipeLocalForAccountSwitch = async (newEmail = '') => {
+    const cleanEmail = String(newEmail || '').trim().toLowerCase();
+    const keepTheme = CC.cfg.theme || 'dark';
+    await withLocalCommitLock(async () => {
+      try {
+        await CC.idbAtomicWrite(({ stashStore, metaStore }) => {
+          stashStore.clear();
+          metaStore.clear();
+        });
+      } catch (_) {}
+
+      // Clear local caches & pending ledgers (NEVER touch GDRIVE_SESSION_KEY so new OAuth token stays live!)
+      try {
+        localStorage.removeItem(CC.CLOUD_DIRTY_KEY);
+        localStorage.removeItem('cratecheck_pending_discogs_v1');
+      } catch (_) {}
+
+      CC.releaseDetailCache.clear();
+      CC.invalidateDiscogsCache('all');
+      CC.clearVgSuggestionsBlocked();
+
+      Object.assign(CC.cfg, {
+        theme: keepTheme,
+        geminiKey: '',
+        geminiModel: 'gemini-3.5-flash-lite',
+        geminiPaidTier: false,
+        geminiKeyVerified: false,
+        geminiKeyInvalid: false,
+        discogsToken: '',
+        discogsUser: '',
+        discogsTokenInvalid: false,
+        discogsSellerEnabled: null,
+        discogsFolderId: '1',
+        discogsCustomFolderRule: '',
+        discogsFolders: [{ id: 1, name: 'Uncategorized' }],
+        discogsFields: { media: 1, sleeve: 2, notes: 3 },
+        discogsLastSyncAt: 0,
+        fetchVgSuggestions: false,
+        secretsDirty: false,
+        secretsUpdatedAt: 0,
+        libraryDirty: false,
+        cfgUpdatedAt: 0,
+        googleLastLoadAt: 0,
+        googleLastSyncAt: 0,
+        googleBoundEmail: cleanEmail,
+        googleEmail: cleanEmail
+      });
+      CC.setPendingCloudChanges(0);
+      CC.persistCfg();
+    });
+    return { ok: true, email: cleanEmail };
   };
 
   // Danger Zone: Wipe ALL local IndexedDB stores, localStorage/sessionStorage keys, and app caches

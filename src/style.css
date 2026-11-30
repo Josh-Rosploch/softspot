@@ -1,4 +1,4 @@
-/* softspot-shell: 2.6.3 */
+/* softspot-shell: 2.7.0 */
 :root {
   color-scheme: dark;
   --bg: #0a0a0a;
@@ -1591,6 +1591,12 @@ body.has-audio.has-status .toast { bottom: calc(212px + var(--safe-bottom)); }
 .ob-subcard strong {
   color: var(--text);
 }
+.ob-subcard-title {
+  font-weight: 800;
+  font-size: 0.84rem;
+  color: var(--text);
+  margin-bottom: 4px;
+}
 .ob-callout {
   background: var(--well);
   box-shadow: inset 3px 0 0 var(--accent);
@@ -1990,6 +1996,190 @@ body.has-audio.has-status .toast { bottom: calc(212px + var(--safe-bottom)); }
 .badge-signed {
   background: var(--purple-bg);
   color: var(--purple-text);
+}
+
+/* v2.7.0: Collapsible Top Pressing Notes + Matched Clue Highlighting */
+.insp-notes-details {
+  margin-bottom: 12px;
+  background: var(--well);
+  border-radius: 0px;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.insp-notes-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+.insp-notes-summary::-webkit-details-marker { display: none; }
+.insp-notes-details[open] .insp-notes-summary {
+  background: var(--card-2);
+}
+.insp-notes-body {
+  padding: 10px 12px 12px;
+}
+.insp-visual-proof {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  background: var(--card);
+  border-radius: 0px;
+  font-size: 0.78rem;
+  color: var(--text-body);
+}
+.insp-visual-proof-title {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--purple-text);
+  margin-bottom: 4px;
+}
+.insp-visual-proof ul {
+  margin: 0;
+  padding-left: 16px;
+  line-height: 1.45;
+}
+.insp-visual-proof li { margin-bottom: 2px; }
+mark.clue-highlight {
+  background: var(--yellow-bg);
+  color: var(--yellow-text);
+  font-weight: 800;
+  padding: 0 3px;
+  border-radius: 0px;
+}
+
+/* Taste Header Right Controls (Re-check + Score) */
+.taste-hdr-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Side-Aware Play-Test / Playback Checklist (Inspector & Stash Detail) */
+.playback-box {
+  background: var(--well);
+  padding: 10px 11px;
+  margin-bottom: 10px;
+  border-radius: 0px;
+}
+.playback-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--text);
+}
+.playback-seg {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+.playback-seg-btn {
+  border: none;
+  border-radius: 0px;
+  background: var(--card-2);
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-weight: 800;
+  padding: 7px 6px;
+  min-height: 34px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.playback-seg-btn:hover { background: var(--card-3); color: var(--text); }
+.playback-seg-btn.active { background: var(--text); color: var(--btn-inv-text); }
+.playback-seg-btn.active-ok { background: var(--green); color: #052e16; }
+.playback-seg-btn.active-err { background: var(--yellow); color: #1c1000; }
+.playback-side-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 8px;
+}
+.playback-side-lbl {
+  font-size: 0.71rem;
+  font-weight: 800;
+  color: var(--muted);
+  margin-right: 4px;
+}
+.playback-side-btn {
+  border: none;
+  border-radius: 0px;
+  background: var(--card-2);
+  color: var(--muted);
+  font-size: 0.71rem;
+  font-weight: 800;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.playback-side-btn.active {
+  background: var(--accent);
+  color: var(--btn-inv-text);
+}
+.playback-issues-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 8px;
+}
+.playback-issue-lbl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--card);
+  border-radius: 0px;
+  font-size: 0.77rem;
+  color: var(--text-body);
+  cursor: pointer;
+}
+.playback-issue-lbl input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: 0 0 auto;
+  accent-color: var(--yellow);
+}
+.playback-cap-note {
+  margin-top: 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--yellow-text);
+}
+
+/* Balanced Single-Row Inspector Bottom Links */
+.insp-bottom-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  margin-top: 10px;
+}
+.insp-bottom-row .link-toggle {
+  margin-top: 0;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 8px 6px;
+  font-size: 0.76rem;
+  background: var(--well);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+.insp-bottom-row .link-toggle:hover {
+  background: var(--card-2);
 }
 
 details summary { cursor: pointer; font-weight: 700; font-size: 0.86rem; color: var(--text); }
