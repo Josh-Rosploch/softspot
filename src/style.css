@@ -1,4 +1,4 @@
-/* softspot-shell: 2.7.1 */
+/* softspot-shell: 2.7.2 */
 :root {
   color-scheme: dark;
   --bg: #0a0a0a;
@@ -1100,19 +1100,30 @@ body.has-audio .global-status-banner { bottom: calc(144px + var(--safe-bottom));
   display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px;
 }
 .insp-save-photo-card {
-  flex: 0 0 108px; background: var(--card); border-radius: 0px; overflow: hidden;
+  flex: 0 0 132px; background: var(--card); border-radius: 0px; overflow: hidden;
   display: flex; flex-direction: column;
 }
+.insp-save-photo-top {
+  display: flex; align-items: center; justify-content: center;
+  padding: 5px 6px; background: var(--card-2);
+}
+.insp-save-photo-lbl {
+  font-size: 0.66rem; font-weight: 800; color: var(--text-soft);
+  letter-spacing: 0.06em; text-transform: uppercase; text-align: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .insp-save-photo-thumb {
-  width: 108px; height: 84px; background: #000000;
+  width: 132px; height: 108px; background: #000000;
   display: flex; align-items: center; justify-content: center; cursor: pointer; overflow: hidden;
 }
 .insp-save-photo-thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
-.insp-save-photo-meta {
-  display: flex; align-items: center; justify-content: space-between; gap: 4px;
-  padding: 4px 6px; background: var(--card-2);
+.insp-save-photo-actions {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 2px;
+  padding: 4px; background: var(--card-2);
 }
-.insp-save-photo-lbl { font-size: 0.66rem; font-weight: 800; color: var(--muted); letter-spacing: 0.04em; }
+.insp-save-photo-actions .photo-tile-btn {
+  width: 100%; justify-content: center; min-height: 28px; padding: 3px 4px; font-size: 0.72rem;
+}
 
 .single-action-stack { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .voice-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
@@ -1368,11 +1379,29 @@ nav.bottom-nav { position: fixed; bottom: 0; left: 0; right: 0; z-index: 60; bac
 body.has-audio.has-status .toast { bottom: calc(212px + var(--safe-bottom)); }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
+.scan-toggles-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.scan-toggle-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.scan-toggle-microhdr {
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
 .scan-toggles-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
-  margin-top: 10px;
+  margin-top: 0;
 }
 .scan-toggles-grid .inline-toggle-row {
   margin-top: 0;
@@ -1564,7 +1593,7 @@ body.has-audio.has-status .toast { bottom: calc(212px + var(--safe-bottom)); }
   align-items: center;
   justify-content: flex-start;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 8px;
   margin: 0 0 8px;
   font-size: 0.98rem;
   font-weight: 900;
@@ -2183,7 +2212,7 @@ mark.clue-highlight {
   background: var(--card-2);
 }
 
-/* v2.7.1: Locked Scanner Controls, Staged Header Bar, Voice Guide, Cloud Storage Breakdown, Clean Service Cards */
+/* Locked Scanner Controls, Staged Header Bar, Voice Guide, Cloud Storage Breakdown, Clean Service Cards */
 .inline-toggle-row.is-disabled {
   background: var(--disabled-bg);
   color: var(--disabled-text);
@@ -2206,6 +2235,20 @@ mark.clue-highlight {
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted);
+}
+.grade-manual-hint {
+  font-size: 0.74rem;
+  color: var(--muted);
+  margin: 0 0 10px;
+  line-height: 1.4;
+}
+.grade-ai-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--well);
+  padding: 10px;
+  border-radius: 0px;
 }
 .voice-guide-line {
   font-size: 0.74rem;

@@ -34,13 +34,13 @@
   <link rel="icon" type="image/svg+xml" href="logo/favicon.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="logo/favicon-32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="logo/apple-touch-icon.png" />
-  <link rel="stylesheet" href="src/style.css?v=2.7.1" />
+  <link rel="stylesheet" href="src/style.css?v=2.7.2" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
 
 <header>
-  <div class="brand" role="button" tabindex="0" title="Back to Scanner" onclick="switchView('scan')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();switchView('scan');}" style="cursor:pointer;"><img class="brand-logo" src="logo/logo.svg" alt="Soft Spot" /> <span class="ver-tag">v2.7.1</span></div>
+  <div class="brand" role="button" tabindex="0" title="Back to Scanner" onclick="switchView('scan')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();switchView('scan');}" style="cursor:pointer;"><img class="brand-logo" src="logo/logo.svg" alt="Soft Spot" /> <span class="ver-tag">v2.7.2</span></div>
   <div class="status-pills">
     <button id="themeQuickBtn" type="button" class="pill theme-pill-btn" title="Toggle Dark / Light Mode" aria-label="Toggle Dark or Light Mode" onclick="toggleAppTheme()">☀️</button>
     <span id="cloudPill" class="pill" title="Google Cloud Sync" onclick="handleCloudPillClick()">☁️ Off</span>
@@ -53,12 +53,6 @@
 <main>
   <!-- ==================== SCANNER VIEW ==================== -->
   <section id="view-scan" class="view active">
-    <div id="setupNotice" class="setup-banner-card hidden">
-      <div style="font-weight:800; font-size:0.92rem; color:var(--yellow-text); margin-bottom:4px;">🧭 Finish One-Time Setup</div>
-      <div id="setupNoticeMissing" style="font-size:0.8rem; color:var(--yellow-soft); margin-bottom:8px;">Configure your Gemini API Key &amp; Discogs Token to unlock scanning &amp; pressing verification.</div>
-      <button type="button" class="btn btn-green btn-sm" style="width:100%;" onclick="openOnboardingWizard(0)">🧭 Start / Resume Setup Guide</button>
-    </div>
-
     <!-- Edit / Re-Check Existing Stash Item Banner -->
     <div id="editModeBanner" class="card card-edit hidden">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
@@ -126,19 +120,33 @@
           </button>
         </div>
 
-        <div class="scan-toggles-grid">
-          <label id="lblScanAutoGrade" class="inline-toggle-row scan-toggle-full">
-            <input id="scanAutoGradeChk" type="checkbox" onchange="toggleAutoGradeOnScan(this.checked)" />
-            <span>🏷️ Grade in one go <span class="muted-hint">(off = faster)</span></span>
-          </label>
-          <label id="lblScanSealed" class="inline-toggle-row">
-            <input id="scanSealedChk" type="checkbox" onchange="onScanSealedToggle(this.checked)" />
-            <span>🔒 Factory Sealed</span>
-          </label>
-          <label id="lblScanSigned" class="inline-toggle-row">
-            <input id="scanSignedChk" type="checkbox" onchange="onScanSignedToggle(this.checked)" />
-            <span>✍️ Signed</span>
-          </label>
+        <div class="scan-toggles-wrap">
+          <div class="scan-toggle-group">
+            <div class="scan-toggle-microhdr">COPY FLAGS</div>
+            <div class="scan-toggles-grid">
+              <label id="lblScanSealed" class="inline-toggle-row">
+                <input id="scanSealedChk" type="checkbox" onchange="onScanSealedToggle(this.checked)" />
+                <span>🔒 Factory Sealed</span>
+              </label>
+              <label id="lblScanSigned" class="inline-toggle-row">
+                <input id="scanSignedChk" type="checkbox" onchange="onScanSignedToggle(this.checked)" />
+                <span>✍️ Signed</span>
+              </label>
+            </div>
+          </div>
+          <div class="scan-toggle-group">
+            <div class="scan-toggle-microhdr">SCAN OPTIONS</div>
+            <div class="scan-toggles-grid">
+              <label id="lblScanAutoGrade" class="inline-toggle-row">
+                <input id="scanAutoGradeChk" type="checkbox" onchange="toggleAutoGradeOnScan(this.checked)" />
+                <span>🏷️ Grade in one go</span>
+              </label>
+              <label id="lblScanAutoCrop" class="inline-toggle-row">
+                <input id="scanAutoCropChk" type="checkbox" onchange="toggleAutoCropPhotos(this.checked)" />
+                <span>✂️ Auto-Crop Photos</span>
+              </label>
+            </div>
+          </div>
         </div>
 
         <div id="stagedSummary" class="staged-box hidden">
@@ -319,27 +327,14 @@
         <div class="tracklist-open" id="inspTracklist"></div>
       </div>
 
-      <!-- AI Grading & Continuous Voice Re-Grade -->
+      <!-- Discogs Grading & Notes (Logical Play-Test -> Manual -> AI Visual/Voice Order) -->
       <div class="grade-box">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
           <strong style="font-size:0.92rem;">🏷️ Discogs Grading &amp; Notes</strong>
           <span id="aiGradeHint" class="badge badge-purple" style="margin:0;">AI Estimate</span>
         </div>
 
-        <button id="btnAiGradeNow" type="button" class="btn btn-green hidden" style="width:100%; min-height:42px; font-size:0.86rem; margin-bottom:8px;" onclick="gradeCurrentPhotosOnDemand()">
-          ✨ AI Grade Photos
-        </button>
-
-        <div class="voice-row">
-          <button id="btnVoiceRegradeScan" type="button" class="btn btn-purple btn-sm dictate-btn" style="flex:1;" onclick="voiceRegrade('scan', 'btnVoiceRegradeScan')">
-            🎤 AI Voice Re-Grade
-          </button>
-          <button id="btnVoiceCancelScan" type="button" class="btn btn-secondary btn-sm hidden" onclick="cancelVoiceRegrade()">
-            ✕ Cancel
-          </button>
-        </div>
-        <div class="voice-guide-line">Tap mic, speak any visual or playback flaws aloud (e.g., &ldquo;light hairlines on Side A, small seam split on top&rdquo;), then tap Done &amp; Re-Grade.</div>
-        <div id="voiceLiveScan" class="voice-live hidden"></div>
+        <div id="inspPlaybackWrap" class="playback-box"></div>
 
         <div class="field-grid" style="margin-bottom:8px;">
           <div>
@@ -352,11 +347,27 @@
           </div>
         </div>
 
-        <div id="inspPlaybackWrap" class="playback-box"></div>
-
-        <div>
+        <div style="margin-bottom:6px;">
           <label class="field-label">Condition / Listing Report</label>
-          <textarea id="gNotes" class="tall-textarea" rows="5" placeholder="AI condition report appears here (tap the mic above to describe flaws and re-grade)..."></textarea>
+          <textarea id="gNotes" class="tall-textarea" rows="5" placeholder="Describe visible wear, stamps, or playback notes here — or use AI Visual / Voice grading below..."></textarea>
+        </div>
+        <div class="grade-manual-hint">Grade manually above &amp; type your own notes, or use AI Visual / Voice grading below.</div>
+
+        <div class="grade-ai-actions">
+          <button id="btnAiGradeNow" type="button" class="btn btn-green hidden" style="width:100%; min-height:40px; font-size:0.85rem;" onclick="gradeCurrentPhotosOnDemand()">
+            ✨ AI Visual Grade
+          </button>
+
+          <div class="voice-row" style="margin-bottom:0;">
+            <button id="btnVoiceRegradeScan" type="button" class="btn btn-purple btn-sm dictate-btn" style="flex:1;" onclick="voiceRegrade('scan', 'btnVoiceRegradeScan')">
+              🎤 AI Voice Grade
+            </button>
+            <button id="btnVoiceCancelScan" type="button" class="btn btn-secondary btn-sm hidden" onclick="cancelVoiceRegrade()">
+              ✕ Cancel
+            </button>
+          </div>
+          <div class="voice-guide-line" style="margin:0;">Tap mic, speak visual or playback flaws aloud (e.g., &ldquo;light hairlines on Side A, small corner ding&rdquo;), then tap Done.</div>
+          <div id="voiceLiveScan" class="voice-live hidden"></div>
         </div>
       </div>
 
@@ -483,7 +494,7 @@
     <div id="settingsSetupBanner" class="setup-banner-card hidden">
       <div style="font-weight:800; font-size:0.92rem; color:var(--yellow-text); margin-bottom:4px;">🧭 Finish One-Time Setup</div>
       <div id="settingsSetupMissing" style="font-size:0.8rem; color:var(--yellow-soft); margin-bottom:8px;">Configure your Gemini API Key and Discogs Token to unlock scanning &amp; pressing verification.</div>
-      <button type="button" class="btn btn-green btn-sm" style="width:100%;" onclick="openOnboardingWizard(0)">🧭 Start / Resume Setup Guide</button>
+      <button type="button" class="btn btn-green btn-sm" style="width:100%;" onclick="openSetupWizardAtMissingStep()">🧭 Start / Resume Setup Guide</button>
     </div>
 
     <!-- 1. General -->
@@ -518,7 +529,7 @@
             <div style="font-size:0.88rem; font-weight:600;">✂️ Auto-crop uploaded &amp; scanned photos</div>
             <div style="font-size:0.75rem; color:var(--muted);">Uses Gemini Vision when online to tightly frame media &amp; upright spines; manual ✂️ crop always works offline</div>
           </div>
-          <input id="cfgAutoCropPhotos" type="checkbox" style="width:22px; height:22px;" onchange="autoSavePreference('gemini')" />
+          <input id="cfgAutoCropPhotos" type="checkbox" style="width:22px; height:22px;" onchange="toggleAutoCropPhotos(this.checked)" />
         </div>
         <div class="toggle-row">
           <div>
@@ -1134,7 +1145,7 @@
     <!-- Slide 0: Minimalist Welcome (Mandatory Free Setup) -->
     <div id="obSlide0" class="ob-slide">
       <img class="ob-hero-logo" src="logo/logo.svg" alt="Soft Spot" />
-      <div class="ob-kicker">VERSION 2.7.1</div>
+      <div class="ob-kicker">VERSION 2.7.2</div>
       <h2 class="ob-title">Physical Media Scanner &amp; Catalog</h2>
       <p class="ob-lead">
         Snap photos → verify the exact pressing → check real Discogs value &amp; personal taste → catalog straight to your Stash &amp; Discogs.
@@ -1156,7 +1167,7 @@
 
     <!-- Step 1: Google Cloud Sync (Optional) -->
     <div id="obSlide1" class="ob-slide hidden">
-      <h3 class="ob-step-title"><span>1.</span> <span class="badge badge-mono" style="margin:0;">Optional</span> <span>☁️ Google Cloud Sync</span></h3>
+      <h3 class="ob-step-title"><span>1. ☁️ Google Cloud Sync</span> <span class="badge badge-mono" style="margin:0;">Optional</span></h3>
       <div class="ob-subcard">
         <div class="ob-subcard-title">What it does</div>
         <p class="ob-desc" style="margin:0;">Keeps your Stash, photos, spines, music library, and Taste Profile synced across phone &amp; PC using strictly private Google Drive <code>drive.appdata</code> storage — Soft Spot cannot see your normal Drive files.</p>
@@ -1181,7 +1192,7 @@
 
     <!-- Step 2: Gemini AI (Required) -->
     <div id="obSlide2" class="ob-slide hidden">
-      <h3 class="ob-step-title"><span>2.</span> <span class="badge badge-yellow" style="margin:0;">Required</span> <span>🤖 Gemini AI</span></h3>
+      <h3 class="ob-step-title"><span>2. 🤖 Gemini AI</span> <span class="badge badge-yellow" style="margin:0;">Required</span></h3>
       <div class="ob-steps-box">
         <ol class="ob-num-list">
           <li>Open Google AI Studio below and sign in with Google <em>(if prompted, check the <strong>18+ / Terms</strong> box → <strong>Continue</strong> → <strong>Skip</strong> any survey)</em>.</li>
@@ -1206,7 +1217,7 @@
 
     <!-- Step 3: Discogs (Required) -->
     <div id="obSlide3" class="ob-slide hidden">
-      <h3 class="ob-step-title"><span>3.</span> <span class="badge badge-yellow" style="margin:0;">Required</span> <span>💿 Discogs Account</span></h3>
+      <h3 class="ob-step-title"><span>3. 💿 Discogs Account</span> <span class="badge badge-yellow" style="margin:0;">Required</span></h3>
       <div class="ob-steps-box">
         <ol class="ob-num-list">
           <li>Sign in or create a free Discogs account. <em>(New accounts often redirect to the dashboard after signup — if so, come back and tap the link below again.)</em></li>
@@ -1235,7 +1246,7 @@
 
     <!-- Step 4: Import Music Library (Optional) -->
     <div id="obSlide4" class="ob-slide hidden">
-      <h3 class="ob-step-title"><span>4.</span> <span class="badge badge-mono" style="margin:0;">Optional</span> <span>📚 Import Music Library</span></h3>
+      <h3 class="ob-step-title"><span>4. 📚 Import Music Library</span> <span class="badge badge-mono" style="margin:0;">Optional</span></h3>
       <div class="ob-subcard">
         <div class="ob-subcard-title">Why import your library?</div>
         <p class="ob-desc" style="margin:0;">100% on-device — instantly flags artists &amp; songs you already love during scans and lets AI auto-draft your Taste Profile in Step 5.</p>
@@ -1281,7 +1292,7 @@
 
     <!-- Step 5: Your Taste Profile (Optional — Single Unified Editable Textarea) -->
     <div id="obSlide5" class="ob-slide hidden">
-      <h3 class="ob-step-title"><span>5.</span> <span class="badge badge-mono" style="margin:0;">Optional</span> <span>🎧 Your Taste Profile</span></h3>
+      <h3 class="ob-step-title"><span>5. 🎧 Your Taste Profile</span> <span class="badge badge-mono" style="margin:0;">Optional</span></h3>
       <div class="ob-subcard">
         <div class="ob-subcard-title">Personalized Scoring on Every Scan</div>
         <p class="ob-desc" style="margin:0;">Auto-draft a profile from your imported tracks or type your favorite genres, bands, and eras below — Soft Spot uses it to score every scan and shelf pile.</p>
@@ -1429,7 +1440,7 @@
 
 <div id="toast" class="toast"></div>
 
-<script src="src/apis.js?v=2.7.1"></script>
-<script src="src/app.js?v=2.7.1"></script>
+<script src="src/apis.js?v=2.7.2"></script>
+<script src="src/app.js?v=2.7.2"></script>
 </body>
 </html>

@@ -1,49 +1,40 @@
-# Soft Spot v2.7.1 Changelog
+# Soft Spot v2.7.2 Changelog
 
 **Release Date:** 2026-11-30  
-**Scope:** Strictly inside `./v2.7.1/` (zero breaking storage changes — preserves `CrateCheckDB` and all `cratecheck_*` keys; `./v1.7/` through `./v2.7.0/` untouched).
+**Scope:** Strictly inside `./v2.7.2/` (zero breaking storage changes — preserves `CrateCheckDB` and all `cratecheck_*` keys; `./v1.7/` through `./v2.7.1/` untouched).
 
 ---
 
 ## Fixes & Refinements
 
-1. **Mandatory Free Setup, Left-Side Step Badges, Unified Banner & Locked Scanner Controls**
-   - Removed `Skip to App` from Welcome Slide (`#obSlide0`) and replaced callout with clear free BYO-key setup copy keeping only **▶ Start Setup**.
-   - Moved `[Optional]` / `[Required]` badges directly after the step number (`1. [Optional] ☁️ Google Cloud Sync`, etc.) in a left-aligned row across Steps 1–5.
-   - Unified `#setupNotice` (Scan view) and `#settingsSetupBanner` (Settings view) via one shared missing-items message builder in `refreshNotice()`, and disabled/grayed out scanner capture, upload, manual/URL, pile-scan, and scan option controls until both Gemini & Discogs are configured and valid.
+1. **Strict Two-Key Setup Gate, Inline Step Badges & Clean Onboarding Status**
+   - Enforced both **Gemini AI** (`isSetupGeminiReady()`) and **Discogs** (`isSetupDiscogsReady()`) on startup/refresh: opens Welcome Slide 0 when neither is set, or jumps straight to Step 2 (Gemini) or Step 3 (Discogs) when one is missing or invalid.
+   - Removed the obsolete Scan-view `#setupNotice` banner (keeping `#settingsSetupBanner` in Settings with smart jump-to-missing-step routing).
+   - Placed `[Optional]` / `[Required]` badges inline directly after each Step 1–5 title (`1. ☁️ Google Cloud Sync [Optional]`, `2. 🤖 Gemini AI [Required]`, etc.) with `justify-content: flex-start; flex-wrap: wrap; gap: 8px;`.
+   - Suppressed redundant `#obRemoteSecretsBox` and `#googleRemoteSecretsBanner` ("Load Saved Keys") whenever `cfg.googleSyncSecrets` is ON (auto-loaded during pull).
+   - Displayed `✅ Verified · <model> (…XXXX)` (masked last-4 key suffix) on Step 2 and Settings #3, automatically persisted across reloads.
 
-2. **Manual Crop Protection, Deletable AI Spines & On-Demand Auto-Crop Controls**
-   - Tracked `photo.manualCropped`, `stagedSpineManual`, and `stagedSpineDismissed` so `runVisionOCR()` never overwrites user manual crops or resurrects deleted spines.
-   - Added `cfg.autoExtractSpineFromCover` (default `false`, synced in `PREF_KEYS`) in Settings #1 General so full cover/J-card shots don't create unsolicited spine strips unless opted in.
-   - Always rendered `×` delete on `.photo-gallery-spine` (even for AI-created spines when `stagedSlots.spine` is `null`).
-   - Added per-photo **✨** auto-crop buttons (`autoCropSingleStagedPhoto`) and a batched **✨ Auto-Crop All** button (`autoCropAllStagedPhotosUI`) inside `#stagedSummary`.
+2. **Fixed Google Account Switcher `hint` Lock Bug**
+   - Updated `CC.requestGoogleAccessToken(promptMode, explicitHint)` so `promptMode === 'select_account'` ONLY passes `reqOpts.hint` when `explicitHint` is explicitly non-empty (never falling back to `googleEmail` / `googleBoundEmail`), preventing account-picker lock-in.
 
-3. **Deterministic Verification (Top-20 + Temperature 0 + Fixed Compare Panel + Barcode Highlighting)**
-   - Set `temperature: 0` for all structured JSON Gemini requests (`expectJSON === true`) in `runGeminiRequest`.
-   - Raised `VERIFY_INITIAL_LIMIT` from `15` to **`20`** (`Top-20 Fast Pass`), added explicit exact barcode (`+0.28`) & exact normalized catalog # (`+0.26`) scoring bonuses in `scoreDiscogsSearchCandidate()`, and enforced deterministic tie-breaking (`have` desc, release `id` asc).
-   - Added `openCandidatesPanel()` (always shows and scrolls smoothly to `#candidatesCard`) for **✕ That's Wrong — Compare Finalists** and detective Compare buttons, clarified **🔎 Broaden Search (Also check pressings without matching Cat#/UPC)**, and auto-highlighted scanned barcodes (including spaced/hyphenated variants) & catalog #s in Pressing Notes.
+3. **Categorized 2×2 Scan Toggles (`✂️ Auto-Crop Photos`) & Mid-Scan Button Lock**
+   - Grouped Scan checkboxes into **COPY FLAGS** (`🔒 Factory Sealed` \| `✍️ Signed`) and **SCAN OPTIONS** (`🏷️ Grade in one go` \| `✂️ Auto-Crop Photos`), synced two-way with Settings #1 `#cfgAutoCropPhotos` (`toggleAutoCropPhotos`) and locked alongside all scanner controls until setup completes.
+   - Tracked `scanInFlight` across `runFullScan()` so intermediate `updateStageUI()` updates during OCR never unlock or flash `#btnRunSearch` green mid-scan.
 
-4. **Smart `🔄 Re-check` Taste Gating, Live Music Preference & Full-Accordion Highlight**
-   - Recorded `taste_profile_ts` (synced in `STASH_MERGE_FIELDS`) whenever a release is scored and disabled `#btnRecheckTaste` / `#sdBtnRecheckTaste` when `!hasTasteData()` or when nothing in the music library/Taste Profile changed since scoring (automatically re-enabling on edits or after errors).
-   - Added `liveSharePct` & `LIVE RECORDINGS SHARE` classification to `CC.computeLibraryTasteFingerprint()` and `CC.formatTasteFingerprintForPrompt()`.
-   - Updated `guideUserToSetting('taste')` to open, scroll to the top of, and highlight the entire `#accMusic` accordion card.
+4. **Clean `✅ Exact Match` Badge & Barcode-First Discogs Search Purity**
+   - Verified exact barcode/catno matches with `rem === 0` now display **`✅ Exact Match`** cleanly (never `"Best of Cat#/UPC (broad unchecked)"`) and omit `Broaden Search` clutter from `#detectiveActions`, keeping it available on non-exact outcomes and as a subtle fallback inside Compare Finalists.
+   - In `runDiscogsSearch()`, when a scanned barcode already returns `>= 1` format-matching release in Phase 1, the redundant `catno` sweep is skipped (preventing foreign pressings sharing the same catalog # from polluting clean barcode scans) and deferred to **Broaden Search**.
 
-5. **Music Library Manager Rework**
-   - Fixed platform override bug in `handleServiceFileImportChange()` by always passing `forcedServiceId: 'auto'` (using the selected platform strictly as `fallbackServiceId`).
-   - Moved `#moreMusicServiceSelect` + `#svcExportGuideBox` to the top directly above the unified upload button.
-   - Cleaned up service cards: removed redundant Add/Replace buttons, put the ON/OFF checkbox on the left next to service name/stats, put **🗑️ Delete** top-right, and added **☑️ Check All / ☐ Uncheck All** (`toggleAllServiceBuckets`) inside playlist dropdowns.
+5. **Muted `—/10` Taste Placeholder**
+   - Rendered `#tasteScore` (and unrated Stash Detail items) as muted `—/10` instead of a lone green `—` when Taste is not configured.
 
-6. **Scroll Position Persistence Across Bottom Nav Tabs**
-   - Preserved per-tab scroll positions (`viewScrollY`) across Scan, Stash, and Settings in `switchView()`.
+6. **Logical Grading Box Order, `Plays Clean` NM Preservation & Fair NM Sleeves**
+   - Reordered Grading top-to-bottom in both Inspector and Stash Detail: **🎧 Play-Test / Playback** → **Media / Sleeve** → **Condition / Listing Report** + manual-grading hint → **✨ AI Visual Grade** (`✨ Re-Run Visual Grade` after run) + **🎤 AI Voice Grade** (`🎤 AI Voice Re-Grade` once AI graded) with concise 1-line voice helper.
+   - Added on-demand **✨ AI Visual Grade** (`gradeStashPhotosOnDemand`) to Stash Detail whenever saved local photos exist.
+   - Guaranteed `Plays Clean` never downgrades `Near Mint (NM or M-)` to `VG+` in `applyPlaybackToNoteAndGrade`, `GOLDMINE_GRADING_RULES_BLOCK`, `gradeCurrentPhotosOnDemand`, `gradeStashPhotosOnDemand`, and `regradeWithAI`, and clarified fair `Near Mint (NM or M-)` grading for spotless sleeves/J-cards/booklets.
 
-7. **Voice Re-Grade 1-Line Guide**
-   - Added a concise muted 1-line usage helper directly below the `🎤 AI Voice Re-Grade` row in both Inspector and Stash Detail.
+7. **Upgraded `📷 Photos to Save` Cards**
+   - Redesigned `.insp-save-photo-card` in `renderInspectorPhotosToSave()` with a clean 3-tier vertical layout: top role title (`FRONT`, `BACK`, `SPINE`, etc.), middle square/contained lightbox thumbnail, and equal bottom `✨ AI` \| `✂️ Crop` action buttons.
 
-8. **Economical `💰 Refresh Values` Button in Stash View**
-   - Added `#btnStashRefreshPrices` directly inside the Stash view header and upgraded `CC.refreshAllStashPrices({ onlyStaleHours = 24 })` with `CC.getStashPriceRefreshPlan()` and `price_refreshed_at` tracking (skipping releases refreshed within 24h by default, with exact unique release count & estimated API calls).
-
-9. **Google Cloud Sync Storage Breakdown**
-   - Requested `size` in `listAppDataFiles()` (zero extra API calls), computed `cfg.googleStorageStats` safely after account verification, and rendered the monochrome storage breakdown readout in Settings #2.
-
-10. **Social Link Preview Meta Tags & `og-preview.png`**
-    - Added full Open Graph & Twitter Card meta tags to `index.html`, generated sharp monochrome `1200×630` `logo/og-preview.png`, and added `/logo/og-preview.png` to `sw.js`.
+8. **More Lenient, Practical Pile / Shelf Scan ("Middle Ground" Crate Finder)**
+   - Updated `runPileScan()` OCR prompt to extract spines/covers where at least artist OR album title is reasonably legible (`"partial": true | false`), scoring partial library-artist / taste hits generously in `runPileTasteBatch()` and tagging them with a subtle monochrome **`Partial read`** badge.

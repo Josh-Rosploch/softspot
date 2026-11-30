@@ -1,4 +1,4 @@
-/* softspot-shell: 2.7.1 */
+/* softspot-shell: 2.7.2 */
 (() => {
   'use strict';
 
@@ -5722,7 +5722,10 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
         }
       });
       const reqOpts = { prompt: promptMode };
-      const hintEmail = explicitHint || CC.cfg.googleEmail || CC.cfg.googleBoundEmail || '';
+      const cleanHint = String(explicitHint || '').trim();
+      const hintEmail = promptMode === 'select_account'
+        ? cleanHint
+        : (cleanHint || CC.cfg.googleEmail || CC.cfg.googleBoundEmail || '');
       if (hintEmail) reqOpts.hint = hintEmail;
       client.requestAccessToken(reqOpts);
     } catch (err) {
