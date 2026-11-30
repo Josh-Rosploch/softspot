@@ -1,47 +1,49 @@
-# Soft Spot v2.7.0 Changelog
+# Soft Spot v2.7.1 Changelog
 
 **Release Date:** 2026-11-30  
-**Scope:** Strictly inside `./v2.7.0/` (zero breaking storage changes — preserves `CrateCheckDB` and all `cratecheck_*` keys; `./v1.7/` through `./v2.6.3/` untouched).
+**Scope:** Strictly inside `./v2.7.1/` (zero breaking storage changes — preserves `CrateCheckDB` and all `cratecheck_*` keys; `./v1.7/` through `./v2.7.0/` untouched).
 
 ---
 
-## Highlights & Upgrades
+## Fixes & Refinements
 
-1. **Bulletproof Google Account Switching ("Switch Cleanly" Without Cross-Account Contamination)**
-   - Added explicit `res?.status === 'account_mismatch'` handling in both **Onboarding Step 1** (`#obAccountMismatchBox`) and **Settings #2** (`#googleAccountMismatchBox`) — never shows a false `✅ Connected` or `Welcome Back` card on mismatch.
-   - Added `CC.wipeLocalForAccountSwitch(newEmail)` and `googleSwitchCleanlyToNewAccount()` to wipe ONLY local browser storage/IDB cache (never touching the previous account's Google Drive backup), preserve the new OAuth session, bind `<newEmail>`, and pull `<newEmail>`'s cloud profile fresh.
-   - Kept **↩️ Reconnect `<previousEmail>`** in both places and **📦 Copy Local Profile into `<newEmail>`** (with explicit confirmation warning) in Settings #2.
+1. **Mandatory Free Setup, Left-Side Step Badges, Unified Banner & Locked Scanner Controls**
+   - Removed `Skip to App` from Welcome Slide (`#obSlide0`) and replaced callout with clear free BYO-key setup copy keeping only **▶ Start Setup**.
+   - Moved `[Optional]` / `[Required]` badges directly after the step number (`1. [Optional] ☁️ Google Cloud Sync`, etc.) in a left-aligned row across Steps 1–5.
+   - Unified `#setupNotice` (Scan view) and `#settingsSetupBanner` (Settings view) via one shared missing-items message builder in `refreshNotice()`, and disabled/grayed out scanner capture, upload, manual/URL, pile-scan, and scan option controls until both Gemini & Discogs are configured and valid.
 
-2. **5-Step Setup Wizard + Clean Welcome Back + Enforced First-Run Setup**
-   - `finishOnboardingWizard()` now persists `ONBOARDING_DONE_KEY` ONLY once both Gemini and Discogs are verified; skipping with missing keys re-opens Setup on refresh, and tapping **Search & Verify** without credentials jumps directly into Onboarding Step 2 (Gemini) or Step 3 (Discogs).
-   - Hid redundant `#obStep1NextBtn` on Step 1 whenever `#obWelcomeBackBox` is visible.
-   - Split Step 4 into **Step 4 of 5: `4. 📚 Import Music Library`** and **Step 5 of 5: `5. 🎧 Your Taste Profile`** with a single unified editable `#obTasteDna` textarea, prominent **🧠 Auto-Draft Profile from Imported Tracks** button when tracks exist, and always-visible **✨ Expand with AI** + **↩️ Edit Raw Notes**.
-   - Added `.ob-subcard-title` styling so all Setup Wizard & How-to-Scan Tutorial subheaders render crisp and bold.
+2. **Manual Crop Protection, Deletable AI Spines & On-Demand Auto-Crop Controls**
+   - Tracked `photo.manualCropped`, `stagedSpineManual`, and `stagedSpineDismissed` so `runVisionOCR()` never overwrites user manual crops or resurrects deleted spines.
+   - Added `cfg.autoExtractSpineFromCover` (default `false`, synced in `PREF_KEYS`) in Settings #1 General so full cover/J-card shots don't create unsolicited spine strips unless opted in.
+   - Always rendered `×` delete on `.photo-gallery-spine` (even for AI-created spines when `stagedSlots.spine` is `null`).
+   - Added per-photo **✨** auto-crop buttons (`autoCropSingleStagedPhoto`) and a batched **✨ Auto-Crop All** button (`autoCropAllStagedPhotosUI`) inside `#stagedSummary`.
 
-3. **Goldmine & Official Discogs Grading Engine + Promo/Import Detection + Side-Aware Play-Test Checklist**
-   - Upgraded `runVisionOCR`, `gradeCurrentPhotosOnDemand`, and `regradeWithAI` with official Goldmine + Discogs standards: no age sliding scale, conservative lower-grade tie-break, Sealed ≠ Auto-Mint sleeve (`"Sealed — inner media uninspected."`), cut-out & cover promo stamp `VG+` ceiling, standard replaceable CD jewel cases excluded from `sleeve_condition`, True Promo vs. Designate Promo & Import/Obi detection, and `"Visually graded only (not play-tested)."` honesty.
-   - Added zero-API-call side-aware **🎧 Play-Test / Playback** checklist (`Not Play-Tested` | `Plays Clean` | `Has Issues`, Vinyl/Cassette side selector, format-specific flaw checkboxes) in both Inspector and Stash Detail, persisted in `playback_status`, `playback_issues`, and `playback_side` (also synced via `STASH_MERGE_FIELDS`), with deterministic condition-note sync and Goldmine media grade capping (`Fair (F)` / `Good Plus (G+)` / `Very Good (VG)`).
+3. **Deterministic Verification (Top-20 + Temperature 0 + Fixed Compare Panel + Barcode Highlighting)**
+   - Set `temperature: 0` for all structured JSON Gemini requests (`expectJSON === true`) in `runGeminiRequest`.
+   - Raised `VERIFY_INITIAL_LIMIT` from `15` to **`20`** (`Top-20 Fast Pass`), added explicit exact barcode (`+0.28`) & exact normalized catalog # (`+0.26`) scoring bonuses in `scoreDiscogsSearchCandidate()`, and enforced deterministic tie-breaking (`have` desc, release `id` asc).
+   - Added `openCandidatesPanel()` (always shows and scrolls smoothly to `#candidatesCard`) for **✕ That's Wrong — Compare Finalists** and detective Compare buttons, clarified **🔎 Broaden Search (Also check pressings without matching Cat#/UPC)**, and auto-highlighted scanned barcodes (including spaced/hyphenated variants) & catalog #s in Pressing Notes.
 
-4. **Deterministic Spine Orientation + `↻ 180°` Flip + Unfolded J-Card Awareness**
-   - Replaced degree guessing with explicit `spine_text_direction` (`left_to_right`, `right_to_left`, `bottom_to_top`, `top_to_bottom`) mapped deterministically via `spineTextDirectionToDeg` across `autoCropImageWithGemini`, `autoCropStagedPhotosNow`, and `runVisionOCR`.
-   - Added a true 180° **`↻ 180°`** flip button next to `↻ 90°` on spine bars in both Scanner and Stash Detail.
-   - Taught `runVisionOCR` and `gradeCurrentPhotosOnDemand` to recognize flat/unfolded cassette J-cards as valid sleeves (`has_case_or_insert: true`, accurate spine strip crop, never `"No Cover"`).
+4. **Smart `🔄 Re-check` Taste Gating, Live Music Preference & Full-Accordion Highlight**
+   - Recorded `taste_profile_ts` (synced in `STASH_MERGE_FIELDS`) whenever a release is scored and disabled `#btnRecheckTaste` / `#sdBtnRecheckTaste` when `!hasTasteData()` or when nothing in the music library/Taste Profile changed since scoring (automatically re-enabling on edits or after errors).
+   - Added `liveSharePct` & `LIVE RECORDINGS SHARE` classification to `CC.computeLibraryTasteFingerprint()` and `CC.formatTasteFingerprintForPrompt()`.
+   - Updated `guideUserToSetting('taste')` to open, scroll to the top of, and highlight the entire `#accMusic` accordion card.
 
-5. **Top Pressing Notes + Highlighted AI Verification Clues**
-   - Variant Detective now returns `cited_notes_phrases` alongside `visual_proof`.
-   - Moved collapsible **🔎 View Pressing Notes & Matched Clues** (`#inspNotesDetails`) to the top of Inspector with AI Visual Proof bullets, `<mark class="clue-highlight">` highlights in Pressing Notes, and a quick **✕ That's Wrong — Compare Finalists** button.
+5. **Music Library Manager Rework**
+   - Fixed platform override bug in `handleServiceFileImportChange()` by always passing `forcedServiceId: 'auto'` (using the selected platform strictly as `fallbackServiceId`).
+   - Moved `#moreMusicServiceSelect` + `#svcExportGuideBox` to the top directly above the unified upload button.
+   - Cleaned up service cards: removed redundant Add/Replace buttons, put the ON/OFF checkbox on the left next to service name/stats, put **🗑️ Delete** top-right, and added **☑️ Check All / ☐ Uncheck All** (`toggleAllServiceBuckets`) inside playlist dropdowns.
 
-6. **Taste & Context Refinements**
-   - Added **🔄 Re-check** inside the `🎧 Taste & Context` header in both Inspector and Stash Detail.
-   - Eliminated duplicate setup cards in `#tasteLocalBadges` when no Taste data exists yet.
-   - Updated `buildTasteEvaluationPrompt()` so Gemini never references a written Taste Profile when `tasteDna` is blank and only imported music libraries exist.
+6. **Scroll Position Persistence Across Bottom Nav Tabs**
+   - Preserved per-tab scroll positions (`viewScrollY`) across Scan, Stash, and Settings in `switchView()`.
 
-7. **Clickable Unverified Discogs Save Button & Balanced Inspector Bottom Row**
-   - Kept `#btnSaveBoth` clickable as **`🔗 Verify Discogs in Settings to Enable Save →`** (`btn-secondary`) routing directly to Settings when Discogs isn't verified yet.
-   - Consolidated Inspector bottom links into one balanced `.insp-bottom-row` (`⚖️ Compare N Finalists` | `🔗 Paste URL / ID` | `🌐 Discogs Search ↗`).
+7. **Voice Re-Grade 1-Line Guide**
+   - Added a concise muted 1-line usage helper directly below the `🎤 AI Voice Re-Grade` row in both Inspector and Stash Detail.
 
-8. **Smart Custom Discogs Auto-Folder Routing**
-   - Upgraded Target Discogs Folder with **Auto-Match by Format**, **Artist**, **Decade**, **Primary Genre**, and **Custom Rule (AI Folder Router)** (`#cfgDiscogsCustomFolderRule`, synced in `PREF_KEYS`), with automatic Discogs folder creation via `CC.ensureDiscogsTargetFolder`.
+8. **Economical `💰 Refresh Values` Button in Stash View**
+   - Added `#btnStashRefreshPrices` directly inside the Stash view header and upgraded `CC.refreshAllStashPrices({ onlyStaleHours = 24 })` with `CC.getStashPriceRefreshPlan()` and `price_refreshed_at` tracking (skipping releases refreshed within 24h by default, with exact unique release count & estimated API calls).
 
-9. **Release Hygiene**
-   - Bumped all version references, cache keys (`|v270`), release markers (`/* softspot-shell: 2.7.0 */`), `sw.js` (`SHELL_VERSION = '2.7.0'`), `privacy.html`, `terms.html`, and `README.md`.
+9. **Google Cloud Sync Storage Breakdown**
+   - Requested `size` in `listAppDataFiles()` (zero extra API calls), computed `cfg.googleStorageStats` safely after account verification, and rendered the monochrome storage breakdown readout in Settings #2.
+
+10. **Social Link Preview Meta Tags & `og-preview.png`**
+    - Added full Open Graph & Twitter Card meta tags to `index.html`, generated sharp monochrome `1200×630` `logo/og-preview.png`, and added `/logo/og-preview.png` to `sw.js`.

@@ -1,4 +1,4 @@
-/* softspot-shell: 2.7.0 */
+/* softspot-shell: 2.7.1 */
 :root {
   color-scheme: dark;
   --bg: #0a0a0a;
@@ -1562,8 +1562,9 @@ body.has-audio.has-status .toast { bottom: calc(212px + var(--safe-bottom)); }
 .ob-step-title {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 7px;
   margin: 0 0 8px;
   font-size: 0.98rem;
   font-weight: 900;
@@ -1998,7 +1999,7 @@ body.has-audio.has-status .toast { bottom: calc(212px + var(--safe-bottom)); }
   color: var(--purple-text);
 }
 
-/* v2.7.0: Collapsible Top Pressing Notes + Matched Clue Highlighting */
+/* Collapsible Top Pressing Notes + Matched Clue Highlighting */
 .insp-notes-details {
   margin-bottom: 12px;
   background: var(--well);
@@ -2180,6 +2181,75 @@ mark.clue-highlight {
 }
 .insp-bottom-row .link-toggle:hover {
   background: var(--card-2);
+}
+
+/* v2.7.1: Locked Scanner Controls, Staged Header Bar, Voice Guide, Cloud Storage Breakdown, Clean Service Cards */
+.inline-toggle-row.is-disabled {
+  background: var(--disabled-bg);
+  color: var(--disabled-text);
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+.inline-toggle-row.is-disabled .muted-hint {
+  color: var(--disabled-text);
+}
+.staged-hdr-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.staged-hdr-lbl {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.voice-guide-line {
+  font-size: 0.74rem;
+  color: var(--muted);
+  margin: -2px 0 10px;
+  line-height: 1.42;
+}
+.cloud-storage-line {
+  background: var(--well);
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--text-body);
+  font-variant-numeric: tabular-nums;
+  border-radius: 0px;
+}
+.svc-card-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  flex: 1;
+  min-width: 0;
+}
+.svc-card-chk {
+  width: 17px;
+  height: 17px;
+  margin: 2px 0 0;
+  accent-color: var(--green);
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+.svc-bucket-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
+}
+.svc-del-btn {
+  flex: 0 0 auto;
+  min-height: 28px;
+  padding: 3px 9px;
+  font-size: 0.72rem;
 }
 
 details summary { cursor: pointer; font-weight: 700; font-size: 0.86rem; color: var(--text); }

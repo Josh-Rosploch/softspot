@@ -1,4 +1,4 @@
-/* softspot-shell: 2.7.0 */
+/* softspot-shell: 2.7.1 */
 (() => {
   'use strict';
   const CC = window.CC;
@@ -34,13 +34,13 @@
   const VOICE_BTN_IDLE = '🎤 AI Voice Re-Grade';
   const MAX_SCAN_PHOTOS = 10;
   const MAX_PILE_PHOTOS = 10;
-  const VERIFY_INITIAL_LIMIT = 15;
+  const VERIFY_INITIAL_LIMIT = 20;
   const VERIFY_DEEP_BATCH = 25;
   const PENDING_DISCOGS_KEY = 'cratecheck_pending_discogs_v1';
   const STASH_SORT_KEY = 'cratecheck_stash_sort_v1';
   const ONBOARDING_DONE_KEY = 'cratecheck_onboarding_done_v1';
   const THEME_KEY = 'cratecheck_theme_v1';
-  const TASTE_CACHE_VER = 'v270';
+  const TASTE_CACHE_VER = 'v271';
   const RAW_EXT_RX = /\.(arw|dng|cr2|cr3|nef|nrw|orf|raf|rw2|pef|srw|raw)$/i;
   const RAW_MIME_RX = /(raw|x-sony-arw|x-canon-cr2|x-nikon-nef|x-adobe-dng)/i;
   const MAX_PHOTO_BYTES = 24 * 1024 * 1024;
@@ -98,6 +98,9 @@
   let stagedSpineThumbUrl = '';
   let stagedSpineSourceUrl = '';
   let stagedSpineFlipped = false;
+  let stagedSpineManual = false;
+  let stagedSpineDismissed = false;
+  const viewScrollY = { scan: 0, stash: 0, settings: 0 };
   let stashPhotoManagerOpen = false;
   let stashAddPhotoMenuOpen = false;
   let stagedUpc = '';
@@ -564,8 +567,8 @@
     }
   };
 
-  window.refreshAllStashPricesUI = async () => runButtonGuarded('btnRefreshAllStashPrices', '⏳ Refreshing...', async () => {
-    if (!String(cfg.discogsToken || '').trim() || !String(cfg.discogsUser || '').trim()) {
+  window.refreshAllStashPricesUI = async () => runButtonGuarded('refreshAllStashPrices', '⏳ Refreshing...', async () => {
+    if (!String(cfg.discogsToken || '').trim() || !String(cfg.discogsUser || '').trim() || cfg.discogsTokenInvalid) {
       toast('Verify your Discogs account first');
       return;
     }
@@ -573,16 +576,37 @@
       toast('Could not reach Discogs — you appear to be offline.', 3200);
       return;
     }
-    const uniqueIds = new Set(stashCache.map(x => Number(x?.discogs_id || 0)).filter(id => id > 0));
-    if (!uniqueIds.size) {
+    const plan = CC.getStashPriceRefreshPlan(stashCache, { onlyStaleHours: 24 });
+    if (!plan.totalUnique) {
       toast('No Discogs-linked items in your Stash yet', 3000);
       return;
     }
-    if (!confirm(`Refresh Discogs market values for ${uniqueIds.size} unique release${uniqueIds.size === 1 ? '' : 's'} in your Stash? Photos, grades, and notes will not be touched.`)) {
-      return;
+    let forceAll = false;
+    if (plan.staleCount > 0) {
+      const freshNote = plan.freshCount > 0
+        ? ` (${plan.freshCount} already refreshed within 24h will be skipped.)`
+        : '';
+      if (!confirm(`Refresh Discogs values for ${plan.staleCount} stale release${plan.staleCount === 1 ? '' : 's'} (~${plan.estimatedStaleCalls} API call${plan.estimatedStaleCalls === 1 ? '' : 's'})?${freshNote}\n\nPhotos, grades, and notes will not be touched.`)) {
+        return;
+      }
+    } else {
+      if (!confirm(`All ${plan.totalUnique} Discogs release${plan.totalUnique === 1 ? '' : 's'} in your Stash were refreshed within the last 24 hours.\n\nForce-refresh all ${plan.totalUnique} anyway (~${plan.estimatedAllCalls} API calls)?`)) {
+        return;
+      }
+      forceAll = true;
     }
+
+    const setRefreshBtnsBusy = (busy) => {
+      const b1 = document.getElementById('btnRefreshAllStashPrices');
+      const b2 = document.getElementById('btnStashRefreshPrices');
+      if (b1) { b1.disabled = busy; b1.textContent = busy ? '⏳ Refreshing...' : '💰 Refresh All Stash Values'; }
+      if (b2) { b2.disabled = busy; b2.textContent = busy ? '⏳ Refreshing...' : '💰 Refresh Values'; }
+    };
+    setRefreshBtnsBusy(true);
     try {
       const res = await CC.refreshAllStashPrices({
+        onlyStaleHours: forceAll ? 0 : 24,
+        force: forceAll,
         onItemUpdated: async () => {
           await loadStashCache();
           if (currentView === 'stash') renderStash();
@@ -599,11 +623,14 @@
       } else if (res.vgBlockedNotice) {
         toast(`💰 Refreshed ${res.refreshedReleases} release(s) · VG+ skipped (enable Discogs Seller Settings)`, 4600);
       } else {
-        toast(`💰 Refreshed values for ${res.refreshedReleases} release(s) (${res.updatedRows} Stash row${res.updatedRows === 1 ? '' : 's'} updated)!`, 4000);
+        const skipNote = res.skippedFreshReleases > 0 ? ` · ${res.skippedFreshReleases} fresh skipped` : '';
+        toast(`💰 Refreshed ${res.refreshedReleases} release(s) (${res.updatedRows} row${res.updatedRows === 1 ? '' : 's'} updated${skipNote})!`, 4000);
       }
     } catch (err) {
       setStatus('', false);
       toast('Refresh failed: ' + (err?.message || 'Error'), 4600);
+    } finally {
+      setRefreshBtnsBusy(false);
     }
   });
 
@@ -676,28 +703,30 @@
 
   window.guideUserToSetting = (which = 'gemini') => {
     const map = {
-      general: { accId: 'accGeneral', fieldId: 'cfgDisplayCurrency' },
-      gemini: { accId: 'accAi', fieldId: 'cfgGeminiKey' },
-      discogs: { accId: 'accDiscogs', fieldId: 'cfgDiscogsToken' },
-      taste: { accId: 'accMusic', fieldId: 'cfgTasteDna' },
-      cloud: { accId: 'accCloud', fieldId: 'btnGoogleSignIn' }
+      general: { accId: 'accGeneral', fieldId: 'cfgDisplayCurrency', highlightAcc: false },
+      gemini: { accId: 'accAi', fieldId: 'cfgGeminiKey', highlightAcc: false },
+      discogs: { accId: 'accDiscogs', fieldId: 'cfgDiscogsToken', highlightAcc: false },
+      taste: { accId: 'accMusic', fieldId: null, highlightAcc: true },
+      cloud: { accId: 'accCloud', fieldId: 'btnGoogleSignIn', highlightAcc: false }
     };
     const target = map[which] || map.gemini;
     switchView('settings');
     const acc = document.getElementById(target.accId);
     if (acc) acc.open = true;
-    const field = document.getElementById(target.fieldId);
-    if (field) {
+    const highlightEl = target.highlightAcc ? acc : (document.getElementById(target.fieldId) || acc);
+    if (highlightEl) {
       setTimeout(() => {
-        try { field.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
-        try { field.focus({ preventScroll: true }); } catch (_) {}
-        field.classList.remove('pulse-highlight');
-        void field.offsetWidth;
-        field.classList.add('pulse-highlight');
-        setTimeout(() => field.classList.remove('pulse-highlight'), 2600);
+        try {
+          highlightEl.scrollIntoView({ behavior: 'smooth', block: target.highlightAcc ? 'start' : 'center' });
+        } catch (_) {}
+        if (!target.highlightAcc && highlightEl.focus) {
+          try { highlightEl.focus({ preventScroll: true }); } catch (_) {}
+        }
+        highlightEl.classList.remove('pulse-highlight');
+        void highlightEl.offsetWidth;
+        highlightEl.classList.add('pulse-highlight');
+        setTimeout(() => highlightEl.classList.remove('pulse-highlight'), 2600);
       }, 60);
-    } else if (acc) {
-      try { acc.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) {}
     }
   };
 
@@ -1320,6 +1349,9 @@
 
   window.switchView = (name, fromPop = false) => {
     const viewChanged = name !== currentView;
+    if (viewChanged && currentView && Object.prototype.hasOwnProperty.call(viewScrollY, currentView)) {
+      viewScrollY[currentView] = window.scrollY || window.pageYOffset || 0;
+    }
     hideStashDetailUI();
     hideManualModalUI();
     hidePileFsUI();
@@ -1351,7 +1383,10 @@
       if (name === 'settings') {
         updateSettingsDirtyButtons();
       }
-      window.scrollTo({ top: 0, behavior: 'instant' });
+      if (name === 'scan' && currentInspected) {
+        updateInspectorTasteRecheckBtn();
+      }
+      window.scrollTo({ top: viewScrollY[name] || 0, behavior: 'instant' });
     }
   };
 
@@ -3333,9 +3368,10 @@ Return ONLY valid JSON:
     }
   };
 
-  async function autoCropStagedPhotosNow(targetSlots = null) {
+  async function autoCropStagedPhotosNow(targetSlots = null, opts = {}) {
+    const { force = false, bypassSetting = false, allowManualOverride = false } = (opts && typeof opts === 'object') ? opts : {};
     const entries = getStagedSlotEntries();
-    if (!cfg.autoCropPhotos || !CC.isAiReady() || !entries.length) return 0;
+    if ((!bypassSetting && !cfg.autoCropPhotos) || !CC.isAiReady() || !entries.length) return 0;
     if (isDeviceOffline()) {
       toast('Offline — auto-crop skipped (tap ✂️ anytime to crop locally)', 3200);
       return 0;
@@ -3344,8 +3380,12 @@ Return ONLY valid JSON:
     batchAutoCropCancelled = false;
     const spec = getPhotoQualitySpec();
 
-    const targets = (Array.isArray(targetSlots) ? targetSlots : entries)
-      .filter(e => e && e.photo && !e.photo.autoCropped);
+    const targets = (Array.isArray(targetSlots) ? targetSlots : entries).filter(e => {
+      if (!e || !e.photo) return false;
+      if (e.photo.manualCropped && !allowManualOverride) return false;
+      if (!force && e.photo.autoCropped) return false;
+      return true;
+    });
     if (!targets.length) return 0;
 
     let croppedCount = 0;
@@ -3353,14 +3393,16 @@ Return ONLY valid JSON:
     let anyRoleDetected = false;
 
     try {
-      // Batch ALL uncropped photos into ONE single multi-image Gemini call (1 API call instead of N!)
-      setStatus(`✂️ Auto-identifying & framing ${targets.length} photo${targets.length === 1 ? '' : 's'}...`, true, { cancellable: true });
+      // Batch ALL target photos into ONE single multi-image Gemini call (1 API call instead of N!)
+      setStatus(`✨ Auto-identifying & framing ${targets.length} photo${targets.length === 1 ? '' : 's'}...`, true, { cancellable: true });
       const prepared = [];
       for (let t = 0; t < targets.length; t++) {
         if (batchAutoCropCancelled || myStageSeq !== stageSeq) break;
         const entry = targets[t];
         const p = entry.photo;
-        if (!p || p.autoCropped || !stagedPhotos.includes(p)) continue;
+        if (!p || !stagedPhotos.includes(p)) continue;
+        if (p.manualCropped && !allowManualOverride) continue;
+        if (!force && p.autoCropped) continue;
         const srcUrl = p.origDataUrl || (p.apiB64 ? `data:image/jpeg;base64,${p.apiB64}` : p.saveWebp);
         const b64 = await renderDataUrlToCompactJpegB64(srcUrl, 1280, 0.84);
         if (!b64) { errorCount++; continue; }
@@ -3408,7 +3450,9 @@ Return ONLY valid JSON:
       for (let idx = 0; idx < prepared.length; idx++) {
         if (batchAutoCropCancelled || myStageSeq !== stageSeq) break;
         const { entry, photo: p, srcUrl } = prepared[idx];
-        if (!stagedPhotos.includes(p) || p.autoCropped) continue;
+        if (!stagedPhotos.includes(p)) continue;
+        if (p.manualCropped && !allowManualOverride) continue;
+        if (!force && p.autoCropped) continue;
         const raw = byIndex.get(idx);
         if (!raw) { errorCount++; continue; }
 
@@ -3460,10 +3504,13 @@ Return ONLY valid JSON:
             stagedSpineSourceUrl = srcUrl;
             stagedSpineThumbUrl = thumbUrl;
             stagedSpineFlipped = rot === 180;
+            stagedSpineDismissed = false;
+            if (allowManualOverride) stagedSpineManual = false;
             croppedCount++;
           }
           p.autoCropped = true;
           p.spineCropped = true;
+          if (allowManualOverride) p.manualCropped = false;
         } else {
           if (needsCrop) {
             const cropped = await cropImageByBox(srcUrl, cleanBox, {
@@ -3483,6 +3530,7 @@ Return ONLY valid JSON:
             }
           }
           p.autoCropped = true;
+          if (allowManualOverride) p.manualCropped = false;
         }
         updateStageUI();
       }
@@ -3593,6 +3641,118 @@ Return ONLY valid JSON:
     }
   }
 
+  window.autoCropAllStagedPhotosUI = async () => runButtonGuarded('btnAutoCropAllStaged', '⏳ Cropping...', async () => {
+    const entries = getStagedSlotEntries();
+    if (!entries.length) { toast('Stage photos first'); return; }
+    if (isDeviceOffline()) { toast('Offline — use ✂️ manual crop instead', 3000); return; }
+    if (!CC.isAiReady()) { toast('Add & verify your Gemini API Key first', 3000); openOnboardingWizard(2); return; }
+    const manualCount = entries.filter(e => e.photo?.manualCropped).length;
+    let allowManualOverride = false;
+    if (manualCount > 0) {
+      if (manualCount === entries.length) {
+        if (!confirm(`Re-auto-crop all ${manualCount} manually cropped photo${manualCount === 1 ? '' : 's'}?`)) return;
+        allowManualOverride = true;
+      } else {
+        allowManualOverride = confirm(`You have ${manualCount} manually cropped photo${manualCount === 1 ? '' : 's'}. Click OK to re-crop ALL photos, or Cancel to keep your manual crop${manualCount === 1 ? '' : 's'} and auto-crop the rest.`);
+      }
+    }
+    const cnt = await autoCropStagedPhotosNow(entries, { force: true, bypassSetting: true, allowManualOverride });
+    toast(cnt > 0 ? `✨ Auto-cropped ${cnt} photo${cnt === 1 ? '' : 's'}` : 'Photos already tightly framed', 2400);
+  });
+
+  window.autoCropSingleStagedPhoto = async (slotKey, extraIdx = -1, ev = null) => {
+    if (typeof extraIdx === 'object' && extraIdx !== null && ev === null) { ev = extraIdx; extraIdx = -1; }
+    if (ev) ev.stopPropagation();
+    if (isDeviceOffline()) { toast('Offline — tap ✂️ to crop manually', 2800); return; }
+    if (!CC.isAiReady()) { toast('Add & verify your Gemini API Key first', 2800); openOnboardingWizard(2); return; }
+    const isSpine = slotKey === 'spine';
+    const photo = getStagedSlotPhoto(slotKey, extraIdx);
+    const srcUrl = isSpine
+      ? (photo?.origDataUrl || stagedSpineSourceUrl || stagedSpineThumbUrl || photo?.saveWebp || '')
+      : (photo?.origDataUrl || (photo?.apiB64 ? `data:image/jpeg;base64,${photo.apiB64}` : photo?.saveWebp) || '');
+    if (!srcUrl) return;
+    const mySeq = stageSeq;
+    setStatus('✨ Auto-cropping photo...', true, { cancellable: true });
+    try {
+      const res = await autoCropImageWithGemini(srcUrl, isSpine ? 'spine' : 'auto');
+      setStatus('', false);
+      if (mySeq !== stageSeq) return;
+      if (res.error && !res.box_2d && !res.spine_rotation) {
+        toast('Auto-crop: ' + res.error, 3200);
+        return;
+      }
+      const spec = getPhotoQualitySpec();
+      const treatAsSpine = isSpine || res.role === 'spine';
+      if (treatAsSpine) {
+        const rot = res.spine_rotation || 0;
+        const thumbUrl = res.box_2d
+          ? await cropImageByBox(srcUrl, res.box_2d, {
+            minBoxSpan: 25,
+            padFrac: 0.025,
+            maxLongEdge: spec.raw ? null : spec.spineMaxW,
+            maxWidthOnly: !spec.raw,
+            rotationDeg: rot,
+            quality: spec.quality
+          })
+          : (rot ? await rotateDataUrlByDeg(srcUrl, rot, 'image/webp', spec.quality, spec.raw ? null : spec.spineMaxW) : srcUrl);
+        if (thumbUrl && mySeq === stageSeq) {
+          stagedSpineThumbUrl = thumbUrl;
+          stagedSpineSourceUrl = srcUrl;
+          stagedSpineFlipped = rot === 180;
+          stagedSpineManual = false;
+          stagedSpineDismissed = false;
+          if (photo) {
+            photo.saveWebp = thumbUrl;
+            photo.cropBox = res.box_2d || photo.cropBox || null;
+            photo.rotationDeg = rot;
+            photo.spineRotation = rot;
+            photo.autoCropped = true;
+            photo.manualCropped = false;
+            photo.spineCropped = true;
+          }
+          if (currentExtracted) {
+            currentExtracted.spine_thumb_url = thumbUrl;
+            currentExtracted.spine_source_url = srcUrl;
+            currentExtracted.spine_flipped = stagedSpineFlipped;
+          }
+          if (currentInspected) {
+            currentInspected.spine_thumb_url = thumbUrl;
+            currentInspected.spine_source_url = srcUrl;
+            currentInspected.spine_flipped = stagedSpineFlipped;
+          }
+          updateStageUI();
+          toast('✨ Spine auto-cropped', 2000);
+        }
+      } else if (photo) {
+        if (res.box_2d && shouldApplyCropBox(res.box_2d)) {
+          const cropped = await cropImageByBox(srcUrl, res.box_2d, {
+            minBoxSpan: 120,
+            padFrac: 0.025,
+            maxLongEdge: spec.raw ? null : spec.maxEdge,
+            maxWidthOnly: false,
+            rotationDeg: 0,
+            quality: spec.quality
+          });
+          if (cropped && mySeq === stageSeq) {
+            photo.saveWebp = cropped;
+            photo.cropBox = res.box_2d;
+            photo.rotationDeg = 0;
+            photo.autoCropped = true;
+            photo.manualCropped = false;
+            updateStageUI();
+            toast('✨ Photo auto-cropped', 2000);
+            return;
+          }
+        }
+        photo.autoCropped = true;
+        toast('Already tightly framed — tap ✂️ to fine-tune', 2200);
+      }
+    } catch (err) {
+      setStatus('', false);
+      if (err?.name !== 'AbortError') toast('Auto-crop failed: ' + (err?.message || 'Error'), 3200);
+    }
+  };
+
   window.removeStagedPhoto = (slotKey, extraIdx = -1, ev = null) => {
     if (typeof extraIdx === 'object' && extraIdx !== null && ev === null) { ev = extraIdx; extraIdx = -1; }
     if (ev) ev.stopPropagation();
@@ -3603,8 +3763,10 @@ Return ONLY valid JSON:
       stagedSpineThumbUrl = '';
       stagedSpineSourceUrl = '';
       stagedSpineFlipped = false;
-      if (currentExtracted) { currentExtracted.spine_thumb_url = ''; currentExtracted.spine_source_url = ''; }
-      if (currentInspected) { currentInspected.spine_thumb_url = ''; currentInspected.spine_source_url = ''; }
+      stagedSpineManual = false;
+      stagedSpineDismissed = true;
+      if (currentExtracted) { currentExtracted.spine_thumb_url = ''; currentExtracted.spine_source_url = ''; currentExtracted.spine_flipped = false; }
+      if (currentInspected) { currentInspected.spine_thumb_url = ''; currentInspected.spine_source_url = ''; currentInspected.spine_flipped = false; }
     } else if (slotKey === 'extra' && extraIdx >= 0 && extraIdx < stagedSlots.extras.length) {
       stagedSlots.extras.splice(extraIdx, 1);
     }
@@ -3680,6 +3842,11 @@ Return ONLY valid JSON:
 
     const box = document.getElementById('stagedSummary');
     box.classList.toggle('hidden', stagedPhotos.length === 0 && !stagedUpc && !activeSpineUrl);
+    const btnAutoAll = document.getElementById('btnAutoCropAllStaged');
+    if (btnAutoAll) {
+      btnAutoAll.classList.toggle('hidden', stagedPhotos.length === 0);
+      btnAutoAll.disabled = isDeviceOffline() || !CC.isAiReady();
+    }
 
     const upcRow = document.getElementById('stagedUpcRow');
     if (stagedUpc) {
@@ -3707,6 +3874,7 @@ Return ONLY valid JSON:
           <img src="${c.photo.saveWebp}" alt="" />
           <span class="photo-tile-label">${c.label}</span>
           <div class="photo-tile-actions">
+            <button type="button" class="photo-tile-btn" onclick="autoCropSingleStagedPhoto('${c.slotKey}', ${c.extraIdx}, event)" title="Auto-crop ${c.label} with AI">✨</button>
             <button type="button" class="photo-tile-btn" onclick="openStagedPhotoCrop('${c.slotKey}', ${c.extraIdx}, event)" title="Crop or rotate ${c.label}">✂️</button>
             <button type="button" class="photo-tile-btn danger" onclick="removeStagedPhoto('${c.slotKey}', ${c.extraIdx}, event)" title="Remove ${c.label}">×</button>
           </div>
@@ -3724,10 +3892,11 @@ Return ONLY valid JSON:
           <div class="photo-gallery-spine-bar">
             <span style="font-size:0.7rem; font-weight:800; letter-spacing:0.06em; color:var(--muted);">SPINE</span>
             <div class="inline-actions" style="gap:4px;">
+              <button type="button" class="photo-tile-btn" onclick="autoCropSingleStagedPhoto('spine', -1, event)" title="Auto-crop & upright spine with AI">✨</button>
               <button type="button" class="photo-tile-btn" onclick="openStagedPhotoCrop('spine', -1, event)" title="Crop & rotate spine">✂️</button>
               <button type="button" class="photo-tile-btn" onclick="rotateStagedSpine90(event)" title="Rotate spine 90°">↻ 90°</button>
               <button type="button" class="photo-tile-btn" onclick="flipStagedSpine180(event)" title="Flip spine 180° (fix upside-down)">↻ 180°</button>
-              ${stagedSlots.spine ? `<button type="button" class="photo-tile-btn danger" onclick="removeStagedPhoto('spine', -1, event)" title="Remove spine">×</button>` : ''}
+              <button type="button" class="photo-tile-btn danger" onclick="removeStagedPhoto('spine', -1, event)" title="Remove spine">×</button>
             </div>
           </div>
           <div class="photo-gallery-spine-imgwrap" onclick="openStagedSpineLightbox()" title="Tap to zoom spine">
@@ -3818,9 +3987,12 @@ Return ONLY valid JSON:
           stagedSpineThumbUrl = croppedWebp;
           stagedSpineSourceUrl = workingSourceWebp || src;
           stagedSpineFlipped = finalRotDeg === 180;
+          stagedSpineManual = true;
+          stagedSpineDismissed = false;
           if (stagedSlots.spine) {
             stagedSlots.spine.saveWebp = croppedWebp;
             stagedSlots.spine.autoCropped = true;
+            stagedSlots.spine.manualCropped = true;
             stagedSlots.spine.spineCropped = true;
             stagedSlots.spine.cropBox = origCoordsBox;
             stagedSlots.spine.rotationDeg = finalRotDeg;
@@ -3839,6 +4011,7 @@ Return ONLY valid JSON:
         } else if (photo) {
           photo.saveWebp = croppedWebp;
           photo.autoCropped = true;
+          photo.manualCropped = true;
           photo.cropBox = origCoordsBox;
           photo.rotationDeg = finalRotDeg;
         }
@@ -5111,7 +5284,7 @@ Return ONLY valid JSON:
         if (applyDetectedRolesToStagedSlots(rolePlan)) anyPhotoChanged = true;
       }
 
-      // Auto-crop ONLY photos not already auto-cropped (avoids redundant double Gemini/crop work!)
+      // Auto-crop ONLY photos not already manually or auto-cropped (NEVER undo user manual crops!)
       const spec = getPhotoQualitySpec();
       const rawPhotoCrops = Array.isArray(ext.photo_crops) ? ext.photo_crops : [];
       const exactSpineRot = spineTextDirectionToDeg(ext.spine_text_direction, ext.spine_rotation);
@@ -5119,7 +5292,7 @@ Return ONLY valid JSON:
       if (cfg.autoCropPhotos) {
         for (let i = 0; i < slotEntries.length; i++) {
           const p = slotEntries[i].photo;
-          if (!p || p.autoCropped || p === stagedSlots.spine) continue;
+          if (!p || p.manualCropped || p.autoCropped || p === stagedSlots.spine) continue;
           const box = rawPhotoCrops[i];
           if (!Array.isArray(box) || box.length !== 4 || !shouldApplyCropBox(box)) {
             p.autoCropped = true;
@@ -5148,16 +5321,30 @@ Return ONLY valid JSON:
       ext.spine_flipped = Boolean(stagedSpineFlipped);
 
       const spineOrigIdx = slotEntries.findIndex(e => e.photo === stagedSlots.spine);
-      const spineAlreadyCropped = Boolean(stagedSlots.spine?.spineCropped && stagedSpineThumbUrl);
-      if (cfg.autoCropPhotos && !spineAlreadyCropped) {
-        const effectiveSpineCrop = (ext.spine_crop && Array.isArray(ext.spine_crop.box_2d))
-          ? ext.spine_crop
-          : (spineOrigIdx >= 0 && Array.isArray(rawPhotoCrops[spineOrigIdx]) ? { photo_index: spineOrigIdx, box_2d: rawPhotoCrops[spineOrigIdx] } : null);
+      const hasDedicatedSpinePhoto = Boolean(stagedSlots.spine && spineOrigIdx >= 0);
+      const spineLockedOrPresent = Boolean(
+        stagedSpineManual ||
+        stagedSpineDismissed ||
+        stagedSpineThumbUrl ||
+        stagedSlots.spine?.manualCropped ||
+        (stagedSlots.spine?.spineCropped && stagedSpineThumbUrl)
+      );
+      if (cfg.autoCropPhotos && !spineLockedOrPresent) {
+        let effectiveSpineCrop = null;
+        if (hasDedicatedSpinePhoto) {
+          if (ext.spine_crop && Array.isArray(ext.spine_crop.box_2d) && Number(ext.spine_crop.photo_index) === spineOrigIdx) {
+            effectiveSpineCrop = ext.spine_crop;
+          } else if (Array.isArray(rawPhotoCrops[spineOrigIdx])) {
+            effectiveSpineCrop = { photo_index: spineOrigIdx, box_2d: rawPhotoCrops[spineOrigIdx] };
+          }
+        } else if (cfg.autoExtractSpineFromCover && ext.spine_crop && Array.isArray(ext.spine_crop.box_2d)) {
+          // Only extract spine strip from full cover/J-card photos when user explicitly enabled autoExtractSpineFromCover
+          effectiveSpineCrop = ext.spine_crop;
+        }
 
         if (effectiveSpineCrop) {
-          // Ensure photo_index maps to the original submitted slotEntries photo!
           const srcPhoto = slotEntries[Number(effectiveSpineCrop.photo_index)]?.photo || stagedSlots.spine;
-          if (srcPhoto) {
+          if (srcPhoto && !srcPhoto.manualCropped) {
             const origUrl = srcPhoto.origDataUrl || (srcPhoto.apiB64 ? `data:image/jpeg;base64,${srcPhoto.apiB64}` : srcPhoto.saveWebp);
             const angle = exactSpineRot !== null ? exactSpineRot : 0;
             const thumbUrl = await cropImageByBox(origUrl, effectiveSpineCrop.box_2d, {
@@ -5186,7 +5373,7 @@ Return ONLY valid JSON:
               anyPhotoChanged = true;
             }
           }
-        } else if (stagedSlots.spine && exactSpineRot !== null) {
+        } else if (hasDedicatedSpinePhoto && !stagedSlots.spine.manualCropped && exactSpineRot !== null) {
           const spOrig = stagedSlots.spine.origDataUrl || stagedSlots.spine.saveWebp;
           const rotThumb = exactSpineRot === 0 ? stagedSlots.spine.saveWebp : await rotateDataUrlByDeg(spOrig, exactSpineRot, 'image/webp', spec.quality, spec.raw ? null : spec.spineMaxW);
           if (rotThumb) {
@@ -5415,20 +5602,36 @@ Return ONLY valid JSON:
   }
 
   function scoreDiscogsSearchCandidate(it, ctx) {
-    const { artist, title, catno, year, photoCountry, prefCountry, clubDetected } = ctx || {};
+    const { artist, title, catno, barcode, year, photoCountry, prefCountry, clubDetected } = ctx || {};
     const targetStr = `${artist || ''} ${title || ''}`.trim();
     const sim = targetStr ? similarity(targetStr, it.title || '') : 0.7;
     const itemCat = norm(it.catno || '').replace(/\s+/g, '');
     const rawCat = norm(catno || '').replace(/\s+/g, '');
-    const catMatch = Boolean(rawCat && itemCat && (itemCat === rawCat || itemCat.includes(rawCat) || rawCat.includes(itemCat)));
+    const exactCatMatch = Boolean(rawCat && itemCat && itemCat === rawCat);
+    const partialCatMatch = Boolean(!exactCatMatch && rawCat && itemCat && (itemCat.includes(rawCat) || rawCat.includes(itemCat)));
+    const catMatch = exactCatMatch || partialCatMatch;
+
+    // Explicit exact barcode match (handles 12-digit UPC-A <-> 13-digit EAN-13 leading-zero equivalence)
+    const rawBar = String(barcode || '').replace(/\D/g, '');
+    const rawBarTrim = rawBar.replace(/^0+/, '');
+    const candBars = (Array.isArray(it.barcode) ? it.barcode : (it.barcode ? [it.barcode] : []))
+      .map(b => String(b || '').replace(/\D/g, ''))
+      .filter(Boolean);
+    const exactBarcodeMatch = Boolean(rawBar.length >= 6 && candBars.some(cb =>
+      cb === rawBar || (rawBarTrim.length >= 6 && cb.replace(/^0+/, '') === rawBarTrim)
+    ));
+
     const fmtList = (Array.isArray(it.format) ? it.format : [it.format || '']).join(' ').toLowerCase();
     const isClub = fmtList.includes('club');
-    const have = it.community?.have || 0;
-    const want = it.community?.want || 0;
+    const have = Number(it.community?.have || 0);
+    const want = Number(it.community?.want || 0);
     const yearMatch = Boolean(year && String(it.year || '') === String(year));
 
-    let score = sim * 0.55 + (catMatch ? 0.24 : 0) + (yearMatch ? 0.06 : 0);
-    if (it._tier === 'barcode') score += 0.14;
+    let score = sim * 0.55
+      + (exactBarcodeMatch ? 0.28 : 0)
+      + (exactCatMatch ? 0.26 : (partialCatMatch ? 0.16 : 0))
+      + (yearMatch ? 0.06 : 0);
+    if (it._tier === 'barcode' && !exactBarcodeMatch) score += 0.14;
     if (prefCountry && it.country) {
       if (norm(it.country) === norm(prefCountry)) score += (photoCountry ? 0.20 : 0.09);
       else if (photoCountry) score -= 0.18;
@@ -5436,21 +5639,28 @@ Return ONLY valid JSON:
     if (clubDetected === 'None' && isClub) score -= 0.14;
     if ((clubDetected === 'CRC' || clubDetected === 'BMG') && isClub) score += 0.18;
     score += Math.min(0.12, Math.log10(have + want + 1) * 0.04);
-    return { sim, catMatch, isClub, yearMatch, score };
+    return { sim, catMatch, exactCatMatch, exactBarcodeMatch, isClub, yearMatch, score };
   }
+  CC.scoreDiscogsSearchCandidate = scoreDiscogsSearchCandidate;
 
   function filterAndSortSearchPool(pool, ctx) {
     const scored = Array.from(pool.values())
       .map(it => ({ ...it, _check: scoreDiscogsSearchCandidate(it, ctx) }))
-      .filter(it => it._check.sim >= 0.25 || it._check.catMatch || it._tier === 'barcode');
+      .filter(it => it._check.sim >= 0.25 || it._check.catMatch || it._check.exactBarcodeMatch || it._tier === 'barcode');
     const visualFmt = ctx?.visualFmt || '';
     let finalList = scored;
     if (visualFmt && visualFmt !== 'Unknown' && visualFmt !== 'Auto') {
       const fmtMatched = scored.filter(it => candidateMatchesVisualFormat(it, visualFmt));
       if (fmtMatched.length > 0) finalList = fmtMatched;
     }
-    return finalList.sort((a, b) => b._check.score - a._check.score);
+    // Strictly deterministic tie-breaking: score desc -> community.have desc -> release id asc
+    return finalList.sort((a, b) =>
+      (b._check.score - a._check.score) ||
+      (Number(b.community?.have || 0) - Number(a.community?.have || 0)) ||
+      (Number(a.id || 0) - Number(b.id || 0))
+    );
   }
+  CC.filterAndSortSearchPool = filterAndSortSearchPool;
 
   window.runDiscogsSearch = async (myRunId = scanRunId) => {
     if (!cfg.discogsToken) { setStatus('', false); toast('Add your Discogs Token in Settings'); guideUserToSetting('discogs'); return; }
@@ -5586,12 +5796,12 @@ Return ONLY valid JSON:
     const rem = getRemainingUninspectedCount();
     const deepBtnHtml = rem > 0
       ? `<button type="button" class="btn btn-purple btn-sm" onclick="runDeepDiscogsSearch()">🔎 Deep Search (${rem} Remaining${broadSearchPending ? ' + Broaden' : ''})</button>`
-      : (broadSearchPending ? `<button type="button" class="btn btn-purple btn-sm" onclick="runDeepDiscogsSearch()">🔎 Broaden Search (All Pressings)</button>` : '');
+      : (broadSearchPending ? `<button type="button" class="btn btn-purple btn-sm" onclick="runDeepDiscogsSearch()">🔎 Broaden Search (Also check pressings without matching Cat#/UPC)</button>` : '');
     const finalistCnt = currentCandidates.filter(c => !detectiveEliminatedIds.has(c.id)).length || currentCandidates.length;
     document.getElementById('detectiveActions').innerHTML = `
       ${deepBtnHtml}
       ${priorBestVerdict ? `<button type="button" class="btn btn-green btn-sm" onclick="restorePriorMatches()">↩️ Back to Top Matches</button>` : ''}
-      ${currentCandidates.length ? `<button type="button" class="btn btn-secondary btn-sm" onclick="toggleCandidatesPanel()">⚖️ Compare ${finalistCnt} Finalist${finalistCnt === 1 ? '' : 's'}</button>` : ''}
+      ${currentCandidates.length ? `<button type="button" class="btn btn-secondary btn-sm" onclick="openCandidatesPanel()">⚖️ Compare ${finalistCnt} Finalist${finalistCnt === 1 ? '' : 's'}</button>` : ''}
       <button type="button" class="btn btn-sm" onclick="inspectUnlistedItem()">🎧 Inspect &amp; Save Local Only</button>
       <button type="button" class="btn btn-secondary btn-sm" onclick="openManualModal('id')">🔗 Paste Discogs URL / Edit</button>
     `;
@@ -5626,13 +5836,21 @@ Return ONLY valid JSON:
     renderCandidates(true);
   };
 
+  window.openCandidatesPanel = () => {
+    const card = document.getElementById('candidatesCard');
+    if (!card) return;
+    visibleCandidateIds = null;
+    card.classList.remove('hidden');
+    renderCandidates(true);
+    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   window.toggleCandidatesPanel = () => {
     const card = document.getElementById('candidatesCard');
+    if (!card) return;
     const willShow = card.classList.contains('hidden');
     if (willShow) {
-      visibleCandidateIds = null;
-      renderCandidates(true);
-      card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      openCandidatesPanel();
     } else card.classList.add('hidden');
   };
 
@@ -5649,8 +5867,8 @@ Return ONLY valid JSON:
     const finalistCnt = currentCandidates.filter(c => !detectiveEliminatedIds.has(c.id)).length || currentCandidates.length;
     document.getElementById('detectiveActions').innerHTML = `
       ${(priorBestVerdict && detectivePickId) ? `<button type="button" class="btn btn-purple btn-sm" onclick="restoreAiPick()">↩️ Back to AI Pick (#${detectivePickId})</button>` : ''}
-      ${rem > 0 ? `<button type="button" class="btn btn-secondary btn-sm" onclick="runDeepDiscogsSearch()">🔎 Deep Search (${rem} Remaining)</button>` : (broadSearchPending ? `<button type="button" class="btn btn-secondary btn-sm" onclick="runDeepDiscogsSearch()">🔎 Broaden Search</button>` : '')}
-      <button type="button" class="btn btn-secondary btn-sm" onclick="toggleCandidatesPanel()">⚖️ Compare ${finalistCnt} Finalist${finalistCnt === 1 ? '' : 's'}</button>
+      ${rem > 0 ? `<button type="button" class="btn btn-secondary btn-sm" onclick="runDeepDiscogsSearch()">🔎 Deep Search (${rem} Remaining)</button>` : (broadSearchPending ? `<button type="button" class="btn btn-secondary btn-sm" onclick="runDeepDiscogsSearch()">🔎 Broaden Search (Also check pressings without matching Cat#/UPC)</button>` : '')}
+      <button type="button" class="btn btn-secondary btn-sm" onclick="openCandidatesPanel()">⚖️ Compare ${finalistCnt} Finalist${finalistCnt === 1 ? '' : 's'}</button>
     `;
   }
 
@@ -5686,7 +5904,7 @@ Return ONLY valid JSON:
       overflowBar.classList.remove('hidden');
       const btnText = rem > 0
         ? `🔎 Deep Search (Check ${rem} Remaining${broadSearchPending ? ' + Broaden' : ''})`
-        : '🔎 Broaden Search (Check All Artist + Title Pressings)';
+        : '🔎 Broaden Search (Also check pressings without matching Cat#/UPC)';
       overflowBar.innerHTML = `<button type="button" class="btn btn-purple btn-sm" style="width:100%;" onclick="runDeepDiscogsSearch()">${btnText}</button>`;
     } else {
       overflowBar.classList.add('hidden');
@@ -6051,7 +6269,7 @@ Return ONLY valid JSON:
     try {
       const verdict = await verifyCandidateBatch(batch, myRunId, {
         maxSiblings: 8,
-        progressPrefix: '🕵️ Top-15 Fast Pass:',
+        progressPrefix: '🕵️ Top-20 Fast Pass:',
         retryLabel: 'Verification'
       });
       if (!verdict || myRunId !== scanRunId) return;
@@ -6217,7 +6435,7 @@ Return ONLY valid JSON:
     const badgeEl = document.getElementById('detectiveBadge');
     if (isExact) {
       if (rem > 0) {
-        badgeEl.innerHTML = `<span class="badge badge-green" style="margin:0;">✅ Best of Top 15 (${rem} unchecked)</span>`;
+        badgeEl.innerHTML = `<span class="badge badge-green" style="margin:0;">✅ Best of Top 20 (${rem} unchecked)</span>`;
       } else if (broadSearchPending) {
         badgeEl.innerHTML = `<span class="badge badge-green" style="margin:0;">✅ Best of Cat#/UPC (broad unchecked)</span>`;
       } else {
@@ -6246,7 +6464,7 @@ Return ONLY valid JSON:
           ${window._detectiveOptions.map((opt, i) => `
             <button class="opt-btn" onclick="answerDetective(${i})">${esc(opt.label)}</button>
           `).join('')}
-          <button class="opt-btn fallback-opt" onclick="toggleCandidatesPanel()">⚖️ Compare ${finalistCount} Finalist${finalistCount === 1 ? '' : 's'}</button>
+          <button class="opt-btn fallback-opt" onclick="openCandidatesPanel()">⚖️ Compare ${finalistCount} Finalist${finalistCount === 1 ? '' : 's'}</button>
         </div>
         <div class="inline-actions" style="margin-top:8px;">
           <button type="button" class="btn btn-secondary btn-sm" onclick="openCameraViewfinder('single')">📷 Add Missing Side</button>
@@ -6260,12 +6478,12 @@ Return ONLY valid JSON:
 
     const deepActionHtml = rem > 0
       ? `<button type="button" class="btn btn-purple btn-sm" onclick="runDeepDiscogsSearch()">🔎 Deep Search (${rem} Remaining)</button>`
-      : (broadSearchPending ? `<button type="button" class="btn btn-purple btn-sm" onclick="runDeepDiscogsSearch()">🔎 Broaden Search</button>` : '');
+      : (broadSearchPending ? `<button type="button" class="btn btn-purple btn-sm" onclick="runDeepDiscogsSearch()">🔎 Broaden Search (Also check pressings without matching Cat#/UPC)</button>` : '');
 
     document.getElementById('detectiveActions').innerHTML = `
       ${(!isExact && !isTiebreak && !(verdict.question?.options?.length) && mostCommon && mostCommonIdx !== -1) ? `<button type="button" class="btn btn-green btn-sm" onclick="pickConservativeCommon(${mostCommonIdx})">🎯 Pick Most Common (#${mostCommon.id} · ${mostCommon.community?.have || 0} have)</button>` : ''}
       ${deepActionHtml}
-      <button type="button" class="btn btn-secondary btn-sm" onclick="toggleCandidatesPanel()">⚖️ Compare ${finalistCount} Finalist${finalistCount === 1 ? '' : 's'}</button>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="openCandidatesPanel()">⚖️ Compare ${finalistCount} Finalist${finalistCount === 1 ? '' : 's'}</button>
       <button type="button" class="btn btn-secondary btn-sm" onclick="openCameraViewfinder('single')">📷 Add Photo</button>
       <button type="button" class="btn btn-secondary btn-sm" onclick="openManualModal('id')">🔗 Paste URL/ID</button>
     `;
@@ -6781,7 +6999,29 @@ Return ONLY valid JSON:
     const clueBadge = document.getElementById('inspNotesClueCount');
     const notesWrongBtn = document.getElementById('btnNotesWrongPressing');
     const visualProofs = Array.isArray(item.visual_proof) ? item.visual_proof.filter(Boolean) : [];
-    const citedPhrases = Array.isArray(item.cited_notes_phrases) ? item.cited_notes_phrases.filter(Boolean) : [];
+    const autoCited = [];
+    const scannedBarDigits = String(stagedUpc || document.getElementById('fBarcode')?.value || currentExtracted?.barcode || '').replace(/\D/g, '');
+    const scannedBarTrim = scannedBarDigits.replace(/^0+/, '');
+    const rawNotesStr = String(item.pressing_notes || '');
+    if (scannedBarDigits.length >= 6) {
+      autoCited.push(scannedBarDigits);
+      // Match spaced/hyphenated barcode forms verbatim inside Discogs Pressing Notes (e.g. "0 76732-5460-4")
+      const barMatches = rawNotesStr.match(/\d[\d\s-]{5,24}\d/g) || [];
+      for (const m of barMatches) {
+        const d = m.replace(/\D/g, '');
+        if (d === scannedBarDigits || (scannedBarTrim.length >= 6 && d.replace(/^0+/, '') === scannedBarTrim)) {
+          autoCited.push(m.trim());
+        }
+      }
+    }
+    const scannedCat = String(item.catno || document.getElementById('fCatno')?.value || currentExtracted?.raw_catalog_number || '').trim();
+    if (scannedCat.length >= 3 && !/^none$/i.test(scannedCat)) {
+      autoCited.push(scannedCat);
+    }
+    const citedPhrases = Array.from(new Set([
+      ...(Array.isArray(item.cited_notes_phrases) ? item.cited_notes_phrases.filter(Boolean) : []),
+      ...autoCited
+    ]));
     const showNotesBox = Boolean(item.pressing_notes || visualProofs.length);
     if (pnDetails) {
       pnDetails.classList.toggle('hidden', !showNotesBox);
@@ -6920,6 +7160,7 @@ Return ONLY valid JSON:
     document.getElementById('tasteBody').textContent = `Analyzing against your Taste Profile & Music Library on ${aiEngineLabel()}...`;
     document.getElementById('contextBox').classList.add('hidden');
     document.getElementById('tasteHits').innerHTML = '';
+    updateInspectorTasteRecheckBtn();
   }
 
   function joinHumanList(items) {
@@ -7512,6 +7753,30 @@ Return ONLY valid JSON:
     return 'badge-red';
   }
 
+  function getTasteRecheckState(item, hasTasteNow = hasTasteData(), latestTs = getLatestTasteProfileTime()) {
+    if (!hasTasteNow) {
+      return { disabled: true, title: 'Set up your Taste Profile or import a music library first' };
+    }
+    if (!item || item._tasteError || item.taste_score === null || item.taste_score === undefined) {
+      return { disabled: false, title: 'Re-check taste match' };
+    }
+    const scoredProfileTs = Number(item.taste_profile_ts || item.taste_scored_at || 0);
+    if (latestTs <= scoredProfileTs) {
+      return { disabled: true, title: 'Up to date — change your music library or Taste Profile to re-check' };
+    }
+    return { disabled: false, title: 'Your music library or Taste Profile changed — tap to re-check' };
+  }
+  CC.getTasteRecheckState = getTasteRecheckState;
+
+  function updateInspectorTasteRecheckBtn() {
+    const btn = document.getElementById('btnRecheckTaste');
+    if (!btn) return;
+    if (btn.textContent.includes('⏳')) return;
+    const st = getTasteRecheckState(currentInspected);
+    btn.disabled = st.disabled;
+    btn.title = st.title;
+  }
+
   function applyTasteUI(item, res, myRunId) {
     item.taste_score = res.score;
     item.taste_verdict = res.verdict;
@@ -7521,6 +7786,8 @@ Return ONLY valid JSON:
     item.litmus_track = res.litmus_track || item.tracklist?.[0]?.title || '';
     item.litmus_artist = res.litmus_artist || '';
     item.taste_scored_at = Date.now();
+    item.taste_profile_ts = getLatestTasteProfileTime();
+    item._tasteError = false;
 
     document.getElementById('tasteScore').innerHTML = `${esc(res.score)}/10 <span class="badge ${verdictBadgeClass(res.verdict)}" style="vertical-align:middle;">${esc(res.verdict)}</span>`;
     document.getElementById('tasteBody').textContent = res.summary || '';
@@ -7533,6 +7800,7 @@ Return ONLY valid JSON:
 
     document.getElementById('tasteHits').innerHTML = buildNotableHitsHtml(item, 'scan');
     syncTrackPlayButtons();
+    updateInspectorTasteRecheckBtn();
 
     const previewArtist = resolveLitmusArtist(item);
     if (item.litmus_track) {
@@ -7676,7 +7944,13 @@ Return ONLY valid JSON:
 
   window.recheckCurrentTaste = async () => {
     if (!currentInspected) return;
+    const gate = getTasteRecheckState(currentInspected);
+    if (gate.disabled) {
+      updateInspectorTasteRecheckBtn();
+      return;
+    }
     const item = currentInspected;
+    item._tasteError = false;
     const cacheKey = `${norm(item.artist)}|${norm(item.title)}|${TASTE_CACHE_VER}`;
     tasteCache.delete(cacheKey);
     const localMatch = checkLocalSpotify(item);
@@ -7697,7 +7971,8 @@ Return ONLY valid JSON:
     try {
       await runTasteAnalysis(item, scanRunId, inspectSeq);
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '🔄 Re-check'; }
+      if (btn) btn.textContent = '🔄 Re-check';
+      updateInspectorTasteRecheckBtn();
     }
   };
 
@@ -7889,6 +8164,7 @@ Include up to 6 genuinely recognizable songs in notable_songs (or empty array if
     if (!CC.isAiReady()) {
       document.getElementById('tasteScore').textContent = '—';
       document.getElementById('tasteBody').textContent = 'Add your Gemini API Key in Settings to enable Taste & Context.';
+      updateInspectorTasteRecheckBtn();
       return;
     }
 
@@ -7903,6 +8179,7 @@ Include up to 6 genuinely recognizable songs in notable_songs (or empty array if
       `;
       document.getElementById('contextBox').classList.add('hidden');
       document.getElementById('tasteHits').innerHTML = '';
+      updateInspectorTasteRecheckBtn();
       const firstTrack = item.tracklist?.[0];
       const previewTrack = firstTrack?.title || '';
       const previewArtist = firstTrack?.artist || item.artist || '';
@@ -7952,11 +8229,13 @@ Include up to 6 genuinely recognizable songs in notable_songs (or empty array if
     } catch (err) {
       setStatus('', false);
       if (myRunId !== scanRunId || myInspectSeq !== inspectSeq || currentInspected !== item) return;
+      item._tasteError = true;
       document.getElementById('tasteScore').textContent = '⚠️';
       document.getElementById('tasteBody').innerHTML = `
         <div style="margin-bottom:8px; color:var(--yellow-text);">${esc(err.name === 'AbortError' ? 'Cancelled.' : err.message)}</div>
         <button type="button" class="btn btn-secondary btn-sm" onclick="retryCurrentTaste()">🔄 Retry Taste Check</button>
       `;
+      updateInspectorTasteRecheckBtn();
     }
   }
 
@@ -8228,6 +8507,7 @@ Expand this cleanly into these exact 4 numbered sections while staying 100% fait
     tasteCache.clear();
     updateSpotifyUI();
     updateCloudUI();
+    updateInspectorTasteRecheckBtn();
     scheduleGoogleAutoSync();
     if (!silent) toast('Taste Profile saved!');
   };
@@ -10061,6 +10341,8 @@ Return ONLY valid JSON:
     stagedSpineThumbUrl = '';
     stagedSpineSourceUrl = '';
     stagedSpineFlipped = false;
+    stagedSpineManual = false;
+    stagedSpineDismissed = false;
     stagedUpc = '';
     camIgnoredUpc = '';
     camIgnoredUpcMisses = 0;
@@ -10100,13 +10382,18 @@ Return ONLY valid JSON:
 
   // ==================== LOCAL STASH LIST, TASTE RECALIBRATION & DETAIL VIEW ====================
   function getLatestTasteProfileTime() {
-    return Math.max(Number(spotifyProfile?.dnaUpdatedAt || 0), Number(spotifyProfile?.syncedAt || 0));
+    return Math.max(
+      Number(spotifyProfile?.dnaUpdatedAt || 0),
+      Number(spotifyProfile?.libraryUpdatedAt || 0),
+      Number(spotifyProfile?.syncedAt || 0)
+    );
   }
 
   function isStashTasteStale(it) {
     const latest = getLatestTasteProfileTime();
     if (!latest) return false;
-    return !it.taste_scored_at || Number(it.taste_scored_at) < latest;
+    const scoredRef = Number(it?.taste_profile_ts || it?.taste_scored_at || 0);
+    return !scoredRef || scoredRef < latest;
   }
 
   async function loadStashCache() {
@@ -10131,6 +10418,11 @@ Return ONLY valid JSON:
   };
 
   function updateRecalibrateStashBtn() {
+    const stashPriceBtn = document.getElementById('btnStashRefreshPrices');
+    if (stashPriceBtn) {
+      const hasLinked = stashCache.some(x => Number(x?.discogs_id || 0) > 0);
+      stashPriceBtn.classList.toggle('hidden', !hasLinked);
+    }
     const recalBtn = document.getElementById('btnRecalibrateStash');
     if (!recalBtn) return;
     if (recalibratingStash) {
@@ -10584,12 +10876,13 @@ Return ONLY valid JSON:
 
   const TASTE_FIELDS = [
     'taste_score', 'taste_verdict', 'taste_summary', 'context_note',
-    'notable_songs', 'litmus_track', 'litmus_artist', 'taste_scored_at'
+    'notable_songs', 'litmus_track', 'litmus_artist', 'taste_scored_at', 'taste_profile_ts'
   ];
 
-  window.recalibrateSingleStashItem = async (id) => runButtonGuarded('sdBtnRescore', '⏳ Re-Scoring...', async () => {
+  window.recalibrateSingleStashItem = async (id) => runButtonGuarded('sdBtnRecheckTaste', '⏳ Checking...', async () => {
     const it = stashCache.find(x => x.id === id);
     if (!it) return;
+    if (getTasteRecheckState(it).disabled) return;
     if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); guideUserToSetting('gemini'); return; }
     if (rescoringStashItemId === id) return;
 
@@ -10622,7 +10915,8 @@ Return ONLY valid JSON:
         notable_songs: normalizeNotableList(parsed.notable_songs, origArtist),
         litmus_track: parsed.litmus_track || fallbackTrack,
         litmus_artist: parsed.litmus_artist !== undefined ? parsed.litmus_artist : '',
-        taste_scored_at: Date.now()
+        taste_scored_at: Date.now(),
+        taste_profile_ts: startProfileTs
       };
 
       const mutRes = await CC.mutateStashItemIfAlive(
@@ -10700,7 +10994,8 @@ Return ONLY valid JSON:
         ...liveRow,
         taste_score: parsed.score,
         taste_verdict: parsed.verdict,
-        taste_scored_at: nowTs
+        taste_scored_at: nowTs,
+        taste_profile_ts: startProfileTs
       };
       if (parsed.summary) next.taste_summary = parsed.summary;
       if (parsed.context_note !== undefined) next.context_note = parsed.context_note;
@@ -11796,7 +12091,11 @@ Return ONLY valid JSON:
         <div class="taste-header">
           <strong style="font-size:0.92rem;">🎧 Taste &amp; Context</strong>
           <div class="taste-hdr-right">
-            <button id="sdBtnRescore" type="button" class="btn btn-secondary btn-recheck-mini" ${rescoringStashItemId === it.id ? 'disabled' : ''} onclick="recalibrateSingleStashItem(${it.id})">${rescoringStashItemId === it.id ? '⏳ Checking...' : '🔄 Re-check'}</button>
+            ${(() => {
+              const gate = getTasteRecheckState(it);
+              const isBusy = rescoringStashItemId === it.id;
+              return `<button id="sdBtnRecheckTaste" type="button" class="btn btn-secondary btn-recheck-mini" title="${esc(gate.title)}" ${(isBusy || gate.disabled) ? 'disabled' : ''} onclick="recalibrateSingleStashItem(${it.id})">${isBusy ? '⏳ Checking...' : '🔄 Re-check'}</button>`;
+            })()}
             <span class="taste-score">${it.taste_score ? `${esc(it.taste_score)}/10` : '—'} ${it.taste_verdict ? `<span class="badge ${verdictBadgeClass(it.taste_verdict)}" style="vertical-align:middle;">${esc(it.taste_verdict)}</span>` : ''}</span>
           </div>
         </div>
@@ -11830,6 +12129,7 @@ Return ONLY valid JSON:
             ✕ Cancel
           </button>
         </div>
+        <div class="voice-guide-line">Tap mic, speak any visual or playback flaws aloud (e.g., &ldquo;light hairlines on Side A, small seam split on top&rdquo;), then tap Done &amp; Re-Grade.</div>
         <div id="voiceLiveStash" class="voice-live hidden"></div>
         <div class="field-grid" style="margin-bottom:8px;">
           <div>
@@ -12544,6 +12844,27 @@ Return ONLY valid JSON:
       if (btnSync) btnSync.classList.add('hidden');
       if (btnOut) btnOut.classList.add('hidden');
     }
+
+    // Google Cloud Sync storage breakdown readout (total MB + photos vs catalog/music data + photo save quality)
+    const storageEl = document.getElementById('googleStorageBreakdown');
+    if (storageEl) {
+      const st = cfg.googleStorageStats;
+      if (st && typeof st === 'object' && (signedIn || cfg.googleBoundEmail)) {
+        const fmtSize = (bytes) => {
+          const b = Math.max(0, Number(bytes) || 0);
+          if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+          if (b >= 1024) return `${Math.round(b / 1024)} KB`;
+          return `${b} B`;
+        };
+        const spec = getPhotoQualitySpec();
+        const photoCnt = Number(st.photoCount || 0);
+        storageEl.textContent = `☁️ Cloud Storage: ${fmtSize(st.totalBytes)} total (${photoCnt} photo${photoCnt === 1 ? '' : 's'}: ${fmtSize(st.photoBytes)} · Catalog & music data: ${fmtSize(st.dataBytes)}) · Photo save: ${spec.label}`;
+        storageEl.classList.remove('hidden');
+      } else {
+        storageEl.classList.add('hidden');
+        storageEl.textContent = '';
+      }
+    }
   }
 
   function applySyncedSettingsToUI() {
@@ -12560,6 +12881,8 @@ Return ONLY valid JSON:
     document.getElementById('scanAutoGradeChk').checked = Boolean(cfg.autoGradeOnScan);
     const acEl = document.getElementById('cfgAutoCropPhotos');
     if (acEl) acEl.checked = cfg.autoCropPhotos !== false;
+    const spCovEl = document.getElementById('cfgAutoExtractSpineFromCover');
+    if (spCovEl) spCovEl.checked = Boolean(cfg.autoExtractSpineFromCover);
     const pqEl = document.getElementById('cfgPhotoQuality');
     if (pqEl) pqEl.value = cfg.photoQuality || 'medium';
     document.getElementById('cfgDiscogsToken').value = cfg.discogsToken || '';
@@ -12981,9 +13304,22 @@ Return ONLY valid JSON:
   }
 
   // ==================== SETTINGS, DISCOGS COLLECTION SYNC & RESUMABLE SPOTIFY ====================
+  function buildUnifiedSetupMissingText(needAi, needDiscogs) {
+    const missing = [];
+    if (needAi) missing.push(cfg.geminiKeyInvalid ? 'Valid Gemini API Key' : 'Gemini API Key');
+    if (needDiscogs) {
+      missing.push(
+        cfg.discogsTokenInvalid
+          ? 'Valid Discogs Token'
+          : (String(cfg.discogsToken || '').trim() ? 'Verified Discogs Account' : 'Discogs Token')
+      );
+    }
+    return `Missing: ${missing.join(' & ')}. Tap below to set up in a few minutes.`;
+  }
+
   function refreshNotice() {
-    const needAi = !CC.isAiReady();
-    const needDiscogs = !String(cfg.discogsToken || '').trim();
+    const needAi = !CC.isAiReady() || Boolean(cfg.geminiKeyInvalid);
+    const needDiscogs = !String(cfg.discogsToken || '').trim() || !String(cfg.discogsUser || '').trim() || Boolean(cfg.discogsTokenInvalid);
     const allReady = !needAi && !needDiscogs;
 
     const scanNotice = document.getElementById('setupNotice');
@@ -12992,13 +13328,28 @@ Return ONLY valid JSON:
     const setBanner = document.getElementById('settingsSetupBanner');
     if (setBanner) setBanner.classList.toggle('hidden', allReady);
 
-    const missingEl = document.getElementById('settingsSetupMissing');
-    if (missingEl && !allReady) {
-      const missing = [];
-      if (needAi) missing.push('Gemini API Key');
-      if (needDiscogs) missing.push('Discogs Token');
-      missingEl.textContent = `Missing: ${missing.join(' & ')} — tap below to finish setup in a few minutes.`;
+    if (!allReady) {
+      const msg = buildUnifiedSetupMissingText(needAi, needDiscogs);
+      const scanMissingEl = document.getElementById('setupNoticeMissing');
+      if (scanMissingEl) scanMissingEl.textContent = msg;
+      const setMissingEl = document.getElementById('settingsSetupMissing');
+      if (setMissingEl) setMissingEl.textContent = msg;
     }
+
+    // Lock / gray out scanner capture, upload, manual, pile & option checkboxes while setup is incomplete
+    const lockIds = [
+      'btnScanTakePhotos', 'btnScanUploadPhotos', 'btnScanManual',
+      'btnPileSnap', 'btnPileUpload',
+      'scanAutoGradeChk', 'scanSealedChk', 'scanSignedChk'
+    ];
+    lockIds.forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.disabled = !allReady;
+    });
+    ['lblScanAutoGrade', 'lblScanSealed', 'lblScanSigned'].forEach(id => {
+      const lbl = document.getElementById(id);
+      if (lbl) lbl.classList.toggle('is-disabled', !allReady);
+    });
 
     updateSettingsPills();
   }
@@ -13227,6 +13578,8 @@ Return ONLY valid JSON:
       if (scanChk) scanChk.checked = cfg.autoGradeOnScan;
       const acEl = document.getElementById('cfgAutoCropPhotos');
       if (acEl) cfg.autoCropPhotos = Boolean(acEl.checked);
+      const spCovEl = document.getElementById('cfgAutoExtractSpineFromCover');
+      if (spCovEl) cfg.autoExtractSpineFromCover = Boolean(spCovEl.checked);
       const pqEl = document.getElementById('cfgPhotoQuality');
       if (pqEl) cfg.photoQuality = pqEl.value || 'medium';
     }
@@ -13561,7 +13914,7 @@ Return ONLY valid JSON:
     }
     const addRow = includeAddBtn
       ? `<div class="inline-actions" style="margin-top:8px;">
-           <button type="button" class="btn btn-secondary btn-sm" data-service-id="${esc(meta.id)}" onclick="triggerServiceFileUpload(this.dataset.serviceId, 'add')">📂 Upload for ${esc(meta.name)}</button>
+           <button type="button" class="btn btn-secondary btn-sm" data-service-id="${esc(meta.id)}" onclick="triggerServiceFileUpload(this.dataset.serviceId, 'add')">📂 Upload .zip / .csv (Auto-Detects Platform)</button>
            <button type="button" class="btn btn-secondary btn-sm" onclick="closeMusicServiceGuideUI()">Hide Guide</button>
          </div>`
       : '';
@@ -13619,7 +13972,7 @@ Return ONLY valid JSON:
     );
 
     if (!visibleServices.length) {
-      container.innerHTML = `<div style="font-size:0.76rem; color:var(--muted); padding:6px 0;">No services imported yet. Upload any Exportify <code>.zip</code>/<code>.csv</code> or TuneMyMusic <code>.csv</code> above, or pick a platform below for step-by-step export instructions.</div>`;
+      container.innerHTML = `<div style="font-size:0.76rem; color:var(--muted); padding:6px 0;">No services imported yet. Pick your platform above for step-by-step export instructions, then upload your <code>.zip</code> or <code>.csv</code> file(s).</div>`;
       return;
     }
 
@@ -13632,6 +13985,7 @@ Return ONLY valid JSON:
       const enabledItems = enabledBuckets.reduce((s, b) => s + Number(b.trackCount || b.itemCount || 0), 0);
       const badgeLabel = serviceShortBadge(svc.id);
       const isExpanded = expandedMusicServiceIds.has(svc.id);
+      const allChecked = hasData && enabledBuckets.length === buckets.length;
 
       const metaLine = hasData
         ? `${enabledBuckets.length}/${buckets.length} playlist${buckets.length === 1 ? '' : 's'} enabled · ${(svcEnabled ? enabledItems : 0).toLocaleString()} active / ${totalItems.toLocaleString()} total`
@@ -13643,6 +13997,11 @@ Return ONLY valid JSON:
             <span>Playlists &amp; Buckets (${buckets.length})</span>
             <span style="color:var(--muted); font-size:0.7rem;">Tap to expand ▾</span>
           </summary>
+          ${buckets.length > 1 ? `
+            <div class="svc-bucket-toolbar">
+              <button type="button" class="btn btn-secondary btn-recheck-mini" data-service-id="${esc(svc.id)}" onclick="toggleAllServiceBuckets(this.dataset.serviceId, ${allChecked ? 'false' : 'true'})">${allChecked ? '☐ Uncheck All' : '☑️ Check All'}</button>
+            </div>
+          ` : ''}
           <div class="svc-bucket-list">
             ${buckets.map(b => {
               const bOn = b.enabled !== false;
@@ -13668,22 +14027,17 @@ Return ONLY valid JSON:
       return `
         <div class="svc-card ${hasData ? 'has-data' : ''} ${!svcEnabled ? 'is-disabled' : ''}">
           <div class="svc-card-top">
-            <div class="svc-card-title-wrap">
-              <div class="svc-title-line">
-                <span>${esc(svc.name)}</span>
-                ${svc.badge ? `<span class="svc-rec-badge">${esc(svc.badge)}</span>` : ''}
+            <label class="svc-card-left" title="Enable or disable ${esc(svc.name)} for matching &amp; Auto-Draft">
+              <input class="svc-card-chk" type="checkbox" ${svcEnabled ? 'checked' : ''} data-service-id="${esc(svc.id)}" onchange="toggleMusicServiceEnabled(this.dataset.serviceId, this.checked)" />
+              <div class="svc-card-title-wrap">
+                <div class="svc-title-line">
+                  <span>${esc(svc.name)}</span>
+                  ${svc.badge ? `<span class="svc-rec-badge">${esc(svc.badge)}</span>` : ''}
+                </div>
+                <div class="svc-meta">${esc(metaLine)}</div>
               </div>
-              <div class="svc-meta">${esc(metaLine)}</div>
-            </div>
-            <label class="svc-enable-lbl" title="Enable or disable ${esc(svc.name)} for matching &amp; Auto-Draft">
-              <span>${svcEnabled ? 'ON' : 'OFF'}</span>
-              <input type="checkbox" ${svcEnabled ? 'checked' : ''} data-service-id="${esc(svc.id)}" onchange="toggleMusicServiceEnabled(this.dataset.serviceId, this.checked)" />
             </label>
-          </div>
-          <div class="svc-actions">
-            <button type="button" class="btn btn-secondary btn-sm" data-service-id="${esc(svc.id)}" onclick="triggerServiceFileUpload(this.dataset.serviceId, 'add')">📂 Add</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-service-id="${esc(svc.id)}" onclick="triggerServiceFileUpload(this.dataset.serviceId, 'replace')" ${hasData ? '' : 'disabled'}>↻ Replace</button>
-            <button type="button" class="btn btn-danger btn-sm" data-service-id="${esc(svc.id)}" onclick="deleteMusicService(this.dataset.serviceId)">🗑 Delete</button>
+            <button type="button" class="btn btn-danger btn-sm svc-del-btn" data-service-id="${esc(svc.id)}" onclick="deleteMusicService(this.dataset.serviceId)">🗑️ Delete</button>
           </div>
           ${bucketsHtml}
         </div>
@@ -13698,8 +14052,31 @@ Return ONLY valid JSON:
     tasteCache.clear();
     updateSpotifyUI();
     updateCloudUI();
+    updateInspectorTasteRecheckBtn();
     if (autoSync) scheduleGoogleAutoSync();
   }
+
+  window.toggleAllServiceBuckets = async (serviceId, enableAll) => {
+    const svcId = String(serviceId || '').trim().toLowerCase();
+    if (!svcId) return;
+    const nextVal = Boolean(enableAll);
+    const updRes = await CC.updateMusicProfile((prof, { now }) => {
+      let changed = false;
+      (prof.importedSources || []).forEach(b => {
+        if (b && b.serviceId === svcId && (b.enabled !== false) !== nextVal) {
+          b.enabled = nextVal;
+          b.updatedAt = now;
+          b.rev = CC.newRev();
+          changed = true;
+        }
+      });
+      if (!changed) return false;
+      prof.libraryUpdatedAt = now;
+      prof.syncedAt = now;
+      return prof;
+    }, { rebuildLibrary: true, markLibraryPending: true });
+    if (updRes.mutated) await finalizeMusicProfileMutation(updRes);
+  };
 
   window.addMoreMusicServiceUI = async (serviceId) => {
     const svcId = String(serviceId || '').trim().toLowerCase();
@@ -13840,10 +14217,11 @@ Return ONLY valid JSON:
     const files = Array.from(inputEl?.files || []);
     if (inputEl) inputEl.value = '';
     if (!files.length) return;
+    // ALWAYS auto-detect from file headers/URIs/filenames; only use the guide platform as fallback if unknown!
     await importMusicFilesUnified(files, {
       mode: pendingSvcUpload.mode,
-      forcedServiceId: pendingSvcUpload.serviceId || 'auto',
-      fallbackServiceId: pendingSvcUpload.serviceId || 'spotify'
+      forcedServiceId: 'auto',
+      fallbackServiceId: pendingSvcUpload.serviceId || activeMusicGuideServiceId || 'spotify'
     });
   };
 
@@ -14787,6 +15165,8 @@ Return ONLY valid JSON:
     document.getElementById('scanAutoGradeChk').checked = Boolean(cfg.autoGradeOnScan);
     const acEl = document.getElementById('cfgAutoCropPhotos');
     if (acEl) acEl.checked = cfg.autoCropPhotos !== false;
+    const spCovEl = document.getElementById('cfgAutoExtractSpineFromCover');
+    if (spCovEl) spCovEl.checked = Boolean(cfg.autoExtractSpineFromCover);
     const pqEl = document.getElementById('cfgPhotoQuality');
     if (pqEl) pqEl.value = cfg.photoQuality || 'medium';
     document.getElementById('cfgDiscogsToken').value = cfg.discogsToken || '';

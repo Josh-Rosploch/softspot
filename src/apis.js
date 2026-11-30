@@ -1,4 +1,4 @@
-/* softspot-shell: 2.7.0 */
+/* softspot-shell: 2.7.1 */
 (() => {
   'use strict';
 
@@ -179,6 +179,7 @@
     autoDetective: true,
     autoGradeOnScan: false,
     autoCropPhotos: true,
+    autoExtractSpineFromCover: false,
     photoQuality: 'medium',
     preferredCameraId: '',
     googleAutoSync: true,
@@ -195,6 +196,7 @@
     googleLastLoadAt: 0,
     googleLastSyncAt: 0,
     googleEmail: '',
+    googleStorageStats: null,
     discogsLastSyncAt: 0,
     cfgUpdatedAt: 0,
     discogsToken: '',
@@ -2215,11 +2217,48 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
     discogsEnrichCancelled = true;
   };
 
-  // Bulk refresh market values across all unique discogs_id items in Stash (respects 58/min queue, never touches photos/grades/notes)
+  // Economical Stash price refresh planner: deduplicates by discogs_id and separates stale (>24h) vs fresh releases
+  CC.getStashPriceRefreshPlan = (items, opts = {}) => {
+    const onlyStaleHours = opts.onlyStaleHours === undefined ? 24 : Math.max(0, Number(opts.onlyStaleHours) || 0);
+    const cutoffMs = onlyStaleHours * 3600 * 1000;
+    const now = Date.now();
+    const byRel = new Map();
+    for (const it of (items || [])) {
+      const rid = Number(it?.discogs_id || 0);
+      if (rid <= 0) continue;
+      const lastTs = Math.max(Number(it.price_refreshed_at || 0), Number(it.discogs_details_synced_at || 0));
+      const isStale = cutoffMs <= 0 || lastTs <= 0 || (now - lastTs) >= cutoffMs;
+      const prev = byRel.get(rid);
+      // If any copy of this release is stale, mark the release stale
+      byRel.set(rid, prev ? (prev || isStale) : isStale);
+    }
+    const allRelIds = Array.from(byRel.keys());
+    const staleRelIds = allRelIds.filter(rid => byRel.get(rid));
+    const freshRelIds = allRelIds.filter(rid => !byRel.get(rid));
+    const wantVg = Boolean(CC.cfg.discogsSellerEnabled === true && CC.cfg.fetchVgSuggestions === true && !CC.isVgSuggestionsBlocked());
+    const callsPerRelease = wantVg ? 2 : 1;
+    return {
+      totalUnique: allRelIds.length,
+      staleRelIds,
+      freshRelIds,
+      staleCount: staleRelIds.length,
+      freshCount: freshRelIds.length,
+      callsPerRelease,
+      estimatedStaleCalls: staleRelIds.length * callsPerRelease,
+      estimatedAllCalls: allRelIds.length * callsPerRelease,
+      onlyStaleHours
+    };
+  };
+
+  // Economical bulk refresh of market values across unique discogs_id items in Stash (skips <24h fresh releases by default)
   CC.refreshAllStashPrices = async (opts = {}) => {
-    const { onItemUpdated = null } = opts || {};
+    const {
+      onItemUpdated = null,
+      onlyStaleHours = 24,
+      force = false
+    } = opts || {};
     if (stashPriceRefreshRunning) {
-      return { refreshedReleases: 0, updatedRows: 0, failedReleases: 0, cancelled: false, busy: true };
+      return { refreshedReleases: 0, skippedFreshReleases: 0, updatedRows: 0, failedReleases: 0, cancelled: false, busy: true };
     }
     if (!String(CC.cfg.discogsToken || '').trim() || CC.cfg.discogsTokenInvalid) {
       throw new Error('Verify your Discogs account first');
@@ -2230,20 +2269,18 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
     discogsEnrichCancelled = false;
     const runOutboxOpsBySync = new Map();
     let refreshedReleases = 0;
+    let skippedFreshReleases = 0;
     let updatedRows = 0;
     let failedReleases = 0;
     let vgBlockedNotice = false;
 
     try {
       const allStash = await CC.idbGetAll('stash');
-      const relIdSet = new Set();
-      for (const it of (allStash || [])) {
-        const rid = Number(it?.discogs_id || 0);
-        if (rid > 0) relIdSet.add(rid);
-      }
-      const targetRelIds = Array.from(relIdSet);
+      const plan = CC.getStashPriceRefreshPlan(allStash || [], { onlyStaleHours: force ? 0 : onlyStaleHours });
+      const targetRelIds = force ? [...plan.staleRelIds, ...plan.freshRelIds] : plan.staleRelIds;
+      skippedFreshReleases = force ? 0 : plan.freshCount;
       if (!targetRelIds.length) {
-        return { refreshedReleases: 0, updatedRows: 0, failedReleases: 0, cancelled: false, totalTargets: 0, vgBlockedNotice: false };
+        return { refreshedReleases: 0, skippedFreshReleases, updatedRows: 0, failedReleases: 0, cancelled: false, totalTargets: 0, vgBlockedNotice: false };
       }
 
       const wantVg = Boolean(CC.cfg.discogsSellerEnabled === true && CC.cfg.fetchVgSuggestions === true);
@@ -2341,6 +2378,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
             applyField('est_currency', effEstCur);
             applyField('est_usd', effEstUsd);
             applyField('is_high_value', effHighVal);
+            applyField('price_refreshed_at', Date.now());
 
             if (changed.length > 0) {
               const stamped = CC.stampStashRevision(next, row, changed);
@@ -2367,6 +2405,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
 
       return {
         refreshedReleases,
+        skippedFreshReleases,
         updatedRows,
         failedReleases,
         cancelled: Boolean(stashPriceRefreshCancelled || discogsEnrichCancelled),
@@ -2780,7 +2819,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
     const outerSignal = ctrl.signal;
 
     const send = async (useThinking, resMode) => {
-      const genCfg = { temperature: 0.1 };
+      const genCfg = { temperature: expectJSON ? 0 : 0.1 };
       if (expectJSON) genCfg.responseMimeType = 'application/json';
       if (maxOutputTokens) genCfg.maxOutputTokens = maxOutputTokens;
       if (useThinking && thinkingLevel && !caps.noThinking) genCfg.thinkingConfig = { thinkingLevel };
@@ -4226,6 +4265,8 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
     let majorCnt = 0, minorCnt = 0;
     let audioFeatureTracks = 0;
     let totalEnabledRows = 0;
+    let liveTrackCount = 0;
+    const LIVE_TRACK_RX = /\b(live|unplugged|in concert)\b/i;
 
     for (const b of activeBuckets) {
       for (const it of (b.items || [])) {
@@ -4252,6 +4293,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
         if (dedupKey && seenTrackKey.has(dedupKey)) continue;
         if (dedupKey) seenTrackKey.add(dedupKey);
         totalEnabledRows++;
+        if (LIVE_TRACK_RX.test(`${track} ${it.al || ''}`)) liveTrackCount++;
 
         // Genres
         if (Array.isArray(it.g)) {
@@ -4389,9 +4431,17 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
       };
     }
 
+    const liveSharePct = totalEnabledRows ? Math.round((liveTrackCount / totalEnabledRows) * 1000) / 10 : 0;
+    const liveLabel = liveSharePct >= 10
+      ? 'Strong live-album listener'
+      : (liveSharePct >= 3 ? 'Occasional live tracks' : 'Strongly prefers studio recordings');
+
     return {
       computedAt: Date.now(),
       uniqueItemsAnalyzed: totalEnabledRows,
+      liveTrackCount,
+      liveSharePct,
+      liveLabel,
       topGenres,
       nicheGenres,
       artistTiers: {
@@ -4458,6 +4508,10 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
       if (s.majorPct !== null) parts.push(`Key ${s.majorPct}% Major / ${s.minorPct}% Minor`);
       if (s.avgDurationFormatted) parts.push(`Avg Track ${s.avgDurationFormatted}`);
       if (parts.length) lines.push(`SONIC FINGERPRINT: ${parts.join(' · ')}`);
+    }
+    if (fp.uniqueItemsAnalyzed > 0 && typeof fp.liveSharePct === 'number') {
+      const lbl = fp.liveLabel || (fp.liveSharePct >= 10 ? 'Strong live-album listener' : (fp.liveSharePct >= 3 ? 'Occasional live tracks' : 'Strongly prefers studio recordings'));
+      lines.push(`LIVE RECORDINGS SHARE: ${fp.liveSharePct}% (${lbl})`);
     }
     return lines.join('\n');
   };
@@ -4891,7 +4945,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
 
   const PREF_KEYS = [
     'theme', 'geminiModel', 'geminiPaidTier', 'autoPlayHighlight', 'autoDetective', 'autoGradeOnScan',
-    'autoCropPhotos', 'photoQuality',
+    'autoCropPhotos', 'autoExtractSpineFromCover', 'photoQuality',
     'displayCurrency', 'fetchVgSuggestions', 'threshold', 'voice', 'discogsCustomFolderRule',
     'showSpotify', 'showApple', 'showTidal', 'showYoutubeMusic', 'showAmazonMusic',
     'showDeezer', 'showSoundCloud', 'showQobuz', 'showPandora', 'showLastFm', 'showYoutube'
@@ -4908,14 +4962,14 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
     'playback_status', 'playback_issues', 'playback_side',
     'photo_slots', 'thumbs', 'thumb_data_url', 'spine_thumb_url', 'spine_source_url', 'spine_flipped',
     'taste_score', 'taste_verdict', 'taste_summary', 'context_note',
-    'notable_songs', 'litmus_track', 'litmus_artist', 'taste_scored_at',
+    'notable_songs', 'litmus_track', 'litmus_artist', 'taste_scored_at', 'taste_profile_ts',
     'discogs_id', 'master_id', 'discogs_account', 'discogs_instance_id',
     'discogs_folder_id', 'discogs_folder_verified_at', 'intended_discogs_folder_id',
     'synced_to_discogs', 'discogs_removed', 'discogs_removed_at', 'discogs_link_ambiguous',
     'pending_discogs_sync', 'pending_field_sync', 'pending_delete_old', 'pending_folder_move',
     'rating', 'is_high_value', 'is_scarce', 'est_price', 'est_currency', 'est_usd',
     'lowest_price', 'lowest_currency', 'vg_plus_price', 'vg_plus_currency',
-    'num_for_sale', 'have', 'want', 'tracklist', 'pressing_notes', 'discogs_details_synced_at',
+    'num_for_sale', 'have', 'want', 'tracklist', 'pressing_notes', 'discogs_details_synced_at', 'price_refreshed_at',
     'discogs_url', 'discogs_thumb', 'is_conservative_tiebreak', 'tiebreak_confirmed', 'spotify_matches',
     'is_franken_copy', 'franken_type', 'franken_note', 'needs_verification', 'is_sealed', 'is_signed'
   ];
@@ -5773,6 +5827,34 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
     return email;
   }
 
+  CC.computeDriveStorageStats = (allFiles) => {
+    const files = Array.isArray(allFiles) ? allFiles : [];
+    let totalBytes = 0;
+    let photoBytes = 0;
+    let photoCount = 0;
+    let dataBytes = 0;
+    for (const f of files) {
+      if (!f || !f.name) continue;
+      const sz = Math.max(0, Number(f.size || 0) || 0);
+      totalBytes += sz;
+      const isPhoto = /^img_|\.(webp|jpe?g|png|gif|avif)$/i.test(String(f.name));
+      if (isPhoto) {
+        photoBytes += sz;
+        photoCount++;
+      } else {
+        dataBytes += sz;
+      }
+    }
+    return {
+      totalBytes,
+      photoBytes,
+      photoCount,
+      dataBytes,
+      fileCount: files.length,
+      updatedAt: Date.now()
+    };
+  };
+
   async function listAppDataFiles(sess = null) {
     const activeSess = sess ? assertDriveSession(sess) : captureDriveSession();
     const map = new Map();
@@ -5791,7 +5873,7 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
       const url = new URL('https://www.googleapis.com/drive/v3/files');
       url.searchParams.set('spaces', 'appDataFolder');
       url.searchParams.set('q', 'trashed = false');
-      url.searchParams.set('fields', 'nextPageToken,incompleteSearch,files(id,name,modifiedTime)');
+      url.searchParams.set('fields', 'nextPageToken,incompleteSearch,files(id,name,modifiedTime,size)');
       url.searchParams.set('pageSize', '1000');
       if (pageToken) url.searchParams.set('pageToken', pageToken);
       const res = await gdriveFetch(url.toString(), {}, activeSess);
@@ -5854,7 +5936,8 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
       String(a.batchId || '').localeCompare(String(b.batchId || ''))
     );
 
-    return { map, allFiles, snapshotFiles, v2Batches, allV2BatchFiles, v2Secrets, v2Libraries, allV2LibraryFiles, legacyDeltas };
+    const storageStats = CC.computeDriveStorageStats(allFiles);
+    return { map, allFiles, snapshotFiles, v2Batches, allV2BatchFiles, v2Secrets, v2Libraries, allV2LibraryFiles, legacyDeltas, storageStats };
   }
 
   async function uploadAppDataMultipart(name, contentBlob, mimeType, existingFileId = null, sess = null) {
@@ -6823,6 +6906,10 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
     report('☁️ Checking Google Drive appDataFolder...');
     const listing = _prefetchedListing || await listAppDataFiles(sess);
     assertDriveSession(sess);
+    if (listing.storageStats) {
+      CC.cfg.googleStorageStats = listing.storageStats;
+      CC.persistCfg();
+    }
     const { map: fileMap, v2Batches, v2Secrets, legacyDeltas } = listing;
     const allV2LibraryFiles = Array.isArray(listing.allV2LibraryFiles) ? listing.allV2LibraryFiles : [];
     const verifiedFileIds = {
@@ -8174,6 +8261,9 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
       try {
         assertDriveSession(sess);
         const postList = await listAppDataFiles(sess);
+        if (postList.storageStats) {
+          CC.cfg.googleStorageStats = postList.storageStats;
+        }
         const knownOldLibIds = new Set(existingV2LibraryFiles.map(f => f.id));
         if (uploadedLibFileId) knownOldLibIds.add(uploadedLibFileId);
         const knownOldSnapIds = new Set(existingSnapshotFiles.map(f => f.id));
@@ -8296,7 +8386,8 @@ Return ONLY valid JSON: {"folder_name": "..."}`;
         googleLastLoadAt: 0,
         googleLastSyncAt: 0,
         googleBoundEmail: cleanEmail,
-        googleEmail: cleanEmail
+        googleEmail: cleanEmail,
+        googleStorageStats: null
       });
       CC.setPendingCloudChanges(0);
       CC.persistCfg();

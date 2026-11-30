@@ -1,4 +1,4 @@
-const SHELL_VERSION = '2.7.0';
+const SHELL_VERSION = '2.7.1';
 const SHELL_MARKER = '/* softspot-shell: ' + SHELL_VERSION + ' */';
 const SCOPE_PATH = new URL(self.registration.scope).pathname;
 
@@ -37,7 +37,8 @@ const OPTIONAL_LOGO_ASSETS = [
   './logo/apple-touch-icon.png',
   './logo/icon-192.png',
   './logo/icon-512.png',
-  './logo/icon-512-maskable.png'
+  './logo/icon-512-maskable.png',
+  './logo/og-preview.png'
 ];
 
 function isPrivacyPath(pathname) {
@@ -116,7 +117,8 @@ const LOGO_SUFFIXES = [
   '/logo/apple-touch-icon.png',
   '/logo/icon-192.png',
   '/logo/icon-512.png',
-  '/logo/icon-512-maskable.png'
+  '/logo/icon-512-maskable.png',
+  '/logo/og-preview.png'
 ];
 
 function isShellRequest(request, url) {
