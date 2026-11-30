@@ -1,4 +1,4 @@
-/* softspot-shell: 2.6.1 */
+/* softspot-shell: 2.6.2 */
 :root {
   color-scheme: dark;
   --bg: #0a0a0a;
@@ -410,6 +410,9 @@ p:last-child { margin-bottom: 0; }
 .pile-zoom-content {
   position: relative;
   display: inline-block;
+  width: fit-content;
+  height: fit-content;
+  max-width: 100%;
   line-height: 0;
   transform-origin: center center;
   will-change: transform;
@@ -1367,17 +1370,12 @@ body.has-audio.has-status .toast { bottom: calc(212px + var(--safe-bottom)); }
 
 .scan-toggles-grid {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
   margin-top: 10px;
 }
 .scan-toggles-grid .inline-toggle-row {
   margin-top: 0;
-}
-@media (max-width: 420px) {
-  .scan-toggles-grid {
-    grid-template-columns: 1fr;
-  }
 }
 .insp-helper-links {
   display: flex;
@@ -1730,34 +1728,97 @@ body.has-audio.has-status .toast { bottom: calc(212px + var(--safe-bottom)); }
   border-radius: 0px;
 }
 
-/* Scan mode bar with subtle ? tutorial button */
-.scan-mode-bar {
-  display: flex;
-  align-items: stretch;
-  gap: 6px;
-  margin-bottom: 10px;
-}
-.scan-help-btn {
-  flex: 0 0 38px;
-  width: 38px;
-  background: var(--card);
-  color: var(--muted);
-  border: none;
-  border-radius: 0px;
-  font-size: 0.9rem;
-  font-weight: 800;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: background 0.14s ease, color 0.14s ease;
-}
-.scan-help-btn:hover {
-  background: var(--card-2);
-  color: var(--text);
-}
 .scan-toggle-full {
   grid-column: 1 / -1;
+}
+
+/* Settings subsection headers & smart auto-collapsing API key blocks */
+.settings-group-title {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 14px 0 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.settings-group-title.first {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+.key-config-details {
+  background: var(--well);
+  border-radius: 0px;
+  margin-bottom: 12px;
+}
+.key-config-summary {
+  padding: 11px 12px;
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: var(--text);
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  user-select: none;
+}
+.key-config-summary::-webkit-details-marker { display: none; }
+.key-config-summary.is-valid { color: var(--green-text); }
+.key-config-summary.is-invalid { color: var(--red-text); }
+.key-config-body {
+  padding: 0 12px 12px;
+}
+
+/* 3-column single-row tutorial footer & compact photo guide table */
+.tut-nav-row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+.tut-nav-row > :first-child {
+  justify-self: start;
+  width: auto;
+  min-width: 84px;
+}
+.tut-nav-row > :last-child {
+  justify-self: end;
+  width: auto;
+  min-width: 96px;
+}
+.tut-photo-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+.tut-photo-table th,
+.tut-photo-table td {
+  text-align: left;
+  padding: 6px 8px;
+  vertical-align: top;
+  border-radius: 0px;
+}
+.tut-photo-table tr:nth-child(odd) {
+  background: var(--card);
+}
+.tut-photo-table tr:nth-child(even) {
+  background: var(--card-2);
+}
+.tut-photo-table th {
+  width: 28%;
+  font-weight: 800;
+  color: var(--text);
+  white-space: nowrap;
+}
+.tut-photo-table td {
+  color: var(--text-body);
 }
 
 /* Danger Zone (collapsed <details> wrapper) & solid red destructive button */

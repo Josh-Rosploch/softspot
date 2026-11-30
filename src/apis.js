@@ -1,4 +1,4 @@
-/* softspot-shell: 2.6.1 */
+/* softspot-shell: 2.6.2 */
 (() => {
   'use strict';
 
@@ -185,6 +185,9 @@
     googleSyncSecrets: true,
     googleSyncSecretsUserSet: false,
     secretsDirty: false,
+    secretsUpdatedAt: 0,
+    discogsTokenInvalid: false,
+    geminiKeyInvalid: false,
     libraryDirty: false,
     googleBoundEmail: '',
     googleLastLoadAt: 0,
@@ -247,6 +250,17 @@
   CC.persistCfg = (touchTimestamp = false) => {
     if (touchTimestamp) CC.cfg.cfgUpdatedAt = Date.now();
     localStorage.setItem(CC.CFG_KEY, JSON.stringify(CC.cfg));
+  };
+
+  CC.touchSecretsUpdatedAt = () => {
+    const base = Math.max(Number(CC.cfg.secretsUpdatedAt || 0), Number(CC.cfg.cfgUpdatedAt || 0));
+    CC.cfg.secretsUpdatedAt = CC.nextEditTime(base);
+    return CC.cfg.secretsUpdatedAt;
+  };
+
+  let authStateCb = () => {};
+  CC.setAuthStateCallback = (fn) => {
+    authStateCb = typeof fn === 'function' ? fn : (() => {});
   };
 
   CC.generateSyncId = () => {
@@ -514,7 +528,10 @@
           list.push({ id: newId, name: newName, count: 0 });
         }
         CC.cfg.discogsFolders = list;
-        if (CC.cfg.googleSyncSecrets) CC.cfg.secretsDirty = true;
+        if (CC.cfg.googleSyncSecrets) {
+          CC.touchSecretsUpdatedAt();
+          CC.cfg.secretsDirty = true;
+        }
         CC.persistCfg();
         return { folderId: String(newId), created: true, folderName: newName };
       }
@@ -817,13 +834,51 @@
       recentDCalls.push(lastDCall);
       rateCb(CC.getRateCount());
 
+      const handleDiscogsHttpFailure = (status, rawTxt) => {
+        const txt = String(rawTxt || '');
+        const isInvalidToken = status === 401 || /invalid consumer token|you must authenticate/i.test(txt);
+        if (isInvalidToken) {
+          const curTok = (CC.cfg.discogsToken || '').trim();
+          if (curTok && curTok === job.boundToken) {
+            CC.cfg.discogsUser = '';
+            CC.cfg.discogsFolders = [{ id: 1, name: 'Uncategorized' }];
+            if (CC.cfg.discogsFolderId !== 'auto') CC.cfg.discogsFolderId = '1';
+            CC.cfg.discogsTokenInvalid = true;
+            CC.invalidateDiscogsCache('all');
+            CC.persistCfg();
+            try { authStateCb('discogs_invalid'); } catch (_) {}
+          }
+          const e = new Error('Invalid or revoked Discogs token — paste a valid Personal Access Token.');
+          e.status = status || 401;
+          e.code = 'DISCOGS_TOKEN_INVALID';
+          return e;
+        }
+        const e = new Error(`Discogs HTTP ${status}: ${txt.slice(0, 120)}`);
+        e.status = status;
+        return e;
+      };
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const offErr = new Error('Could not reach Discogs — you appear to be offline.');
+        offErr.code = 'OFFLINE';
+        throw offErr;
+      }
+
       const fetchOpts = { method: job.method };
       if (job.body !== null && job.body !== undefined) {
         fetchOpts.headers = { 'Content-Type': 'application/json' };
         fetchOpts.body = JSON.stringify(job.body);
       }
 
-      const res = await fetch(url.toString(), fetchOpts);
+      let res;
+      try {
+        res = await fetch(url.toString(), fetchOpts);
+      } catch (netErr) {
+        const friendly = new Error('Could not reach Discogs — check your internet connection and token.');
+        friendly.code = 'DISCOGS_NETWORK';
+        friendly.cause = netErr;
+        throw friendly;
+      }
       if (res.status === 429) {
         statusCb('Discogs rate limit hit — cooling down 60s...', true);
         await CC.sleep(60000);
@@ -832,25 +887,45 @@
         lastDCall = Date.now();
         recentDCalls.push(lastDCall);
         rateCb(CC.getRateCount());
-        const retry = await fetch(url.toString(), fetchOpts);
+        let retry;
+        try {
+          retry = await fetch(url.toString(), fetchOpts);
+        } catch (netErr) {
+          const friendly = new Error('Could not reach Discogs — check your internet connection and token.');
+          friendly.code = 'DISCOGS_NETWORK';
+          friendly.cause = netErr;
+          throw friendly;
+        }
         if (retry.status === 204) {
+          if (CC.cfg.discogsTokenInvalid && (CC.cfg.discogsToken || '').trim() === job.boundToken) {
+            CC.cfg.discogsTokenInvalid = false; CC.persistCfg();
+            try { authStateCb('discogs_valid'); } catch (_) {}
+          }
           job.resolve({});
         } else if (!retry.ok) {
           const retryErrTxt = await retry.text().catch(() => '');
-          const retryErr = new Error(`Discogs HTTP ${retry.status}: ${retryErrTxt.slice(0, 120)}`);
-          retryErr.status = retry.status;
-          throw retryErr;
+          throw handleDiscogsHttpFailure(retry.status, retryErrTxt);
         } else {
+          if (CC.cfg.discogsTokenInvalid && (CC.cfg.discogsToken || '').trim() === job.boundToken) {
+            CC.cfg.discogsTokenInvalid = false; CC.persistCfg();
+            try { authStateCb('discogs_valid'); } catch (_) {}
+          }
           job.resolve(await retry.json().catch(() => ({})));
         }
       } else if (res.status === 204) {
+        if (CC.cfg.discogsTokenInvalid && (CC.cfg.discogsToken || '').trim() === job.boundToken) {
+          CC.cfg.discogsTokenInvalid = false; CC.persistCfg();
+          try { authStateCb('discogs_valid'); } catch (_) {}
+        }
         job.resolve({});
       } else if (!res.ok) {
         const errTxt = await res.text().catch(() => '');
-        const err = new Error(`Discogs HTTP ${res.status}: ${errTxt.slice(0, 120)}`);
-        err.status = res.status;
-        throw err;
+        throw handleDiscogsHttpFailure(res.status, errTxt);
       } else {
+        if (CC.cfg.discogsTokenInvalid && (CC.cfg.discogsToken || '').trim() === job.boundToken) {
+          CC.cfg.discogsTokenInvalid = false; CC.persistCfg();
+          try { authStateCb('discogs_valid'); } catch (_) {}
+        }
         job.resolve(await res.json().catch(() => ({})));
       }
     } catch (e) {
@@ -2293,9 +2368,40 @@
       timeoutMs = 60000
     } = opts;
     if (!CC.cfg.geminiKey?.trim()) throw new Error('Add your Gemini API Key in Settings');
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const offErr = new Error('You are offline — connect to the internet to run Gemini AI.');
+      offErr.code = 'OFFLINE';
+      throw offErr;
+    }
+    const boundGemKey = CC.cfg.geminiKey.trim();
     const model = (CC.cfg.geminiModel || 'gemini-3.5-flash-lite').trim();
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(CC.cfg.geminiKey.trim())}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(boundGemKey)}`;
     const caps = getModelCaps(model);
+
+    const isInvalidGeminiKeyErr = (status, rawText) =>
+      [400, 401, 403].includes(Number(status)) &&
+      /API_KEY_INVALID|API key not valid|API key expired|invalid api key/i.test(String(rawText || ''));
+
+    const markGeminiKeyInvalidIfBound = (status) => {
+      if ((CC.cfg.geminiKey || '').trim() === boundGemKey) {
+        CC.cfg.geminiKeyInvalid = true;
+        CC.persistCfg();
+        try { authStateCb('gemini_invalid'); } catch (_) {}
+      }
+      const e = new Error('Invalid Gemini API key — paste a valid key from Google AI Studio.');
+      e.status = Number(status) || 400;
+      e.code = 'GEMINI_KEY_INVALID';
+      return e;
+    };
+
+    const check400NotKeyInvalid = async (response) => {
+      if (!response || response.status !== 400) return false;
+      const previewTxt = await response.clone().text().catch(() => '');
+      if (isInvalidGeminiKeyErr(400, previewTxt)) {
+        throw markGeminiKeyInvalidIfBound(400);
+      }
+      return true;
+    };
 
     const ctrl = new AbortController();
     activeAiCtrl = ctrl;
@@ -2367,14 +2473,15 @@
           if (isUltra) {
             if (!caps.noPerPartUltra) {
               res = await send(wantThink, 'per_part_ultra');
-              if (res.status === 400) caps.noPerPartUltra = true;
+              if (res.status === 400) { await check400NotKeyInvalid(res); caps.noPerPartUltra = true; }
             }
             if ((!res || res.status === 400) && !caps.noGlobalRes) {
               res = await send(wantThink, 'global_high');
-              if (res.status === 400) caps.noGlobalRes = true;
+              if (res.status === 400) { await check400NotKeyInvalid(res); caps.noGlobalRes = true; }
             }
             if (!res || res.status === 400) {
               res = await send(wantThink, 'none');
+              if (res.status === 400) await check400NotKeyInvalid(res);
             }
             if (res.status === 400 && wantThink) {
               caps.noThinking = true;
@@ -2383,10 +2490,11 @@
           } else if (mediaResolution) {
             if (!caps.noGlobalRes) {
               res = await send(wantThink, 'global_opt');
-              if (res.status === 400) caps.noGlobalRes = true;
+              if (res.status === 400) { await check400NotKeyInvalid(res); caps.noGlobalRes = true; }
             }
             if (!res || res.status === 400) {
               res = await send(wantThink, 'none');
+              if (res.status === 400) await check400NotKeyInvalid(res);
             }
             if (res.status === 400 && wantThink) {
               caps.noThinking = true;
@@ -2394,14 +2502,21 @@
             }
           } else {
             res = await send(wantThink, 'none');
+            if (res.status === 400) await check400NotKeyInvalid(res);
             if (res.status === 400 && wantThink) {
               caps.noThinking = true;
               res = await send(false, 'none');
             }
           }
         } catch (netErr) {
+          if (netErr?.code === 'GEMINI_KEY_INVALID' || netErr?.code === 'OFFLINE') throw netErr;
           if (outerSignal.aborted || (netErr?.name === 'AbortError' && netErr?.code !== 'GEMINI_TIMEOUT')) {
             throw new DOMException('Cancelled by user', 'AbortError');
+          }
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            const offErr = new Error('You are offline — connect to the internet to run Gemini AI.');
+            offErr.code = 'OFFLINE';
+            throw offErr;
           }
           if (transientRetries >= MAX_TRANSIENT_RETRIES) {
             throw new Error(`${retryLabel}: ${netErr?.message || 'Network error'} after ${MAX_TRANSIENT_RETRIES} retries`);
@@ -2435,6 +2550,11 @@
         }
 
         if ([500, 502, 503, 504].includes(res.status)) {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            const offErr = new Error('You are offline — connect to the internet to run Gemini AI.');
+            offErr.code = 'OFFLINE';
+            throw offErr;
+          }
           if (transientRetries >= MAX_TRANSIENT_RETRIES) {
             const e = new Error(`${retryLabel} busy (HTTP ${res.status}) after ${MAX_TRANSIENT_RETRIES} retries`);
             e.status = res.status;
@@ -2450,9 +2570,18 @@
 
         if (!res.ok) {
           const t = await res.text().catch(() => '');
+          if (isInvalidGeminiKeyErr(res.status, t)) {
+            throw markGeminiKeyInvalidIfBound(res.status);
+          }
           const e = new Error(`Gemini HTTP ${res.status}: ${t.slice(0, 160)}`);
           e.status = res.status;
           throw e;
+        }
+
+        if (CC.cfg.geminiKeyInvalid && (CC.cfg.geminiKey || '').trim() === boundGemKey) {
+          CC.cfg.geminiKeyInvalid = false;
+          CC.persistCfg();
+          try { authStateCb('gemini_valid'); } catch (_) {}
         }
 
         const data = await res.json();
@@ -6634,8 +6763,9 @@
           const sJson = await res.json();
           if (sJson?.secrets) {
             verifiedFileIds.secrets.add(sf.id);
-            if (!cloudSecrets || Number(sJson.cfgUpdatedAt || 0) >= Number(cloudSecrets._ts || 0)) {
-              cloudSecrets = { ...sJson.secrets, _ts: Number(sJson.cfgUpdatedAt || 0) };
+            const secTs = Number(sJson.secretsUpdatedAt || sJson.cfgUpdatedAt || 0);
+            if (!cloudSecrets || secTs >= Number(cloudSecrets._ts || 0)) {
+              cloudSecrets = { ...sJson.secrets, _ts: secTs };
             }
           }
         } catch (e) {
@@ -6992,16 +7122,38 @@
         PREF_KEYS.forEach(k => { if (cloudPrefs[k] !== undefined) CC.cfg[k] = cloudPrefs[k]; });
         CC.cfg.cfgUpdatedAt = Number(cloudPrefs.cfgUpdatedAt);
       }
-      if (CC.cfg.googleSyncSecrets && cloudSecrets) {
-        SECRET_KEYS.forEach(k => {
-          const rVal = cloudSecrets[k];
-          const lVal = CC.cfg[k];
-          const rEmpty = rVal === undefined || rVal === null || rVal === '';
-          const lEmpty = lVal === undefined || lVal === null || lVal === '';
-          if (!rEmpty && (lEmpty || Number(cloudSecrets._ts || 0) > Number(CC.cfg.cfgUpdatedAt || 0))) {
-            CC.cfg[k] = rVal;
+      // Stop cloud sync from ever clobbering unpushed local key edits/clears (secretsDirty === true)!
+      if (CC.cfg.googleSyncSecrets && cloudSecrets && !CC.cfg.secretsDirty) {
+        const localSecTs = Number(CC.cfg.secretsUpdatedAt || 0);
+        const remoteSecTs = Number(cloudSecrets._ts || 0);
+        const isFreshDevice = localSecTs === 0;
+        const remoteIsNewer = remoteSecTs > localSecTs;
+        if (isFreshDevice || remoteIsNewer) {
+          SECRET_KEYS.forEach(k => {
+            const rVal = cloudSecrets[k];
+            const lVal = CC.cfg[k];
+            const rEmpty = rVal === undefined || rVal === null || rVal === '';
+            const lEmpty = lVal === undefined || lVal === null || lVal === '';
+            if (remoteIsNewer) {
+              // Strictly newer cloud secrets win — including intentional local clears ("") propagated from another device!
+              if (rVal !== undefined) {
+                if (k === 'discogsToken' && String(rVal || '').trim() !== String(lVal || '').trim()) {
+                  CC.cfg.discogsTokenInvalid = false;
+                }
+                if (k === 'geminiKey' && String(rVal || '').trim() !== String(lVal || '').trim()) {
+                  CC.cfg.geminiKeyInvalid = false;
+                }
+                CC.cfg[k] = rVal;
+              }
+            } else if (isFreshDevice && lEmpty && !rEmpty) {
+              // Fresh device that has never configured keys: fill empty slots from cloud
+              CC.cfg[k] = rVal;
+            }
+          });
+          if (remoteSecTs > localSecTs) {
+            CC.cfg.secretsUpdatedAt = remoteSecTs;
           }
-        });
+        }
       }
 
       CC.setPendingCloudChanges(nextOutboxLen);
@@ -7050,8 +7202,9 @@
         const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(sf.id)}?alt=media`, {}, sess);
         const sJson = await res.json();
         if (sJson?.secrets) {
-          if (!latestSec || Number(sJson.cfgUpdatedAt || 0) >= Number(latestSec._ts || 0)) {
-            latestSec = { ...sJson.secrets, _ts: Number(sJson.cfgUpdatedAt || 0) };
+          const secTs = Number(sJson.secretsUpdatedAt || sJson.cfgUpdatedAt || 0);
+          if (!latestSec || secTs >= Number(latestSec._ts || 0)) {
+            latestSec = { ...sJson.secrets, _ts: secTs };
           }
         }
       } catch (e) {
@@ -7072,6 +7225,9 @@
         loadedKeys.push(k);
       }
     });
+    CC.cfg.secretsUpdatedAt = Math.max(Number(CC.cfg.secretsUpdatedAt || 0), Number(latestSec._ts || Date.now()));
+    CC.cfg.discogsTokenInvalid = false;
+    CC.cfg.geminiKeyInvalid = false;
     CC.cfg.secretsDirty = false;
     CC.persistCfg();
     return { ok: true, found: true, loadedKeys };
@@ -7475,20 +7631,25 @@
     let uploadedSecrets = false;
     if (shouldUploadSecrets) {
       assertDriveSession(sess);
-      const secretsStamp = Number(CC.cfg.cfgUpdatedAt || 0);
+      if (!Number(CC.cfg.secretsUpdatedAt || 0)) {
+        CC.touchSecretsUpdatedAt();
+        CC.persistCfg();
+      }
+      const secretsStamp = Number(CC.cfg.secretsUpdatedAt || 0);
       const secretsObj = {};
       SECRET_KEYS.forEach(k => { secretsObj[k] = CC.cfg[k]; });
       const secBatchId = CC.newBatchId();
       const secBlob = new Blob([JSON.stringify({
         formatVersion: 2,
         batchId: secBatchId,
-        cfgUpdatedAt: Number(CC.cfg.cfgUpdatedAt || Date.now()),
+        secretsUpdatedAt: secretsStamp,
+        cfgUpdatedAt: Number(CC.cfg.cfgUpdatedAt || secretsStamp),
         secrets: secretsObj
       })], { type: 'application/json' });
       const secCreated = await uploadAppDataMultipart(`ss_v2_secrets_${secBatchId}.json`, secBlob, 'application/json', null, sess);
       if (secCreated?.id) {
         uploadedSecrets = true;
-        if (Number(CC.cfg.cfgUpdatedAt || 0) === secretsStamp) {
+        if (Number(CC.cfg.secretsUpdatedAt || 0) === secretsStamp) {
           CC.cfg.secretsDirty = false;
           CC.persistCfg();
         }

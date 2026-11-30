@@ -1,4 +1,4 @@
-/* softspot-shell: 2.6.1 */
+/* softspot-shell: 2.6.2 */
 (() => {
   'use strict';
   const CC = window.CC;
@@ -32,14 +32,15 @@
 
   const SILENT_WAV = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
   const VOICE_BTN_IDLE = '🎤 AI Voice Re-Grade';
-  const MAX_SCAN_PHOTOS = 8;
+  const MAX_SCAN_PHOTOS = 10;
+  const MAX_PILE_PHOTOS = 10;
   const VERIFY_INITIAL_LIMIT = 15;
   const VERIFY_DEEP_BATCH = 25;
   const PENDING_DISCOGS_KEY = 'cratecheck_pending_discogs_v1';
   const STASH_SORT_KEY = 'cratecheck_stash_sort_v1';
   const ONBOARDING_DONE_KEY = 'cratecheck_onboarding_done_v1';
   const THEME_KEY = 'cratecheck_theme_v1';
-  const TASTE_CACHE_VER = 'v261';
+  const TASTE_CACHE_VER = 'v262';
   const RAW_EXT_RX = /\.(arw|dng|cr2|cr3|nef|nrw|orf|raf|rw2|pef|srw|raw)$/i;
   const RAW_MIME_RX = /(raw|x-sony-arw|x-canon-cr2|x-nikon-nef|x-adobe-dng)/i;
   const MAX_PHOTO_BYTES = 24 * 1024 * 1024;
@@ -472,6 +473,10 @@
     return String(Math.round(val));
   }
 
+  function isDeviceOffline() {
+    return typeof navigator !== 'undefined' && navigator.onLine === false;
+  }
+
   function updateAiPillUI(count = CC.getGeminiRateCount()) {
     const hAi = document.getElementById('aiPill');
     const aiOk = CC.isAiReady();
@@ -479,7 +484,13 @@
     if (!aiOk) {
       hAi.textContent = 'Gemini API: Off';
       hAi.className = 'pill warn';
-      hAi.title = 'Add your Gemini API Key in Settings #2';
+      hAi.title = 'Add your Gemini API Key in Settings #3';
+      return;
+    }
+    if (cfg.geminiKeyInvalid) {
+      hAi.textContent = 'Gemini API: Invalid';
+      hAi.className = 'pill err';
+      hAi.title = 'Invalid Gemini API key — tap to update in Settings #3';
       return;
     }
     const n = Number(count) || 0;
@@ -491,6 +502,89 @@
       hAi.textContent = `Gemini API ${n}/15`;
       hAi.className = 'pill ' + (n >= 14 ? 'err' : n >= 11 ? 'warn' : 'ok');
       hAi.title = `Gemini Free Tier (${cfg.geminiModel}) · ${n}/15 requests in the last 60s`;
+    }
+  }
+
+  window.onToggleFetchVg = (checked) => {
+    const val = Boolean(checked);
+    const el1 = document.getElementById('cfgFetchVg');
+    const el2 = document.getElementById('cfgFetchVgGeneral');
+    if (el1) el1.checked = val;
+    if (el2) el2.checked = val;
+    autoSavePreference('discogs');
+  };
+
+  function updateApiKeyDetailsState({ autoToggle = false } = {}) {
+    const gDet = document.getElementById('detGeminiKeyConfig');
+    const gSum = document.getElementById('sumGeminiKeyConfig');
+    const aiConfigured = CC.isAiReady();
+    if (gSum) {
+      if (aiConfigured && cfg.geminiKeyInvalid) {
+        gSum.textContent = '❌ Gemini API Key Invalid — Click to fix ▾';
+        gSum.className = 'key-config-summary is-invalid';
+      } else if (aiConfigured) {
+        gSum.textContent = '🔑 API Key Configured — Click to edit or re-test ▾';
+        gSum.className = 'key-config-summary is-valid';
+      } else {
+        gSum.textContent = '🔑 Configure Gemini API Key ▾';
+        gSum.className = 'key-config-summary';
+      }
+    }
+    if (gDet) {
+      if (!aiConfigured || cfg.geminiKeyInvalid) {
+        gDet.open = true;
+      } else if (autoToggle) {
+        gDet.open = false;
+      }
+    }
+
+    const dDet = document.getElementById('detDiscogsKeyConfig');
+    const dSum = document.getElementById('sumDiscogsKeyConfig');
+    const dHasTok = Boolean(String(cfg.discogsToken || '').trim());
+    const dVerified = Boolean(dHasTok && String(cfg.discogsUser || '').trim() && !cfg.discogsTokenInvalid);
+    if (dSum) {
+      if (dHasTok && cfg.discogsTokenInvalid) {
+        dSum.textContent = '❌ Discogs Token Invalid — Click to fix ▾';
+        dSum.className = 'key-config-summary is-invalid';
+      } else if (dVerified) {
+        dSum.textContent = `🔑 Token Verified (@${cfg.discogsUser}) — Click to edit ▾`;
+        dSum.className = 'key-config-summary is-valid';
+      } else {
+        dSum.textContent = '🔑 Configure Discogs Token ▾';
+        dSum.className = 'key-config-summary';
+      }
+    }
+    if (dDet) {
+      if (!dVerified) {
+        dDet.open = true;
+      } else if (autoToggle) {
+        dDet.open = false;
+      }
+    }
+  }
+
+  function handleAuthStateChange(kind) {
+    if (kind === 'discogs_invalid') {
+      populateFolders();
+      updateDiscogsCollectionUI();
+      const badge = document.getElementById('discogsUserBadge');
+      if (badge) {
+        badge.style.color = 'var(--red-text)';
+        badge.textContent = '❌ Invalid or revoked token — generate a new Personal Access Token';
+      }
+      updateApiKeyDetailsState({ autoToggle: true });
+      refreshNotice();
+    } else if (kind === 'gemini_invalid') {
+      const badge = document.getElementById('aiStatusBadge');
+      if (badge) {
+        badge.style.color = 'var(--red-text)';
+        badge.textContent = '❌ Invalid Gemini API key — paste a valid key from Google AI Studio';
+      }
+      updateApiKeyDetailsState({ autoToggle: true });
+      refreshNotice();
+    } else {
+      updateApiKeyDetailsState({ autoToggle: false });
+      refreshNotice();
     }
   }
 
@@ -537,15 +631,20 @@
 
   window.guideUserToSetting = (which = 'gemini') => {
     const map = {
-      gemini: { accId: 'accAi', fieldId: 'cfgGeminiKey' },
-      discogs: { accId: 'accDiscogs', fieldId: 'cfgDiscogsToken' },
-      taste: { accId: 'accMusic', fieldId: 'cfgTasteDna' },
-      cloud: { accId: 'accCloud', fieldId: 'btnGoogleSignIn' }
+      general: { accId: 'accGeneral', fieldId: 'cfgDisplayCurrency', keyDetId: '' },
+      gemini: { accId: 'accAi', fieldId: 'cfgGeminiKey', keyDetId: 'detGeminiKeyConfig' },
+      discogs: { accId: 'accDiscogs', fieldId: 'cfgDiscogsToken', keyDetId: 'detDiscogsKeyConfig' },
+      taste: { accId: 'accMusic', fieldId: 'cfgTasteDna', keyDetId: '' },
+      cloud: { accId: 'accCloud', fieldId: 'btnGoogleSignIn', keyDetId: '' }
     };
     const target = map[which] || map.gemini;
     switchView('settings');
     const acc = document.getElementById(target.accId);
     if (acc) acc.open = true;
+    if (target.keyDetId) {
+      const kd = document.getElementById(target.keyDetId);
+      if (kd) kd.open = true;
+    }
     const field = document.getElementById(target.fieldId);
     if (field) {
       setTimeout(() => {
@@ -567,7 +666,13 @@
     if (!cfg.discogsToken?.trim()) {
       pill.textContent = 'Discogs API: Off';
       pill.className = 'pill warn';
-      pill.title = 'Add your Discogs Personal Access Token in Settings #3';
+      pill.title = 'Add your Discogs Personal Access Token in Settings #4';
+      return;
+    }
+    if (cfg.discogsTokenInvalid) {
+      pill.textContent = 'Discogs API: Invalid';
+      pill.className = 'pill err';
+      pill.title = 'Invalid or revoked Discogs token — tap to fix in Settings #4';
       return;
     }
     pill.textContent = `Discogs API ${count}/58`;
@@ -662,6 +767,7 @@
   }
 
   function updateSettingsPills() {
+    const pGen = document.getElementById('pillGeneral');
     const pAi = document.getElementById('pillAi');
     const pD = document.getElementById('pillDiscogs');
     const pM = document.getElementById('pillMusic');
@@ -669,15 +775,23 @@
     updateCloudUI();
     updateAiPillUI();
     updateRatePill();
+    updateApiKeyDetailsState({ autoToggle: false });
+
+    if (pGen) {
+      pGen.textContent = `${CC.getDisplayCurrency()} · ${cfg.theme === 'light' ? 'Light' : 'Dark'}`;
+      pGen.className = 'pill';
+    }
 
     const aiOk = CC.isAiReady();
     if (pAi) {
-      pAi.textContent = aiOk ? 'Gemini' : 'Setup';
-      pAi.className = 'pill ' + (aiOk ? 'ok' : 'warn');
+      if (!aiOk) { pAi.textContent = 'Setup'; pAi.className = 'pill warn'; }
+      else if (cfg.geminiKeyInvalid) { pAi.textContent = 'Invalid'; pAi.className = 'pill err'; }
+      else { pAi.textContent = 'Gemini'; pAi.className = 'pill ok'; }
     }
 
     if (pD) {
-      if (cfg.discogsToken && cfg.discogsUser) { pD.textContent = `@${cfg.discogsUser}`; pD.className = 'pill ok'; }
+      if (cfg.discogsToken && cfg.discogsTokenInvalid) { pD.textContent = 'Invalid'; pD.className = 'pill err'; }
+      else if (cfg.discogsToken && cfg.discogsUser) { pD.textContent = `@${cfg.discogsUser}`; pD.className = 'pill ok'; }
       else if (cfg.discogsToken) { pD.textContent = 'Verify'; pD.className = 'pill warn'; }
       else { pD.textContent = 'Setup'; pD.className = 'pill warn'; }
     }
@@ -1654,8 +1768,10 @@ Return ONLY valid JSON:
         : 'Drag inside to move · Drag corners to resize · Tap Full Frame to uncrop';
       const autoBtn = document.getElementById('btnCropAuto');
       if (autoBtn) {
-        autoBtn.disabled = false;
-        autoBtn.textContent = '✨ Auto-Crop';
+        const off = isDeviceOffline();
+        autoBtn.disabled = off;
+        autoBtn.textContent = off ? '✨ Auto-Crop (Offline)' : '✨ Auto-Crop';
+        autoBtn.title = off ? 'Offline — manual crop handles work 100% offline' : 'Auto-frame with Gemini Vision';
       }
       document.getElementById('cropModal').classList.remove('hidden');
       try { history.pushState({ view: currentView, modal: 'crop', itemId: activeStashItem?.id || null }, ''); } catch (_) {}
@@ -1673,6 +1789,7 @@ Return ONLY valid JSON:
 
   window.autoCropModalNow = async () => {
     if (!cropState.active || !cropState.srcCanvas) return;
+    if (isDeviceOffline()) { toast('Offline — auto-crop unavailable; drag the corners manually', 3000); return; }
     if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); return; }
     const btn = document.getElementById('btnCropAuto');
     if (btn) { btn.disabled = true; btn.textContent = '⏳ Framing...'; }
@@ -2509,11 +2626,11 @@ Return ONLY valid JSON:
       if (n === 0) {
         badge.textContent = `📚 Pile Shot 1 (${fmtNote})`;
         badge.className = 'badge badge-purple';
-      } else if (n < 4) {
-        badge.textContent = `📚 Pile Shot ${n + 1} (${n}/4 · ${fmtNote})`;
+      } else if (n < MAX_PILE_PHOTOS) {
+        badge.textContent = `📚 Pile Shot ${n + 1} (${n}/${MAX_PILE_PHOTOS} · ${fmtNote})`;
         badge.className = 'badge badge-green';
       } else {
-        badge.textContent = `📚 4/4 Pile Shots Ready`;
+        badge.textContent = `📚 ${MAX_PILE_PHOTOS}/${MAX_PILE_PHOTOS} Pile Shots Ready`;
         badge.className = 'badge badge-green';
       }
       finishBtn.className = n > 0 ? 'btn btn-green btn-sm' : 'btn btn-secondary btn-sm';
@@ -2762,7 +2879,7 @@ Return ONLY valid JSON:
   window.captureViewfinderShot = async () => {
     if (camCapturing) return;
     if (camMode === 'single' && stagedPhotos.length >= MAX_SCAN_PHOTOS && !camReplaceSlotOnMax) { toast(`Max ${MAX_SCAN_PHOTOS} photos reached — tap Finish & Search`); return; }
-    if (camMode === 'pile' && pilePhotos.length >= 4) { toast('Max 4 pile photos reached — tap Finish & Analyze'); return; }
+    if (camMode === 'pile' && pilePhotos.length >= MAX_PILE_PHOTOS) { toast(`Max ${MAX_PILE_PHOTOS} pile photos reached — tap Finish & Analyze`); return; }
     const video = document.getElementById('camVideo');
     if (!video.videoWidth && !camImageCapture) return;
 
@@ -2864,6 +2981,10 @@ Return ONLY valid JSON:
   async function autoCropStagedPhotosNow(targetSlots = null) {
     const entries = getStagedSlotEntries();
     if (!cfg.autoCropPhotos || !CC.isAiReady() || !entries.length) return 0;
+    if (isDeviceOffline()) {
+      toast('Offline — auto-crop skipped (tap ✂️ anytime to crop locally)', 3200);
+      return 0;
+    }
     const myStageSeq = stageSeq;
     batchAutoCropCancelled = false;
     const spec = getPhotoQualitySpec();
@@ -4072,6 +4193,10 @@ Return ONLY valid JSON:
 
   // ==================== SINGLE-ITEM SCAN & ZERO-GUESSING ENGINE ====================
   window.runFullScan = async () => runButtonGuarded('btnRunSearch', '⏳ Scanning...', async () => {
+    if (isDeviceOffline()) {
+      toast("📡 You're offline — tap 📥 Save Now, Verify Later to queue this scan locally.", 4600);
+      return;
+    }
     scanRunId++;
     const myRunId = scanRunId;
     stopHighlightAudio();
@@ -4454,6 +4579,10 @@ Return ONLY valid JSON:
   };
 
   async function runVisionOCR(myRunId) {
+    if (isDeviceOffline()) {
+      toast("📡 You're offline — tap 📥 Save Now, Verify Later to queue this scan locally.", 4600);
+      return false;
+    }
     const keepOldGrades = Boolean(editingStashItem && !document.getElementById('chkRegradeEdit').checked);
     const shouldGradeNow = Boolean(cfg.autoGradeOnScan) && !keepOldGrades;
     frankenState = null;
@@ -6993,6 +7122,10 @@ Return ONLY valid JSON:
   window.gradeCurrentPhotosOnDemand = async () => {
     if (!currentInspected) return;
     if (!stagedPhotos.length) { toast('Stage photos first to AI grade'); return; }
+    if (isDeviceOffline()) {
+      toast("📡 You're offline — tap 📥 Save Now, Verify Later to queue this scan locally.", 4600);
+      return;
+    }
     if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); guideUserToSetting('gemini'); return; }
 
     const btn = document.getElementById('btnAiGradeNow');
@@ -7828,9 +7961,38 @@ Expand this cleanly into these exact 4 numbered sections while staying 100% fait
   // ==================== MODERNIZED PILE / SHELF SCAN ====================
   function normalizePileGeometry(raw) {
     const scaleVal = (v, isUnit) => Math.max(0, Math.min(1000, isUnit ? v * 1000 : v));
+    const centroid = (pts) => [
+      pts.reduce((s, p) => s + p[0], 0) / pts.length,
+      pts.reduce((s, p) => s + p[1], 0) / pts.length
+    ];
+    const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    const sortClockwise = (pts) => {
+      const [cy, cx] = centroid(pts);
+      return pts.slice().sort((a, b) => Math.atan2(a[0] - cy, a[1] - cx) - Math.atan2(b[0] - cy, b[1] - cx));
+    };
+    const polyArea = (pts) => {
+      let sum = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const [y1, x1] = pts[i];
+        const [y2, x2] = pts[(i + 1) % pts.length];
+        sum += (x1 * y2 - x2 * y1);
+      }
+      return Math.abs(sum) / 2;
+    };
+
+    let point = null;
+    if (Array.isArray(raw?.point) && raw.point.length >= 2) {
+      const py = Number(raw.point[0]);
+      const px = Number(raw.point[1]);
+      if (Number.isFinite(py) && Number.isFinite(px)) {
+        const isUnit = Math.max(py, px) > 0 && Math.max(py, px) <= 1.01;
+        point = [scaleVal(py, isUnit), scaleVal(px, isUnit)];
+      }
+    }
 
     let poly = null;
-    if (Array.isArray(raw.poly) && raw.poly.length >= 4) {
+    let polyFromBox = false;
+    if (Array.isArray(raw?.poly) && raw.poly.length >= 4) {
       const flat = raw.poly.slice(0, 4).flatMap(p => (Array.isArray(p) && p.length >= 2) ? [Number(p[0]), Number(p[1])] : [NaN, NaN]);
       if (flat.every(Number.isFinite)) {
         const isUnit = Math.max(...flat) > 0 && Math.max(...flat) <= 1.01;
@@ -7841,7 +8003,7 @@ Expand this cleanly into these exact 4 numbered sections while staying 100% fait
       }
     }
 
-    if (!poly && Array.isArray(raw.box_2d) && raw.box_2d.length === 4) {
+    if (!poly && Array.isArray(raw?.box_2d) && raw.box_2d.length === 4) {
       const nums = raw.box_2d.map(Number);
       if (nums.every(Number.isFinite)) {
         const isUnit = Math.max(...nums) > 0 && Math.max(...nums) <= 1.01;
@@ -7850,24 +8012,44 @@ Expand this cleanly into these exact 4 numbered sections while staying 100% fait
         if (x1 > x2) [x1, x2] = [x2, x1];
         if ((y2 - y1) >= 6 && (x2 - x1) >= 6) {
           poly = [[y1, x1], [y1, x2], [y2, x2], [y2, x1]];
+          polyFromBox = true;
         }
       }
     }
 
-    let point = null;
-    if (Array.isArray(raw.point) && raw.point.length >= 2) {
-      const py = Number(raw.point[0]);
-      const px = Number(raw.point[1]);
-      if (Number.isFinite(py) && Number.isFinite(px)) {
-        const isUnit = Math.max(py, px) > 0 && Math.max(py, px) <= 1.01;
-        point = [scaleVal(py, isUnit), scaleVal(px, isUnit)];
+    if (poly) {
+      // Cross-check polygon centroid against anchor point to auto-correct [x,y] swaps or vertical (1000-y) flips!
+      if (point && !polyFromBox) {
+        const candidates = [
+          poly,
+          poly.map(([a, b]) => [b, a]),
+          poly.map(([y, x]) => [1000 - y, x]),
+          poly.map(([a, b]) => [1000 - b, a])
+        ];
+        const dists = candidates.map(c => dist(centroid(c), point));
+        const baseDist = dists[0];
+        let bestIdx = 0;
+        for (let i = 1; i < candidates.length; i++) {
+          if (dists[i] < dists[bestIdx]) bestIdx = i;
+        }
+        if (bestIdx !== 0 && baseDist > 60 && dists[bestIdx] < baseDist * 0.55 && dists[bestIdx] <= 115) {
+          poly = candidates[bestIdx];
+        }
+      }
+
+      // Always sort the 4 vertices strictly in clockwise angular order around centroid (prevents bowtie/twisted polygons)
+      poly = sortClockwise(poly);
+
+      // Reject degenerate polygons or polygons drifting >120 units from anchor point (falls back cleanly to point spotlight)
+      const area = polyArea(poly);
+      const drift = point ? dist(centroid(poly), point) : 0;
+      if (area < 80 || (point && drift > 120)) {
+        poly = null;
       }
     }
 
     if (!point && poly) {
-      const cy = poly.reduce((s, p) => s + p[0], 0) / poly.length;
-      const cx = poly.reduce((s, p) => s + p[1], 0) / poly.length;
-      point = [cy, cx];
+      point = centroid(poly);
     }
 
     return { point, poly };
@@ -7879,7 +8061,7 @@ Expand this cleanly into these exact 4 numbered sections while staying 100% fait
       document.getElementById('pileFsShotSwitcher')
     ];
     const addBtn = document.getElementById('btnAddPileShot');
-    if (addBtn) addBtn.classList.toggle('hidden', pilePhotos.length >= 4);
+    if (addBtn) addBtn.classList.toggle('hidden', pilePhotos.length >= MAX_PILE_PHOTOS);
 
     if (pilePhotos.length <= 1) {
       bars.forEach(b => { if (b) { b.classList.add('hidden'); b.innerHTML = ''; } });
@@ -7917,7 +8099,7 @@ Expand this cleanly into these exact 4 numbered sections while staying 100% fait
   function applyLoadedPilePhotos(photosArr, autoAnalyze = true) {
     pileRunId++;
     pileBatchPriceRunning = false;
-    pilePhotos = Array.isArray(photosArr) ? photosArr.slice(0, 4) : [];
+    pilePhotos = Array.isArray(photosArr) ? photosArr.slice(0, MAX_PILE_PHOTOS) : [];
     activePilePhotoIdx = 0;
     pileResults = [];
     activePileIdx = null;
@@ -7950,13 +8132,13 @@ Expand this cleanly into these exact 4 numbered sections while staying 100% fait
     const files = Array.from(fileList || []);
     if (!files.length) return;
     const baseList = appendMode ? pilePhotos.slice() : [];
-    const remainingSlots = Math.max(0, 4 - baseList.length);
+    const remainingSlots = Math.max(0, MAX_PILE_PHOTOS - baseList.length);
     if (!remainingSlots) {
-      toast('Max 4 pile photos reached — clear or analyze current shots');
+      toast(`Max ${MAX_PILE_PHOTOS} pile photos reached — clear or analyze current shots`);
       return;
     }
     const toDecode = files.slice(0, remainingSlots);
-    if (files.length > remainingSlots) toast(`Using first ${remainingSlots} photo(s) (max 4 per pile scan)`);
+    if (files.length > remainingSlots) toast(`Using first ${remainingSlots} photo(s) (max ${MAX_PILE_PHOTOS} per pile scan)`);
 
     setStatus(`Decoding ${toDecode.length} high-res pile photo(s) (3072px AI / 2048px zoom)...`, true);
     try {
@@ -8277,6 +8459,22 @@ Expand this cleanly into these exact 4 numbered sections while staying 100% fait
 
   function renderPileOverlayInto(svgEl, pinsEl, maskId) {
     if (!svgEl || !pinsEl) return;
+    // Lock SVG & pins container strictly 1:1 to rendered <img> bounds (zero offset drift inline & fullscreen)
+    const host = svgEl.parentElement;
+    const imgEl = host?.querySelector?.('img');
+    if (imgEl && imgEl.offsetWidth > 0 && imgEl.offsetHeight > 0) {
+      const wPx = `${imgEl.offsetWidth}px`;
+      const hPx = `${imgEl.offsetHeight}px`;
+      svgEl.style.width = wPx;
+      svgEl.style.height = hPx;
+      pinsEl.style.width = wPx;
+      pinsEl.style.height = hPx;
+    } else {
+      svgEl.style.width = '100%';
+      svgEl.style.height = '100%';
+      pinsEl.style.width = '100%';
+      pinsEl.style.height = '100%';
+    }
     const sel = (activePileIdx !== null && pileResults[activePileIdx]) ? pileResults[activePileIdx] : null;
     const selOnActiveShot = Boolean(sel && (sel.photoIdx ?? 0) === activePilePhotoIdx);
     const hasFocus = Boolean(selOnActiveShot && (sel.poly || sel.point));
@@ -8506,6 +8704,10 @@ Return ONLY valid JSON:
 
   window.runPileScan = async () => runButtonGuarded('btnRunPileScan', '⏳ Analyzing...', async () => {
     if (!pilePhotos.length) return;
+    if (isDeviceOffline()) {
+      toast("📡 You're offline — tap 📥 Save Now, Verify Later to queue this scan locally.", 4600);
+      return;
+    }
     if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); guideUserToSetting('gemini'); return; }
 
     pileRunId++;
@@ -11886,6 +12088,8 @@ Return ONLY valid JSON:
     if (curEl) curEl.value = CC.getDisplayCurrency();
     updateThresholdCurrencyLabel();
     document.getElementById('cfgFetchVg').checked = cfg.fetchVgSuggestions === true;
+    const fgGen = document.getElementById('cfgFetchVgGeneral');
+    if (fgGen) fgGen.checked = cfg.fetchVgSuggestions === true;
     document.getElementById('cfgThreshold').value = cfg.threshold ?? 20;
     document.getElementById('cfgVoice').checked = Boolean(cfg.voice);
     const openInMap = [
@@ -12451,6 +12655,7 @@ Return ONLY valid JSON:
       'discogsFolders', 'discogsFields'
     ];
     const prevSyncSecrets = Boolean(cfg.googleSyncSecrets);
+    const prevGeminiKey = String(cfg.geminiKey || '').trim();
     const prevDiscogsToken = String(cfg.discogsToken || '').trim();
     const prevVals = {};
     prefKeys.forEach(k => { prevVals[k] = JSON.stringify(cfg[k]); });
@@ -12462,7 +12667,13 @@ Return ONLY valid JSON:
       if (secChk) cfg.googleSyncSecrets = Boolean(secChk.checked);
     }
     if (sc === 'all' || sc === 'gemini') {
-      cfg.geminiKey = (document.getElementById('cfgGeminiKey')?.value || '').trim();
+      const nextGeminiKey = (document.getElementById('cfgGeminiKey')?.value || '').trim();
+      cfg.geminiKey = nextGeminiKey;
+      if (nextGeminiKey !== prevGeminiKey) {
+        cfg.geminiKeyInvalid = false;
+        const badge = document.getElementById('aiStatusBadge');
+        if (badge && !nextGeminiKey) badge.textContent = '';
+      }
       cfg.geminiModel = document.getElementById('cfgGeminiModel')?.value || cfg.geminiModel;
       const paidEl = document.getElementById('cfgGeminiPaidTier');
       if (paidEl) cfg.geminiPaidTier = Boolean(paidEl.checked);
@@ -12482,9 +12693,10 @@ Return ONLY valid JSON:
       cfg.discogsToken = nextDiscogsToken;
       // C11: Reset Discogs account identity & folders whenever token changes so stale credentials never mix!
       if (nextDiscogsToken !== prevDiscogsToken) {
+        cfg.discogsTokenInvalid = false;
         cfg.discogsUser = '';
         cfg.discogsFolders = [{ id: 1, name: 'Uncategorized' }];
-        cfg.discogsFolderId = '1';
+        if (cfg.discogsFolderId !== 'auto') cfg.discogsFolderId = '1';
         activeDiscogsFolderFilter = null;
         discogsTokenReset = true;
       } else {
@@ -12494,7 +12706,10 @@ Return ONLY valid JSON:
       const curEl = document.getElementById('cfgDisplayCurrency');
       if (curEl) cfg.displayCurrency = curEl.value || 'USD';
       updateThresholdCurrencyLabel();
-      cfg.fetchVgSuggestions = document.getElementById('cfgFetchVg')?.checked === true;
+      const vgChecked = document.getElementById('cfgFetchVg')?.checked === true;
+      cfg.fetchVgSuggestions = vgChecked;
+      const vgGenEl = document.getElementById('cfgFetchVgGeneral');
+      if (vgGenEl) vgGenEl.checked = vgChecked;
       cfg.threshold = Number(document.getElementById('cfgThreshold')?.value) || 20;
       cfg.voice = Boolean(document.getElementById('cfgVoice')?.checked);
     }
@@ -12520,6 +12735,7 @@ Return ONLY valid JSON:
     const anySecretValueChanged = secretKeys.some(k => JSON.stringify(cfg[k]) !== prevVals[k]);
     const syncSecretsJustEnabled = !prevSyncSecrets && Boolean(cfg.googleSyncSecrets);
     if (syncSecretsJustEnabled || anySecretValueChanged) {
+      CC.touchSecretsUpdatedAt();
       cfg.secretsDirty = true;
     }
     const secretsChanged = Boolean(cfg.googleSyncSecrets) && (anySecretValueChanged || syncSecretsJustEnabled);
@@ -12531,6 +12747,7 @@ Return ONLY valid JSON:
       updateDiscogsCollectionUI();
       if (currentView === 'stash') renderStash();
     }
+    updateApiKeyDetailsState({ autoToggle: false });
     updateAiPillUI();
     updateRatePill();
     refreshNotice();
@@ -12556,8 +12773,13 @@ Return ONLY valid JSON:
     saveSettings(true, 'gemini');
     const badge = document.getElementById('aiStatusBadge');
     if (!CC.isAiReady()) {
-      badge.style.color = 'var(--red)';
+      badge.style.color = 'var(--red-text)';
       badge.textContent = '❌ Paste API key';
+      return false;
+    }
+    if (isDeviceOffline()) {
+      badge.style.color = 'var(--yellow-text)';
+      badge.textContent = '📡 Offline — connect to test Gemini';
       return false;
     }
     badge.style.color = 'var(--muted)';
@@ -12565,15 +12787,24 @@ Return ONLY valid JSON:
     setStatus(`Testing ${aiEngineLabel()}...`, true, { cancellable: true });
     try {
       await CC.callAI([{ text: 'Return ONLY valid JSON: {"ok": true}' }], null, { retryLabel: 'Gemini Test' });
-      badge.style.color = 'var(--green)';
+      cfg.geminiKeyInvalid = false;
+      CC.touchSecretsUpdatedAt();
+      CC.persistCfg();
+      badge.style.color = 'var(--green-text)';
       badge.textContent = `✅ Connected (${cfg.geminiModel})`;
+      updateApiKeyDetailsState({ autoToggle: true });
+      refreshNotice();
       setStatus('', false);
       toast(`✅ Connected to ${aiEngineLabel()}!`);
       return true;
     } catch (err) {
       setStatus('', false);
-      badge.style.color = 'var(--red)';
-      badge.textContent = '❌ Error';
+      badge.style.color = 'var(--red-text)';
+      badge.textContent = err?.code === 'GEMINI_KEY_INVALID'
+        ? '❌ Invalid Gemini API key — paste a valid key from Google AI Studio'
+        : `❌ ${err?.message || 'Error'}`;
+      updateApiKeyDetailsState({ autoToggle: true });
+      refreshNotice();
       if (err.name !== 'AbortError') toast('Gemini test failed: ' + err.message, 5200);
       return false;
     }
@@ -12581,12 +12812,38 @@ Return ONLY valid JSON:
 
   window.verifyDiscogsAccount = async () => runButtonGuarded('btnVerifyDiscogs', '⏳ Verifying...', async () => {
     saveSettings(true, 'discogs');
-    if (!cfg.discogsToken) { toast('Paste your Discogs Token first'); return false; }
+    const badge = document.getElementById('discogsUserBadge');
+    const tok = String(cfg.discogsToken || '').trim();
+    if (!tok) { toast('Paste your Discogs Token first'); return false; }
+    if (tok.length < 10 || /\s/.test(tok)) {
+      cfg.discogsUser = '';
+      cfg.discogsFolders = [{ id: 1, name: 'Uncategorized' }];
+      cfg.discogsTokenInvalid = true;
+      CC.persistCfg();
+      populateFolders();
+      if (badge) {
+        badge.style.color = 'var(--red-text)';
+        badge.textContent = '❌ Invalid or revoked token — generate a new Personal Access Token';
+      }
+      updateApiKeyDetailsState({ autoToggle: true });
+      refreshNotice();
+      toast('Invalid or revoked Discogs token — paste a valid Personal Access Token.', 4400);
+      return false;
+    }
+    if (isDeviceOffline()) {
+      if (badge) {
+        badge.style.color = 'var(--yellow-text)';
+        badge.textContent = '📡 Offline — connect to verify Discogs';
+      }
+      toast('Could not reach Discogs — you appear to be offline.', 3600);
+      return false;
+    }
     setStatus('Verifying Discogs, folders & grading fields...', true);
     try {
       const id = await CC.discogsFetch('/oauth/identity');
       const prevUser = cfg.discogsUser || '';
       cfg.discogsUser = id.username;
+      cfg.discogsTokenInvalid = false;
       const fRes = await CC.discogsFetch(`/users/${encodeURIComponent(id.username)}/collection/folders`);
       cfg.discogsFolders = (fRes.folders || []).filter(f => Number(f.id) !== 0);
       if (!cfg.discogsFolders.length) cfg.discogsFolders = [{ id: 1, name: 'Uncategorized' }];
@@ -12601,12 +12858,38 @@ Return ONLY valid JSON:
         activeDiscogsFolderFilter = null;
       }
 
+      CC.touchSecretsUpdatedAt();
       if (cfg.googleSyncSecrets) cfg.secretsDirty = true;
-      populateFolders(); CC.persistCfg(); refreshNotice(); updateCloudUI();
+      CC.persistCfg();
+      populateFolders();
+      updateApiKeyDetailsState({ autoToggle: true });
+      refreshNotice();
+      updateCloudUI();
+      scheduleGoogleAutoSync();
       setStatus('', false);
       toast(`✅ Connected as @${id.username} — tap Sync with Discogs when ready to pull your collection.`, 4200);
       return true;
-    } catch (err) { setStatus('', false); toast('Discogs verify failed: ' + err.message, 4000); return false; }
+    } catch (err) {
+      setStatus('', false);
+      const isBadTok = err?.code === 'DISCOGS_TOKEN_INVALID' || Number(err?.status) === 401;
+      if (isBadTok) {
+        cfg.discogsUser = '';
+        cfg.discogsFolders = [{ id: 1, name: 'Uncategorized' }];
+        cfg.discogsTokenInvalid = true;
+        CC.persistCfg();
+      }
+      populateFolders();
+      if (badge) {
+        badge.style.color = 'var(--red-text)';
+        badge.textContent = isBadTok
+          ? '❌ Invalid or revoked token — generate a new Personal Access Token'
+          : `❌ ${err?.message || 'Verification failed'}`;
+      }
+      updateApiKeyDetailsState({ autoToggle: true });
+      refreshNotice();
+      toast('Discogs verify failed: ' + (err?.message || 'Error'), 4400);
+      return false;
+    }
   });
 
   function populateFolders() {
@@ -12620,7 +12903,18 @@ Return ONLY valid JSON:
     if (sel.value !== desired) {
       sel.value = desired === 'auto' ? 'auto' : (sel.querySelector('option[value="1"]') ? '1' : (sel.options[0]?.value || 'auto'));
     }
-    document.getElementById('discogsUserBadge').textContent = cfg.discogsUser ? `Connected: @${cfg.discogsUser}` : '';
+    const badge = document.getElementById('discogsUserBadge');
+    if (badge) {
+      if (cfg.discogsToken && cfg.discogsTokenInvalid) {
+        badge.style.color = 'var(--red-text)';
+        badge.textContent = '❌ Invalid or revoked token — generate a new Personal Access Token';
+      } else if (cfg.discogsUser) {
+        badge.style.color = 'var(--green-text)';
+        badge.textContent = `Connected: @${cfg.discogsUser}`;
+      } else {
+        badge.textContent = '';
+      }
+    }
     updateSettingsDirtyButtons();
   }
 
@@ -13240,18 +13534,64 @@ Return ONLY valid JSON:
   }
 
   // ==================== FIRST-RUN WELCOME & GATED SETUP WIZARD ====================
+  let obTutSlide = 0;
+
+  function renderObTutorialSlide() {
+    const total = 3;
+    obTutSlide = Math.max(0, Math.min(total - 1, Number(obTutSlide) || 0));
+    for (let i = 0; i < total; i++) {
+      document.getElementById(`obTutSlide${i}`)?.classList.toggle('hidden', i !== obTutSlide);
+    }
+    const sub = document.getElementById('obTutSubStep');
+    if (sub) sub.textContent = `${obTutSlide + 1} OF ${total}`;
+    document.querySelectorAll('#obSlide5 [data-ob-dot]').forEach(d => {
+      d.classList.toggle('active', Number(d.dataset.obDot) === obTutSlide);
+    });
+    const nextBtn = document.getElementById('obTutNextBtn');
+    if (nextBtn) nextBtn.textContent = obTutSlide === total - 1 ? 'Start Scanning ✓' : 'Next →';
+  }
+
+  window.obFinishStep4 = async () => {
+    const manualBranch = document.getElementById('obBranchManualTaste');
+    if (manualBranch && !manualBranch.classList.contains('hidden')) {
+      const dna = (document.getElementById('obTasteDna')?.value || '').trim();
+      if (dna && dna !== String(spotifyProfile?.tasteDna || '').trim()) {
+        const cfgDna = document.getElementById('cfgTasteDna');
+        if (cfgDna) cfgDna.value = dna;
+        await saveTasteDnaManual(true);
+      }
+    }
+    obTutSlide = 0;
+    obGoStep(5);
+  };
+
+  window.stepObTutorial = (delta) => {
+    const next = obTutSlide + Number(delta || 0);
+    if (next < 0) {
+      obGoStep(4);
+      return;
+    }
+    if (next >= 3) {
+      finishOnboardingWizard(false);
+      return;
+    }
+    obTutSlide = next;
+    renderObTutorialSlide();
+  };
+
   function updateOnboardingNavState() {
     const topBar = document.getElementById('obTopBar');
     const stepLbl = document.getElementById('obStepLabel');
     const fill = document.getElementById('obProgressFill');
     if (topBar) topBar.classList.toggle('hidden', obCurrentStep === 0);
-    if (stepLbl && obCurrentStep > 0) stepLbl.textContent = `STEP ${obCurrentStep} OF 4`;
-    if (fill && obCurrentStep > 0) fill.style.width = `${Math.min(100, (obCurrentStep / 4) * 100)}%`;
+    if (stepLbl && obCurrentStep > 0) stepLbl.textContent = `STEP ${obCurrentStep} OF 5`;
+    if (fill && obCurrentStep > 0) fill.style.width = `${Math.min(100, (obCurrentStep / 5) * 100)}%`;
 
-    for (let i = 0; i <= 4; i++) {
+    for (let i = 0; i <= 5; i++) {
       const s = document.getElementById(`obSlide${i}`);
       if (s) s.classList.toggle('hidden', i !== obCurrentStep);
     }
+    if (obCurrentStep === 5) renderObTutorialSlide();
 
     const signedIn = CC.isGoogleSignedIn();
     const s1Btn = document.getElementById('obBtnConnectDrive');
@@ -13296,9 +13636,10 @@ Return ONLY valid JSON:
   window.openOnboardingWizard = (startStep = 0) => {
     const modal = document.getElementById('onboardingModal');
     if (!modal) return;
-    obCurrentStep = Math.max(0, Math.min(4, Number(startStep) || 0));
-    obGeminiVerified = Boolean(CC.isAiReady());
-    obDiscogsVerified = Boolean(String(cfg.discogsToken || '').trim() && String(cfg.discogsUser || '').trim());
+    obCurrentStep = Math.max(0, Math.min(5, Number(startStep) || 0));
+    obTutSlide = 0;
+    obGeminiVerified = Boolean(CC.isAiReady() && !cfg.geminiKeyInvalid);
+    obDiscogsVerified = Boolean(String(cfg.discogsToken || '').trim() && String(cfg.discogsUser || '').trim() && !cfg.discogsTokenInvalid);
 
     const gInput = document.getElementById('obGeminiKey');
     if (gInput) gInput.value = cfg.geminiKey || '';
@@ -13347,7 +13688,7 @@ Return ONLY valid JSON:
   };
 
   window.obGoStep = (step) => {
-    const target = Math.max(0, Math.min(4, Number(step) || 0));
+    const target = Math.max(0, Math.min(5, Number(step) || 0));
     if (target > 2 && !obGeminiVerified) {
       toast('Test & verify your Gemini API Key before continuing', 2600);
       return;
@@ -13636,6 +13977,7 @@ Return ONLY valid JSON:
     CC.setStatusCallback(setStatus);
     CC.setRateCallback(updateRatePill);
     CC.setGeminiRateCallback(updateAiPillUI);
+    CC.setAuthStateCallback(handleAuthStateChange);
     applyThemeToDom(cfg.theme || localStorage.getItem(THEME_KEY) || 'dark');
     await CC.openDB();
     // Automatically repair any verified duplicate Discogs copies, purge legacy false conflicts & compact outbox on startup (zero Discogs/Drive writes!)
@@ -13703,6 +14045,8 @@ Return ONLY valid JSON:
     if (curInitEl) curInitEl.value = CC.getDisplayCurrency();
     updateThresholdCurrencyLabel();
     document.getElementById('cfgFetchVg').checked = cfg.fetchVgSuggestions === true;
+    const fgGen = document.getElementById('cfgFetchVgGeneral');
+    if (fgGen) fgGen.checked = cfg.fetchVgSuggestions === true;
     document.getElementById('cfgThreshold').value = cfg.threshold ?? 20;
     document.getElementById('cfgVoice').checked = Boolean(cfg.voice);
 
@@ -13746,10 +14090,28 @@ Return ONLY valid JSON:
     populateFolders();
     updateDiscogsCollectionUI();
     updateSpotifyUI();
+    updateApiKeyDetailsState({ autoToggle: true });
     updateAiPillUI();
     updateRatePill();
     refreshNotice();
     updateStageUI();
+
+    const syncCropAutoBtnOnline = () => {
+      const autoBtn = document.getElementById('btnCropAuto');
+      if (!autoBtn || !cropState.active) return;
+      const off = isDeviceOffline();
+      autoBtn.disabled = off;
+      autoBtn.textContent = off ? '✨ Auto-Crop (Offline)' : '✨ Auto-Crop';
+      autoBtn.title = off ? 'Offline — manual crop handles work 100% offline' : 'Auto-frame with Gemini Vision';
+    };
+    window.addEventListener('online', syncCropAutoBtnOnline);
+    window.addEventListener('offline', syncCropAutoBtnOnline);
+
+    // Re-sync Pile overlay bounds whenever preview images finish decoding
+    ['pilePreviewImg', 'pileFsImg'].forEach(imgId => {
+      const imgEl = document.getElementById(imgId);
+      if (imgEl) imgEl.addEventListener('load', () => renderPileUI());
+    });
 
     const stashSortSel = document.getElementById('stashSort');
     if (stashSortSel) stashSortSel.value = activeStashSort;
@@ -13807,7 +14169,7 @@ Return ONLY valid JSON:
     document.getElementById('galleryInput').addEventListener('change', (e) => { stagePhotoFiles(e.target.files); e.target.value = ''; });
     document.getElementById('nativeCamInput').addEventListener('change', (e) => { stagePhotoFiles(e.target.files); e.target.value = ''; });
     document.getElementById('pileGalleryInput').addEventListener('change', (e) => { handlePilePhotos(e.target.files, false); e.target.value = ''; });
-    document.getElementById('pileCamInput').addEventListener('change', (e) => { handlePilePhotos(e.target.files, pilePhotos.length > 0 && pilePhotos.length < 4); e.target.value = ''; });
+    document.getElementById('pileCamInput').addEventListener('change', (e) => { handlePilePhotos(e.target.files, pilePhotos.length > 0 && pilePhotos.length < MAX_PILE_PHOTOS); e.target.value = ''; });
 
     try { history.replaceState({ view: 'scan', modal: null }, ''); } catch (_) {}
     // Show First-Run Welcome & Gated Setup Wizard ONLY on fresh first run
