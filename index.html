@@ -19,17 +19,17 @@
   <link rel="icon" type="image/svg+xml" href="logo/favicon.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="logo/favicon-32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="logo/apple-touch-icon.png" />
-  <link rel="stylesheet" href="src/style.css?v=2.5.5" />
+  <link rel="stylesheet" href="src/style.css?v=2.6.0" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
 
 <header>
-  <div class="brand"><img class="brand-logo" src="logo/logo.svg" alt="Soft Spot" /> <span class="ver-tag">v2.5.5</span></div>
+  <div class="brand" role="button" tabindex="0" title="Back to Scanner" onclick="switchView('scan')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();switchView('scan');}" style="cursor:pointer;"><img class="brand-logo" src="logo/logo.svg" alt="Soft Spot" /> <span class="ver-tag">v2.6.0</span></div>
   <div class="status-pills">
     <button id="themeQuickBtn" type="button" class="pill theme-pill-btn" title="Toggle Dark / Light Mode" aria-label="Toggle Dark or Light Mode" onclick="toggleAppTheme()">☀️</button>
     <span id="cloudPill" class="pill" title="Google Drive Cloud Sync" onclick="handleCloudPillClick()">☁️ Off</span>
-    <span id="aiPill" class="pill" title="Gemini Cloud AI status &amp; daily usage" onclick="guideUserToSetting('gemini')">Gemini: Off</span>
+    <span id="aiPill" class="pill" title="Gemini Cloud AI status" onclick="guideUserToSetting('gemini')">Gemini: Off</span>
     <span id="ratePill" class="pill" title="Discogs API status &amp; sliding window (max 58/min)" onclick="guideUserToSetting('discogs')">Discogs: Off</span>
     <span id="spotifyPill" class="pill" title="Music library &amp; Taste Profile" onclick="guideUserToSetting('taste')">Library: Off</span>
   </div>
@@ -89,10 +89,13 @@
       </select>
     </div>
 
-    <!-- Single Item vs Pile Scan Mode -->
-    <div class="mode-switch" id="scanModeSeg">
-      <button class="mode-btn active" data-mode="single">📼 Single Item</button>
-      <button class="mode-btn" data-mode="pile">📚 Pile / Shelf Scan</button>
+    <!-- Single Item vs Pile Scan Mode + Subtle How-to-Scan Tutorial Trigger -->
+    <div class="scan-mode-bar">
+      <div class="mode-switch" id="scanModeSeg" style="margin-bottom:0; flex:1;">
+        <button class="mode-btn active" data-mode="single">📼 Single Item</button>
+        <button class="mode-btn" data-mode="pile">📚 Pile / Shelf Scan</button>
+      </div>
+      <button type="button" class="scan-help-btn" title="How to Scan Tutorial" aria-label="How to Scan Tutorial" onclick="openScanTutorial(0)">?</button>
     </div>
 
     <!-- ==================== SINGLE ITEM MODE ==================== -->
@@ -115,13 +118,17 @@
         </div>
 
         <div class="scan-toggles-grid">
-          <label class="inline-toggle-row">
+          <label class="inline-toggle-row scan-toggle-full">
             <input id="scanAutoGradeChk" type="checkbox" onchange="toggleAutoGradeOnScan(this.checked)" />
             <span>🏷️ Grade in one go <span class="muted-hint">(off = faster)</span></span>
           </label>
           <label class="inline-toggle-row">
             <input id="scanSealedChk" type="checkbox" onchange="onScanSealedToggle(this.checked)" />
             <span>🔒 Factory Sealed</span>
+          </label>
+          <label class="inline-toggle-row">
+            <input id="scanSignedChk" type="checkbox" onchange="onScanSignedToggle(this.checked)" />
+            <span>✍️ Signed</span>
           </label>
         </div>
 
@@ -441,7 +448,7 @@
     <div id="stashAlphaRail" class="stash-alpha-rail hidden" aria-label="Alphabetical quick jump"></div>
   </section>
 
-  <!-- ==================== SETTINGS VIEW (5 COLLAPSIBLE ACCORDIONS) ==================== -->
+  <!-- ==================== SETTINGS VIEW (4 STREAMLINED ACCORDIONS) ==================== -->
   <section id="view-settings" class="view">
     <!-- Top-of-Settings Setup Guide Banner (auto-shown while Gemini or Discogs is missing) -->
     <div id="settingsSetupBanner" class="setup-banner-card hidden">
@@ -462,10 +469,10 @@
       </div>
     </div>
 
-    <!-- 1. Google Drive Cloud Sync -->
+    <!-- 1. Cloud Sync & Data -->
     <details id="accCloud" class="acc-card">
       <summary class="acc-summary">
-        <span>1. ☁️ Google Drive Cloud Sync</span>
+        <span>1. ☁️ Cloud Sync &amp; Data</span>
         <span id="pillCloud" class="pill">Connect</span>
       </summary>
       <div class="acc-body">
@@ -508,30 +515,37 @@
           <input id="cfgGoogleSyncSecrets" type="checkbox" style="width:20px; height:20px;" onchange="onToggleGoogleSyncSecrets(this.checked)" />
         </div>
 
-        <details class="settings-subsection">
-          <summary style="font-size:0.78rem; color:var(--muted);">Advanced: Self-Hosting / Custom Google Client ID</summary>
-          <div style="margin-top:10px;">
-            <div class="inline-guide">
-              <strong>Self-Hosting Setup (strictly sandboxed <code>drive.appdata</code> scope):</strong>
-              <ol style="margin:6px 0 0; padding-left:18px;">
-                <li>Copy your exact <strong>Authorized JavaScript Origin</strong> below first.</li>
-                <li>In Google Cloud Console, enable <strong>Google Drive API</strong>, create a <strong>Web application</strong> OAuth Client ID, paste your Origin, and copy the Client ID back here.</li>
-                <li>Open <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener">Google Cloud Console ↗</a></li>
-              </ol>
-            </div>
-
-            <label class="field-label">Authorized JavaScript Origin</label>
-            <div class="code-copy">
-              <span id="googleOriginText" style="flex:1;"></span>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="copyGoogleOrigin()">Copy</button>
-            </div>
-
-            <div style="margin-top:10px;">
-              <label class="field-label">Custom Google OAuth Client ID (Optional Override)</label>
-              <input id="cfgGoogleClientId" type="text" placeholder="Leave blank to use built-in Soft Spot Client ID" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" onchange="saveSettings(true, 'cloud')" />
-            </div>
+        <!-- Local Point-in-Time Backup -->
+        <div class="sub-panel" style="margin-top:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
+            <div style="font-size:0.86rem; font-weight:800;">💾 Local Point-in-Time Backup</div>
+            <span id="backupStashCount" class="pill">0 items</span>
           </div>
-        </details>
+          <p style="font-size:0.75rem; color:var(--muted); margin-bottom:8px;">
+            Export a self-contained JSON snapshot (Stash, saved photos, grades, tombstones, music library &amp; Taste Profile — never includes API keys).
+          </p>
+          <div class="btn-row" style="margin-top:0; margin-bottom:8px;">
+            <button type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="exportJSON()">⬇️ Export JSON</button>
+            <button type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="document.getElementById('jsonRestoreInput').click()">⬆️ Restore JSON</button>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="exportCSV()">📄 Export Stash as CSV</button>
+          <input id="jsonRestoreInput" class="hidden-file" type="file" accept=".json" onchange="importJSON(this.files[0]); this.value='';" />
+        </div>
+
+        <!-- Guides & Tutorials -->
+        <div class="btn-row" style="margin-top:10px;">
+          <button type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="openOnboardingWizard(0)">🧭 Re-run Setup Guide</button>
+          <button type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="openScanTutorial(0)">📖 How to Scan Tutorial</button>
+        </div>
+
+        <!-- Danger Zone -->
+        <div class="danger-zone-panel">
+          <div class="danger-zone-title">⚠️ Danger Zone</div>
+          <p style="font-size:0.75rem; color:var(--muted); margin-bottom:8px;">
+            Permanently wipes all local Stash items, photos, music libraries, Taste Profile, settings, and API keys — plus all private Soft Spot files in Google Drive <code>appDataFolder</code> if signed in.
+          </p>
+          <button type="button" class="btn btn-danger-solid" onclick="openWipeEverythingModal()">🗑️ Delete Everything &amp; Start Fresh</button>
+        </div>
       </div>
     </details>
 
@@ -567,44 +581,14 @@
           </ol>
         </div>
 
-        <div class="field-grid" style="margin-bottom:10px;">
-          <div>
-            <label class="field-label" for="cfgGeminiModel">Gemini Model</label>
-            <select id="cfgGeminiModel" onchange="autoSavePreference('gemini')">
-              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Free Tier ~500/day)</option>
-              <option value="gemini-3.8-flash">gemini-3.8-flash (Sharpest OCR &amp; Grading)</option>
-              <option value="gemini-3.6-flash">gemini-3.6-flash (Balanced)</option>
-              <option value="gemini-4-hydrogen">gemini-4-hydrogen (Strictest — Paid Tier)</option>
-            </select>
-          </div>
-          <div>
-            <label class="field-label" for="cfgGeminiTier">Billing Mode</label>
-            <select id="cfgGeminiTier" onchange="autoSavePreference('gemini')">
-              <option value="free">Free Tier (tracks /500 daily quota)</option>
-              <option value="paid">Paid Tier (tracks est. USD cost)</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="usage-card">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-            <strong style="font-size:0.82rem;">📊 Today's Gemini Usage <span style="font-weight:500; color:var(--muted);">(resets midnight PT)</span></strong>
-            <button type="button" class="btn btn-secondary btn-sm" style="min-height:26px; padding:2px 8px; font-size:0.72rem;" onclick="resetGeminiUsageUI()">Reset Counter</button>
-          </div>
-          <div class="usage-grid">
-            <div class="usage-stat">
-              <div class="usage-stat-lbl">Requests</div>
-              <div class="usage-stat-val" id="usageReqs">0</div>
-            </div>
-            <div class="usage-stat">
-              <div class="usage-stat-lbl">Tokens (In / Out)</div>
-              <div class="usage-stat-val" id="usageTokens">0 / 0</div>
-            </div>
-            <div class="usage-stat">
-              <div class="usage-stat-lbl">Est. Cost</div>
-              <div class="usage-stat-val" id="usageCost">$0.00</div>
-            </div>
-          </div>
+        <div style="margin-bottom:10px;">
+          <label class="field-label" for="cfgGeminiModel">Gemini Model</label>
+          <select id="cfgGeminiModel" onchange="autoSavePreference('gemini')">
+            <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Fast &amp; Free-Tier Friendly)</option>
+            <option value="gemini-3.8-flash">gemini-3.8-flash (Sharpest OCR &amp; Grading)</option>
+            <option value="gemini-3.6-flash">gemini-3.6-flash (Balanced)</option>
+            <option value="gemini-4-hydrogen">gemini-4-hydrogen (Strictest — Paid Tier)</option>
+          </select>
         </div>
 
         <div class="toggle-row" style="margin-top:4px;">
@@ -738,7 +722,7 @@
         <span id="pillMusic" class="pill">Off</span>
       </summary>
       <div class="acc-body">
-        <!-- 1. PER-SERVICE MULTI-PLATFORM .ZIP / .CSV MUSIC LIBRARY MANAGER -->
+        <!-- 1. UNIFIED AUTO-DETECTING MULTI-PLATFORM .ZIP / .CSV MUSIC LIBRARY MANAGER -->
         <div class="sub-panel" style="margin-bottom:12px;">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
             <div style="font-weight:800; font-size:0.9rem;">📚 Music Library Manager (100% On-Device)</div>
@@ -747,29 +731,44 @@
           <div id="spotifySummary" style="font-size:0.8rem; color:var(--green-text); font-weight:700; margin-bottom:6px;">No music libraries imported yet.</div>
           <div id="libraryFingerprintLine" class="hidden" style="font-size:0.74rem; color:var(--muted); margin-bottom:8px;"></div>
 
+          <input id="unifiedMusicUploadInput" class="hidden-file" type="file" accept=".zip,.csv,.tsv,.txt" multiple onchange="handleUnifiedMusicUploadChange(this)" />
           <input id="svcFileImportInput" class="hidden-file" type="file" accept=".zip,.csv,.tsv,.txt" multiple onchange="handleServiceFileImportChange(this)" />
+
+          <button id="btnUnifiedMusicUpload" type="button" class="btn btn-secondary" style="width:100%; min-height:44px; margin-bottom:6px;" onclick="document.getElementById('unifiedMusicUploadInput').click()">
+            📂 Upload Music Library (.zip or .csv)
+          </button>
+          <div style="font-size:0.73rem; color:var(--muted); margin-bottom:10px;">
+            Auto-detects Spotify (Exportify <code>.zip</code>/<code>.csv</code>), Apple Music, YouTube Music, SoundCloud, Tidal, Last.fm &amp; TuneMyMusic exports automatically.
+          </div>
+
           <div id="musicServicesList" class="svc-list"></div>
 
-          <!-- + Add Another Service dropdown (14 additional services) -->
+          <!-- Compact + Export Guide / Add Service dropdown sorted by popularity (all 19 services) -->
           <div class="svc-more-row">
-            <select id="moreMusicServiceSelect" aria-label="Add another music service" onchange="addMoreMusicServiceUI(this.value); this.value='';">
-              <option value="">+ Add Another Service (14 more)...</option>
-              <option value="soundcloud">SoundCloud (TuneMyMusic .csv)</option>
-              <option value="deezer">Deezer (TuneMyMusic .csv)</option>
-              <option value="pandora">Pandora (TuneMyMusic .csv)</option>
-              <option value="youtube">YouTube (TuneMyMusic / Takeout .csv)</option>
-              <option value="lastfm">Last.fm (TuneMyMusic or lastfm-to-csv)</option>
-              <option value="qobuz">Qobuz (TuneMyMusic .csv)</option>
-              <option value="itunes">iTunes (local TSV/CSV or TuneMyMusic)</option>
-              <option value="beatport">Beatport (TuneMyMusic .csv)</option>
-              <option value="audiomack">Audiomack (TuneMyMusic .csv)</option>
-              <option value="yandex_music">Yandex Music (TuneMyMusic .csv)</option>
-              <option value="anghami">Anghami (TuneMyMusic .csv)</option>
-              <option value="kkbox">KKBOX (TuneMyMusic .csv)</option>
-              <option value="boomplay">Boomplay (TuneMyMusic .csv)</option>
-              <option value="soundmachine">SoundMachine (TuneMyMusic .csv)</option>
+            <select id="moreMusicServiceSelect" aria-label="Export guide or add music service" onchange="selectMusicServiceGuideUI(this.value)">
+              <option value="">+ Export Guide / Add Service (19 platforms)...</option>
+              <option value="spotify">Spotify — Exportify .zip / .csv (Recommended)</option>
+              <option value="apple_music">Apple Music — TuneMyMusic .csv</option>
+              <option value="youtube_music">YouTube Music — TuneMyMusic .csv</option>
+              <option value="amazon_music">Amazon Music — TuneMyMusic .csv</option>
+              <option value="tidal">Tidal — TuneMyMusic .csv</option>
+              <option value="soundcloud">SoundCloud — TuneMyMusic .csv</option>
+              <option value="deezer">Deezer — TuneMyMusic .csv</option>
+              <option value="pandora">Pandora — TuneMyMusic .csv</option>
+              <option value="youtube">YouTube — TuneMyMusic .csv</option>
+              <option value="lastfm">Last.fm — lastfm-to-csv or TuneMyMusic</option>
+              <option value="qobuz">Qobuz — TuneMyMusic .csv</option>
+              <option value="itunes">iTunes — local TSV/CSV or TuneMyMusic</option>
+              <option value="beatport">Beatport — TuneMyMusic .csv</option>
+              <option value="audiomack">Audiomack — TuneMyMusic .csv</option>
+              <option value="yandex_music">Yandex Music — TuneMyMusic .csv</option>
+              <option value="anghami">Anghami — TuneMyMusic .csv</option>
+              <option value="kkbox">KKBOX — TuneMyMusic .csv</option>
+              <option value="boomplay">Boomplay — TuneMyMusic .csv</option>
+              <option value="soundmachine">SoundMachine — TuneMyMusic .csv</option>
             </select>
           </div>
+          <div id="svcExportGuideBox" class="inline-guide hidden" style="margin-top:8px;"></div>
         </div>
 
         <!-- BIG PRIMARY AUTO-DRAFT BUTTON DIRECTLY BELOW ALL SERVICES -->
@@ -814,75 +813,14 @@
       </div>
     </details>
 
-    <!-- 5. Data, Backup & Workflow Guide -->
-    <details id="accData" class="acc-card">
-      <summary class="acc-summary">
-        <span>5. 📦 Data, Backup &amp; Workflow Guide</span>
-        <span id="pillData" class="pill">0 items</span>
-      </summary>
-      <div class="acc-body">
-        <!-- Catalog Maintenance & Rebuild Workflow (4 Streamlined Steps) -->
-        <div class="rebuild-card">
-          <div style="font-weight:800; font-size:0.88rem; margin-bottom:4px;">🔧 Rebuild &amp; Sync Workflow</div>
-          <div style="font-size:0.75rem; color:var(--muted); margin-bottom:8px;">Runs selected maintenance steps in safe order (automatically pre-syncs Google Drive first when connected so nothing is overwritten). Never runs AI photo grading or re-encodes photos.</div>
-
-          <div class="rebuild-step-row">
-            <label><input id="rbStepDraftTaste" type="checkbox" onchange="updateRebuildWorkflowBtn()" /><span>1. Re-Draft Taste Profile from Enabled Music Library</span></label>
-          </div>
-          <div class="rebuild-step-row">
-            <label><input id="rbStepDiscogs" type="checkbox" onchange="updateRebuildWorkflowBtn()" /><span>2. Sync with Discogs (collection, folders &amp; release details)</span></label>
-          </div>
-          <div class="rebuild-step-row">
-            <label><input id="rbStepRecalibrate" type="checkbox" onchange="updateRebuildWorkflowBtn()" /><span>3. Recalibrate Taste across Stash</span></label>
-            <select id="rbRecalMode" class="rebuild-inline-sel" aria-label="Stash recalibration scope">
-              <option value="stale">Stale Only</option>
-              <option value="all">All Items</option>
-            </select>
-          </div>
-          <div class="rebuild-step-row">
-            <label><input id="rbStepDriveSync" type="checkbox" checked onchange="updateRebuildWorkflowBtn()" /><span>4. Force Sync with Google Drive</span></label>
-          </div>
-
-          <div id="rebuildProgressWrap" class="rebuild-progress-wrap hidden">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:0.78rem; font-weight:700;">
-              <span id="rebuildStepLabel">Preparing...</span>
-              <span id="rebuildPctLabel" style="font-variant-numeric:tabular-nums; color:var(--muted);">0%</span>
-            </div>
-            <div class="rebuild-progress-track"><div id="rebuildProgressFill" class="rebuild-progress-fill"></div></div>
-          </div>
-
-          <div class="rebuild-action-row">
-            <button id="btnRunRebuild" type="button" class="btn btn-green btn-sm" onclick="runMaintenanceWorkflow()">▶ Run Selected Steps</button>
-            <button id="btnCancelRebuild" type="button" class="btn btn-danger btn-sm hidden" onclick="cancelMaintenanceWorkflow()">✕ Cancel</button>
-          </div>
-        </div>
-
-        <p style="font-size:0.84rem; margin-bottom:10px;">Export a self-contained JSON backup after big scanning sessions (includes saved photos at your configured resolution, grades, stash, tombstones, music library, and Taste Profile).</p>
-        <div class="btn-row" style="margin-top:0; margin-bottom:8px;">
-          <button class="btn btn-secondary btn-sm" style="width:100%;" onclick="exportJSON()">⬇️ Export JSON</button>
-          <button class="btn btn-secondary btn-sm" style="width:100%;" onclick="document.getElementById('jsonRestoreInput').click()">⬆️ Restore JSON</button>
-        </div>
-        <button class="btn btn-secondary btn-sm" style="width:100%; margin-bottom:8px;" onclick="exportCSV()">📄 Export Stash as CSV</button>
-        <button type="button" class="btn btn-secondary btn-sm" style="width:100%; margin-bottom:12px;" onclick="openOnboardingWizard(0)">🧭 Re-run Setup Guide</button>
-        <input id="jsonRestoreInput" class="hidden-file" type="file" accept=".json" onchange="importJSON(this.files[0])" />
-
-        <div class="inline-guide" style="margin-bottom:10px;">
-          <strong>Workflow Tips:</strong>
-          <ol style="margin:6px 0 0; padding-left:18px;">
-            <li><strong>Up to 8 Photos + Auto-UPC:</strong> Snap Front → Back → Spine (or Vinyl Label A &amp; Label B + Extras), or toggle <strong>🔒 Factory Sealed</strong> for shrink-wrapped items, then tap <strong>🔍 Finish &amp; Search</strong>.</li>
-            <li><strong>Interactive Pile Scan:</strong> Snapping or uploading a shelf auto-analyzes immediately with 3072px ultra-high detail, rotated polygon highlights, and pinch-zoom.</li>
-            <li><strong>Currency-Aware Value Alerts:</strong> Non-USD prices are converted to approximate USD before triggering High-Value alerts.</li>
-            <li><strong>Safe Discogs Swaps &amp; Multi-Copy Support:</strong> Add Copy #2/#3 of the same release cleanly, or swap pressings safely with durable recovery.</li>
-          </ol>
-        </div>
-
-        <div class="legal-links-bar">
-          <a href="./privacy.html" target="_blank" rel="noopener">Privacy Policy</a>
-          <span>·</span>
-          <a href="./terms.html" target="_blank" rel="noopener">Terms of Service</a>
-        </div>
-      </div>
-    </details>
+    <!-- Symmetrical 3-Item Legal & Contact Footer Bar -->
+    <footer class="settings-footer-bar">
+      <a href="./privacy" target="_blank" rel="noopener">Privacy Policy</a>
+      <span aria-hidden="true">·</span>
+      <a href="./terms" target="_blank" rel="noopener">Terms of Service</a>
+      <span aria-hidden="true">·</span>
+      <a href="mailto:josh.rosploch@gmail.com">Contact</a>
+    </footer>
   </section>
 </main>
 
@@ -1105,7 +1043,7 @@
     <!-- Slide 0: Minimalist Welcome -->
     <div id="obSlide0" class="ob-slide">
       <img class="ob-hero-logo" src="logo/logo.svg" alt="Soft Spot" />
-      <div class="ob-kicker">VERSION 2.5.5</div>
+      <div class="ob-kicker">VERSION 2.6.0</div>
       <h2 class="ob-title">Physical Media Scanner &amp; Catalog</h2>
       <p class="ob-lead">
         Snap photos → verify the exact pressing → check real Discogs value &amp; personal taste → catalog straight to your Stash &amp; Discogs.
@@ -1118,9 +1056,9 @@
         <button type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="finishOnboardingWizard(true)">Skip to App</button>
       </div>
       <div class="legal-links-bar" style="margin-top:12px;">
-        <a href="./privacy.html" target="_blank" rel="noopener">Privacy Policy</a>
+        <a href="./privacy" target="_blank" rel="noopener">Privacy Policy</a>
         <span>·</span>
-        <a href="./terms.html" target="_blank" rel="noopener">Terms of Service</a>
+        <a href="./terms" target="_blank" rel="noopener">Terms of Service</a>
       </div>
     </div>
 
@@ -1249,7 +1187,7 @@
 
         <input id="obLibImportInput" class="hidden-file" type="file" accept=".zip,.csv,.tsv,.txt" multiple onchange="obImportMusicFiles(this.files); this.value='';" />
         <div class="ob-btn-stack">
-          <button id="obBtnUploadLib" type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="document.getElementById('obLibImportInput').click()">📂 Upload .zip / .csv File(s)</button>
+          <button id="obBtnUploadLib" type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="document.getElementById('obLibImportInput').click()">📂 Upload Music Library (.zip or .csv)</button>
           <button id="obBtnAutoDraft" type="button" class="btn btn-green btn-sm" style="width:100%;" onclick="obAutoDraftTaste()" disabled>🧠 Auto-Draft Profile</button>
         </div>
         <div id="obCsvStatus" class="ob-status-line"></div>
@@ -1280,9 +1218,99 @@
   </div>
 </div>
 
+<!-- Interactive 3-Slide "How to Scan" Quick Tutorial Modal -->
+<div id="scanTutorialModal" class="modal-backdrop hidden" onclick="if(event.target === this) closeScanTutorial()">
+  <div class="modal-box tutorial-box">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px;">
+      <span id="tutStepLabel" class="ob-step-label">HOW TO SCAN · 1 OF 3</span>
+      <button type="button" class="btn btn-secondary btn-sm" style="min-height:28px; padding:3px 10px;" onclick="closeScanTutorial()">✕ Close</button>
+    </div>
+    <div class="ob-progress-track" style="margin-bottom:14px;"><div id="tutProgressFill" class="ob-progress-fill" style="width:33.3%;"></div></div>
+
+    <div id="tutSlide0" class="tut-slide">
+      <div class="tut-icon">📼</div>
+      <h3 class="tut-title">1. Single Item Scan</h3>
+      <div class="ob-subcard">
+        <div class="ob-subcard-title">Snap Key Angles (Up to 8 Photos)</div>
+        <p class="ob-desc" style="margin:0;">Take crisp shots of <strong>Front</strong>, <strong>Back</strong>, and <strong>Spine</strong> (or <strong>Vinyl Labels A &amp; B</strong>) — live barcode scanning detects UPCs automatically in the viewfinder.</p>
+      </div>
+      <div class="ob-subcard">
+        <div class="ob-subcard-title">Special Copy Flags</div>
+        <p class="ob-desc" style="margin:0;">Toggle <strong>🔒 Factory Sealed</strong> for unopened shrink-wrapped items or <strong>✍️ Signed</strong> for autographed copies, then tap <strong>🔍 Search &amp; Verify</strong> to lock the exact pressing, Discogs value, and Taste Score.</p>
+      </div>
+    </div>
+
+    <div id="tutSlide1" class="tut-slide hidden">
+      <div class="tut-icon">📚</div>
+      <h3 class="tut-title">2. Pile / Shelf Scan</h3>
+      <div class="ob-subcard">
+        <div class="ob-subcard-title">1–4 Close-Up Shelf Sections</div>
+        <p class="ob-desc" style="margin:0;">Switch to <strong>📚 Pile / Shelf Scan</strong> and snap 1–4 close-up sections of a crate or thrift shelf — overlapping spines between shots are automatically deduplicated.</p>
+      </div>
+      <div class="ob-subcard">
+        <div class="ob-subcard-title">Pinch-Zoom &amp; Verify Standouts</div>
+        <p class="ob-desc" style="margin:0;">Pinch-zoom and tap numbered pins to spotlight high-taste matches, check Discogs prices across the shelf, and tap <strong>Verify This Item</strong> to jump straight into Single Item verification.</p>
+      </div>
+    </div>
+
+    <div id="tutSlide2" class="tut-slide hidden">
+      <div class="tut-icon">📥</div>
+      <h3 class="tut-title">3. Offline Queue &amp; Stash</h3>
+      <div class="ob-subcard">
+        <div class="ob-subcard-title">Weak Thrift-Store Signal?</div>
+        <p class="ob-desc" style="margin:0;">Snap your photos and tap <strong>📥 Save Now, Verify Later</strong> to queue them locally with barcodes and copy flags — zero network required.</p>
+      </div>
+      <div class="ob-subcard">
+        <div class="ob-subcard-title">Verify Later &amp; Auto-Sync</div>
+        <p class="ob-desc" style="margin:0;">Back on Wi-Fi, open <strong>Stash → ⏳ To Verify</strong> to verify queued items in seconds. Everything auto-syncs privately to your Google Drive.</p>
+      </div>
+    </div>
+
+    <div class="ob-nav-row" style="margin-top:14px;">
+      <button id="tutPrevBtn" type="button" class="btn btn-secondary btn-sm" onclick="stepScanTutorial(-1)" disabled>← Back</button>
+      <div class="tut-dots" aria-hidden="true">
+        <span class="tut-dot active" data-dot="0"></span>
+        <span class="tut-dot" data-dot="1"></span>
+        <span class="tut-dot" data-dot="2"></span>
+      </div>
+      <button id="tutNextBtn" type="button" class="btn btn-green btn-sm" onclick="stepScanTutorial(1)">Next →</button>
+    </div>
+  </div>
+</div>
+
+<!-- Danger Zone: Delete Everything & Start Fresh Confirmation Modal -->
+<div id="wipeAllModal" class="modal-backdrop hidden" onclick="if(event.target === this) closeWipeEverythingModal()">
+  <div class="modal-box" style="max-width:440px;">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px;">
+      <h3 style="margin:0; color:var(--red-text);">🗑️ Delete Everything &amp; Start Fresh</h3>
+      <button type="button" class="btn btn-secondary btn-sm" style="min-height:28px; padding:3px 10px;" onclick="closeWipeEverythingModal()">✕</button>
+    </div>
+    <p style="font-size:0.84rem; color:var(--text-body); margin-bottom:10px;">
+      This permanently deletes all data from this browser:
+    </p>
+    <ul style="font-size:0.8rem; color:var(--muted); margin:0 0 10px; padding-left:18px; line-height:1.5;">
+      <li>Every Stash item, saved photo, spine crop, grade &amp; note</li>
+      <li>All imported music libraries &amp; your Taste Profile</li>
+      <li>All local preferences, Gemini API key &amp; Discogs token</li>
+      <li id="wipeDriveScopeLine">Google Drive sync data (not currently signed in)</li>
+    </ul>
+    <p style="font-size:0.78rem; color:var(--muted); margin-bottom:10px;">
+      Your Discogs.com collection itself is <strong>never</strong> deleted. Export a JSON backup first if you want a copy.
+    </p>
+    <label class="inline-toggle-row" style="margin-bottom:12px; background:var(--well); padding:10px;">
+      <input id="chkConfirmWipeAll" type="checkbox" onchange="document.getElementById('btnConfirmWipeAll').disabled = !this.checked" />
+      <span style="font-size:0.8rem; color:var(--text);">I understand this permanently erases all local and cloud Soft Spot data and cannot be undone.</span>
+    </label>
+    <div class="btn-row" style="margin-top:0;">
+      <button type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="closeWipeEverythingModal()">Cancel</button>
+      <button id="btnConfirmWipeAll" type="button" class="btn btn-danger-solid btn-sm" style="width:100%;" onclick="confirmWipeEverything()" disabled>🗑️ Delete Everything</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast"></div>
 
-<script src="src/apis.js?v=2.5.5"></script>
-<script src="src/app.js?v=2.5.5"></script>
+<script src="src/apis.js?v=2.6.0"></script>
+<script src="src/app.js?v=2.6.0"></script>
 </body>
 </html>

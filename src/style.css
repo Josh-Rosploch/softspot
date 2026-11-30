@@ -1,3 +1,4 @@
+/* softspot-shell: 2.6.0 */
 :root {
   color-scheme: dark;
   --bg: #0a0a0a;
@@ -1727,6 +1728,122 @@ body.has-audio.has-status .toast { bottom: calc(212px + var(--safe-bottom)); }
   background: var(--well);
   padding: 10px 12px;
   border-radius: 0px;
+}
+
+/* Scan mode bar with subtle ? tutorial button */
+.scan-mode-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.scan-help-btn {
+  flex: 0 0 38px;
+  width: 38px;
+  background: var(--card);
+  color: var(--muted);
+  border: none;
+  border-radius: 0px;
+  font-size: 0.9rem;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.scan-help-btn:hover {
+  background: var(--card-2);
+  color: var(--text);
+}
+.scan-toggle-full {
+  grid-column: 1 / -1;
+}
+
+/* Danger Zone & solid red destructive button */
+.danger-zone-panel {
+  margin-top: 12px;
+  padding: 12px;
+  background: var(--well);
+  box-shadow: inset 3px 0 0 var(--red);
+  border-radius: 0px;
+}
+.danger-zone-title {
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: var(--red-text);
+  margin-bottom: 4px;
+}
+.btn-danger-solid {
+  width: 100%;
+  background: var(--red);
+  color: #ffffff;
+  font-weight: 800;
+  border-radius: 0px;
+}
+.btn-danger-solid:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+/* Symmetrical 3-item footer bar at bottom of Settings */
+.settings-footer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 14px 10px 6px;
+  margin-top: 4px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.settings-footer-bar a {
+  color: var(--muted);
+  text-decoration: none;
+  font-weight: 700;
+}
+.settings-footer-bar a:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+/* Interactive 3-slide How to Scan Tutorial Modal */
+.tutorial-box {
+  max-width: 440px;
+}
+.tut-slide {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tut-icon {
+  font-size: 1.8rem;
+  line-height: 1;
+}
+.tut-title {
+  margin: 0 0 2px;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--text);
+}
+.tut-dots {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.tut-dot {
+  width: 8px;
+  height: 8px;
+  background: var(--card-3);
+  border-radius: 0px;
+  transition: background 0.15s ease;
+}
+.tut-dot.active {
+  background: var(--text);
+}
+.badge-signed {
+  background: var(--purple-bg);
+  color: var(--purple-text);
 }
 
 details summary { cursor: pointer; font-weight: 700; font-size: 0.86rem; color: var(--text); }

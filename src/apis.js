@@ -1,3 +1,4 @@
+/* softspot-shell: 2.6.0 */
 (() => {
   'use strict';
 
@@ -173,14 +174,12 @@
     theme: 'dark',
     geminiKey: '',
     geminiModel: 'gemini-3.5-flash-lite',
-    geminiTier: 'free',
     autoPlayHighlight: true,
     autoDetective: true,
     autoGradeOnScan: false,
     autoCropPhotos: true,
     photoQuality: 'medium',
     preferredCameraId: '',
-    googleClientId: '',
     googleAutoSync: true,
     googleSyncSecrets: true,
     googleSyncSecretsUserSet: false,
@@ -219,7 +218,7 @@
     CC.cfg.googleSyncSecrets = true;
   }
 
-  // Cleanly strip legacy Ollama & Spotify OAuth keys so upgrades land cleanly on v2.5.5
+  // Cleanly strip legacy Ollama, Spotify OAuth & removed Billing Mode / custom Client ID keys
   delete CC.cfg.aiProvider;
   delete CC.cfg.ollamaUrl;
   delete CC.cfg.ollamaModel;
@@ -228,6 +227,9 @@
   delete CC.cfg.spotifyAccessToken;
   delete CC.cfg.spotifyRefreshToken;
   delete CC.cfg.spotifyExpiresAt;
+  delete CC.cfg.geminiTier;
+  delete CC.cfg.googleClientId;
+  try { localStorage.removeItem('cratecheck_gemini_usage_v1'); } catch (_) {}
 
   CC.persistCfg = (touchTimestamp = false) => {
     if (touchTimestamp) CC.cfg.cfgUpdatedAt = Date.now();
@@ -322,6 +324,22 @@
   });
 
   CC.esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  CC.safeExternalUrl = (rawUrl) => {
+    const s = String(rawUrl || '').trim();
+    if (!s) return '';
+    try {
+      const u = new URL(s, location.href);
+      if (u.protocol === 'http:' || u.protocol === 'https:') return u.href;
+    } catch (_) {}
+    return '';
+  };
+
+  let _lastMonotonicTs = 0;
+  CC.nextEditTime = (minTs = 0) => {
+    const base = Math.max(Date.now(), Number(minTs || 0) + 1, _lastMonotonicTs + 1);
+    _lastMonotonicTs = base;
+    return base;
+  };
   CC.foldText = (s) => String(s || '')
     .replace(/ı/g, 'i')
     .replace(/İ/g, 'I')
@@ -428,96 +446,8 @@
 
   let statusCb = () => {};
   let rateCb = () => {};
-  let geminiUsageCb = () => {};
   CC.setStatusCallback = (fn) => { statusCb = fn; };
   CC.setRateCallback = (fn) => { rateCb = fn; };
-  CC.setGeminiUsageCallback = (fn) => { geminiUsageCb = typeof fn === 'function' ? fn : () => {}; };
-
-  // ==================== GEMINI DAILY USAGE & COST TRACKER (PACIFIC TIME RESET) ====================
-  const GEMINI_USAGE_KEY = 'cratecheck_gemini_usage_v1';
-
-  function getPacificDateKey() {
-    try {
-      return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
-    } catch (_) {
-      return new Date().toISOString().slice(0, 10);
-    }
-  }
-
-  CC.getGeminiModelRates = (modelName = '') => {
-    const m = String(modelName || CC.cfg.geminiModel || '').toLowerCase();
-    if (m.includes('flash-lite') || m.includes('lite')) {
-      return { inPerM: 0.10, outPerM: 0.40, freeDailyLimit: 500 };
-    }
-    if (m.includes('pro') || m.includes('hydrogen')) {
-      return { inPerM: 1.25, outPerM: 10.00, freeDailyLimit: null };
-    }
-    if (m.includes('flash')) {
-      return { inPerM: 0.30, outPerM: 2.50, freeDailyLimit: null };
-    }
-    return { inPerM: 0.30, outPerM: 2.50, freeDailyLimit: null };
-  };
-
-  function emptyGeminiUsage(dateKey) {
-    return {
-      date: dateKey || getPacificDateKey(),
-      requests: 0,
-      inTokens: 0,
-      outTokens: 0,
-      totalTokens: 0,
-      estCostUsd: 0,
-      byModel: {}
-    };
-  }
-
-  CC.getGeminiUsageToday = () => {
-    const today = getPacificDateKey();
-    try {
-      const raw = JSON.parse(localStorage.getItem(GEMINI_USAGE_KEY) || 'null');
-      if (raw && raw.date === today) {
-        return {
-          date: today,
-          requests: Math.max(0, Number(raw.requests || 0) || 0),
-          inTokens: Math.max(0, Number(raw.inTokens || 0) || 0),
-          outTokens: Math.max(0, Number(raw.outTokens || 0) || 0),
-          totalTokens: Math.max(0, Number(raw.totalTokens || 0) || 0),
-          estCostUsd: Math.max(0, Number(raw.estCostUsd || 0) || 0),
-          byModel: (raw.byModel && typeof raw.byModel === 'object') ? raw.byModel : {}
-        };
-      }
-    } catch (_) {}
-    return emptyGeminiUsage(today);
-  };
-
-  CC.resetGeminiUsageToday = () => {
-    const fresh = emptyGeminiUsage(getPacificDateKey());
-    try { localStorage.setItem(GEMINI_USAGE_KEY, JSON.stringify(fresh)); } catch (_) {}
-    try { geminiUsageCb(fresh); } catch (_) {}
-    return fresh;
-  };
-
-  function recordGeminiUsage(modelName, usageMetadata) {
-    const cur = CC.getGeminiUsageToday();
-    const inTok = Math.max(0, Number(usageMetadata?.promptTokenCount || 0) || 0);
-    const candTok = Math.max(0, Number(usageMetadata?.candidatesTokenCount || 0) || 0);
-    const thoughtTok = Math.max(0, Number(usageMetadata?.thoughtsTokenCount || 0) || 0);
-    const outTok = candTok + thoughtTok;
-    const totTok = Math.max(inTok + outTok, Number(usageMetadata?.totalTokenCount || 0) || 0);
-    const rates = CC.getGeminiModelRates(modelName);
-    const deltaCost = (inTok / 1e6) * rates.inPerM + (outTok / 1e6) * rates.outPerM;
-
-    cur.requests += 1;
-    cur.inTokens += inTok;
-    cur.outTokens += outTok;
-    cur.totalTokens += totTok;
-    cur.estCostUsd = Number((cur.estCostUsd + deltaCost).toFixed(6));
-    const mKey = String(modelName || 'unknown');
-    cur.byModel[mKey] = (Number(cur.byModel[mKey] || 0) || 0) + 1;
-
-    try { localStorage.setItem(GEMINI_USAGE_KEY, JSON.stringify(cur)); } catch (_) {}
-    try { geminiUsageCb(cur); } catch (_) {}
-    return cur;
-  }
 
   // ==================== INDEXEDDB ====================
   let db = null;
@@ -537,16 +467,46 @@
     r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
   });
   CC.idbPut = (store, val) => new Promise((res, rej) => {
-    const r = db.transaction(store, 'readwrite').objectStore(store).put(val);
-    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    const tx = db.transaction(store, 'readwrite');
+    let outKey;
+    let reqErr = null;
+    tx.oncomplete = () => res(outKey);
+    tx.onerror = () => rej(reqErr || tx.error || new Error('IndexedDB put failed'));
+    tx.onabort = () => rej(reqErr || tx.error || new Error('IndexedDB put aborted'));
+    const r = tx.objectStore(store).put(val);
+    r.onsuccess = () => { outKey = r.result; };
+    r.onerror = () => { reqErr = r.error; };
   });
   CC.idbDelete = (store, key) => new Promise((res, rej) => {
-    const r = db.transaction(store, 'readwrite').objectStore(store).delete(key);
-    r.onsuccess = () => res(); r.onerror = () => rej(r.error);
+    const tx = db.transaction(store, 'readwrite');
+    let reqErr = null;
+    tx.oncomplete = () => res();
+    tx.onerror = () => rej(reqErr || tx.error || new Error('IndexedDB delete failed'));
+    tx.onabort = () => rej(reqErr || tx.error || new Error('IndexedDB delete aborted'));
+    const r = tx.objectStore(store).delete(key);
+    r.onerror = () => { reqErr = r.error; };
   });
   CC.idbGetAll = (store) => new Promise((res, rej) => {
     const r = db.transaction(store, 'readonly').objectStore(store).getAll();
     r.onsuccess = () => res(r.result || []); r.onerror = () => rej(r.error);
+  });
+
+  // Consistent single-transaction readonly snapshot helper (e.g., for Drive snapshot compaction)
+  CC.idbAtomicRead = (fn) => new Promise((resolve, reject) => {
+    const tx = db.transaction(['stash', 'meta'], 'readonly');
+    const stashStore = tx.objectStore('stash');
+    const metaStore = tx.objectStore('meta');
+    let resultVal;
+    let fnErr = null;
+    tx.oncomplete = () => resolve(resultVal);
+    tx.onerror = () => reject(fnErr || tx.error || new Error('IndexedDB read transaction failed'));
+    tx.onabort = () => reject(fnErr || tx.error || new Error('IndexedDB read transaction aborted'));
+    try {
+      resultVal = fn({ stashStore, metaStore, tx, setResult: (v) => { resultVal = v; } });
+    } catch (e) {
+      fnErr = e;
+      try { tx.abort(); } catch (_) {}
+    }
   });
 
   // Atomic multi-store IndexedDB transaction helper (e.g., persist stash record + cloud outbox together)
@@ -1087,307 +1047,321 @@
       }
     }
 
-    // Phase 2 (Fast Atomic Commit inside commit lock against LATEST local IndexedDB state!)
+    // Phase 2 (Single Atomic Read+Write Transaction inside commit lock against LATEST local IndexedDB state!)
     return withLocalCommitLock(async () => {
-      const rawLocalStash = await CC.idbGetAll('stash');
-      const existingAliases = await CC.getSyncIdAliases();
-      const outboxBefore = await CC.getCloudOutbox();
-
-      const preNormalized = rawLocalStash.map(it => (it.sync_id ? it : { ...it, sync_id: CC.generateSyncId() }));
-
-      // Step A: Automatically merge any existing verified duplicates by (discogs_account, discogs_id, discogs_instance_id)
-      const repair = CC.dedupeAndMergeStashRecords(preNormalized, existingAliases);
-      const localStash = repair.records;
-      const mergedAliases = repair.aliases;
-      const localIdsToDelete = [...repair.duplicateLocalIdsToDelete];
-      const repairedSyncIds = new Set(repair.repairedSurvivors.map(r => r.sync_id));
-
-      const claimedRemoteKeys = new Set();
-      const matchedLocalIds = new Set();
-      const toPutBySync = new Map();
-      repair.repairedSurvivors.forEach(s => toPutBySync.set(s.sync_id, s));
-
       let addedCount = 0;
       let movedCount = 0;
       let updatedCount = 0;
       let removedCount = 0;
       let ambiguousCount = 0;
-
-      // Pass 1: Exact match by (discogs_account, discogs_id, discogs_instance_id) — excluding folder ID!
-      for (const row of localStash) {
-        if (!row.discogs_id || !row.discogs_instance_id || !belongsToAccount(row)) continue;
-        const k = copyKey(row.discogs_id, row.discogs_instance_id);
-        const rem = remoteByKey.get(k);
-        if (!rem) continue;
-
-        claimedRemoteKeys.add(k);
-        if (row.id !== undefined) matchedLocalIds.add(row.id);
-
-        const prevFolder = String(row.discogs_folder_id || '');
-        const nextFolder = String(rem.discogs_folder_id || '1');
-        const changedFolder = prevFolder !== nextFolder;
-        const changedFields = [];
-        const next = { ...row };
-
-        if (next.discogs_account !== account) { next.discogs_account = account; changedFields.push('discogs_account'); }
-        if (String(next.discogs_folder_id || '') !== nextFolder) { next.discogs_folder_id = nextFolder; changedFields.push('discogs_folder_id'); }
-        if (!next.synced_to_discogs) { next.synced_to_discogs = true; changedFields.push('synced_to_discogs'); }
-        if (next.discogs_removed) { next.discogs_removed = false; next.discogs_removed_at = null; changedFields.push('discogs_removed', 'discogs_removed_at'); }
-        if (next.discogs_link_ambiguous) { next.discogs_link_ambiguous = false; next.discogs_ambiguous_candidates = null; changedFields.push('discogs_link_ambiguous'); }
-        if (Number(next.rating || 0) !== Number(rem.rating || 0)) { next.rating = Number(rem.rating || 0); changedFields.push('rating'); }
-        if (!next.master_id && rem.master_id) { next.master_id = rem.master_id; changedFields.push('master_id'); }
-        if (!next.discogs_thumb && rem.discogs_thumb) { next.discogs_thumb = rem.discogs_thumb; changedFields.push('discogs_thumb'); }
-        if (!next.thumb_data_url && rem.discogs_thumb) { next.thumb_data_url = rem.discogs_thumb; changedFields.push('thumb_data_url'); }
-        if ((!next.media_condition || next.media_condition === 'Not Graded') && rem.media_condition && rem.media_condition !== 'Not Graded') {
-          next.media_condition = rem.media_condition;
-          changedFields.push('media_condition');
-        }
-        if ((!next.sleeve_condition || next.sleeve_condition === 'Not Graded') && rem.sleeve_condition && rem.sleeve_condition !== 'Not Graded') {
-          next.sleeve_condition = rem.sleeve_condition;
-          changedFields.push('sleeve_condition');
-        }
-        if (!next.condition_note && rem.condition_note) {
-          next.condition_note = rem.condition_note;
-          changedFields.push('condition_note');
-        }
-        if (next.pending_folder_move && String(next.pending_folder_move.targetFolderId) === nextFolder) {
-          next.pending_folder_move = null;
-          changedFields.push('pending_folder_move');
-        }
-
-        if (changedFields.length > 0) {
-          next.discogs_folder_verified_at = syncedAt;
-          changedFields.push('discogs_folder_verified_at');
-          const stamped = CC.stampStashRevision(next, row, changedFields);
-          toPutBySync.set(stamped.sync_id, stamped);
-          if (changedFolder) movedCount++;
-          else updatedCount++;
-        } else if (repairedSyncIds.has(row.sync_id)) {
-          toPutBySync.set(row.sync_id, row);
-        }
-      }
-
-      // Pass 2: Legacy release-only local rows (synced_to_discogs without discogs_instance_id)
-      const ambiguousRelIds = new Set();
-      for (const row of localStash) {
-        if (row.id !== undefined && matchedLocalIds.has(row.id)) continue;
-        if (!row.synced_to_discogs || !row.discogs_id || row.discogs_instance_id || !belongsToAccount(row)) continue;
-
-        const unclaimed = (remoteByRel.get(Number(row.discogs_id)) || [])
-          .filter(c => !claimedRemoteKeys.has(copyKey(c.discogs_id, c.discogs_instance_id)));
-
-        if (unclaimed.length === 1) {
-          const rem = unclaimed[0];
-          const k = copyKey(rem.discogs_id, rem.discogs_instance_id);
-          claimedRemoteKeys.add(k);
-          if (row.id !== undefined) matchedLocalIds.add(row.id);
-          const prevFolder = String(row.discogs_folder_id || '');
-          const nextFolder = String(rem.discogs_folder_id || '1');
-          const next = {
-            ...row,
-            discogs_account: account,
-            discogs_instance_id: rem.discogs_instance_id,
-            discogs_folder_id: nextFolder,
-            discogs_folder_verified_at: syncedAt,
-            synced_to_discogs: true,
-            discogs_removed: false,
-            discogs_removed_at: null,
-            discogs_link_ambiguous: false,
-            discogs_ambiguous_candidates: null,
-            rating: Number(rem.rating || row.rating || 0)
-          };
-          const stamped = CC.stampStashRevision(next, row, [
-            'discogs_account', 'discogs_instance_id', 'discogs_folder_id',
-            'discogs_folder_verified_at', 'synced_to_discogs', 'discogs_removed',
-            'discogs_removed_at', 'discogs_link_ambiguous', 'rating'
-          ]);
-          toPutBySync.set(stamped.sync_id, stamped);
-          if (prevFolder && prevFolder !== nextFolder) movedCount++;
-          else updatedCount++;
-        } else if (unclaimed.length > 1) {
-          if (row.id !== undefined) matchedLocalIds.add(row.id);
-          ambiguousRelIds.add(Number(row.discogs_id));
-          const candidates = unclaimed.map(c => ({
-            instance_id: c.discogs_instance_id,
-            folder_id: String(c.discogs_folder_id || '1'),
-            rating: Number(c.rating || 0)
-          }));
-          const next = {
-            ...row,
-            discogs_account: account,
-            discogs_link_ambiguous: true,
-            discogs_ambiguous_candidates: candidates
-          };
-          const stamped = CC.stampStashRevision(next, row, ['discogs_account', 'discogs_link_ambiguous']);
-          toPutBySync.set(stamped.sync_id, stamped);
-          ambiguousCount++;
-        }
-      }
-
-      // Pass 3: New Discogs copies -> create distinct Stash rows
-      for (const rem of copies) {
-        const k = copyKey(rem.discogs_id, rem.discogs_instance_id);
-        if (claimedRemoteKeys.has(k)) continue;
-        if (ambiguousRelIds.has(Number(rem.discogs_id))) continue;
-
-        const fresh = CC.stampStashRevision({
-          sync_id: CC.generateSyncId(),
-          discogs_account: account,
-          discogs_id: rem.discogs_id,
-          discogs_instance_id: rem.discogs_instance_id,
-          discogs_folder_id: String(rem.discogs_folder_id || '1'),
-          discogs_folder_verified_at: syncedAt,
-          master_id: rem.master_id || null,
-          title: rem.title,
-          artist: rem.artist,
-          catno: rem.catno || '',
-          format: rem.format || 'Vinyl',
-          year: rem.year || '',
-          label: rem.label || '',
-          country: '',
-          genres: rem.genres || [],
-          media_condition: rem.media_condition || 'Not Graded',
-          sleeve_condition: rem.sleeve_condition || 'Not Graded',
-          condition_note: rem.condition_note || '',
-          rating: Number(rem.rating || 0),
-          thumbs: [],
-          thumb_data_url: rem.discogs_thumb || '',
-          spine_thumb_url: '',
-          spine_source_url: '',
-          spine_flipped: false,
-          discogs_thumb: rem.discogs_thumb || '',
-          discogs_url: rem.discogs_url || `https://www.discogs.com/release/${rem.discogs_id}`,
-          synced_to_discogs: true,
-          discogs_removed: false,
-          discogs_removed_at: null,
-          pending_discogs_sync: false,
-          pending_field_sync: false,
-          pending_delete_old: null,
-          is_high_value: false,
-          is_scarce: false,
-          est_price: null,
-          est_currency: 'USD',
-          est_usd: null,
-          lowest_price: null,
-          lowest_currency: 'USD',
-          vg_plus_price: null,
-          vg_plus_currency: 'USD',
-          num_for_sale: null,
-          have: 0,
-          want: 0,
-          tracklist: [],
-          pressing_notes: '',
-          discogs_details_synced_at: 0,
-          taste_score: null,
-          taste_verdict: null,
-          taste_summary: '',
-          context_note: '',
-          notable_songs: [],
-          litmus_track: '',
-          litmus_artist: '',
-          created_at: rem.date_added || syncedAt,
-          updated_at: syncedAt
-        }, null);
-        toPutBySync.set(fresh.sync_id, fresh);
-        addedCount++;
-      }
-
-      // Pass 4: Missing previously-linked copies of the SAME account -> use pre-checked live result
-      for (const row of localStash) {
-        if (row.id !== undefined && matchedLocalIds.has(row.id)) continue;
-        if (!row.synced_to_discogs || !row.discogs_id || !belongsToAccount(row)) continue;
-
-        const ck = `${Number(row.discogs_id)}:${row.discogs_instance_id ? Number(row.discogs_instance_id) : 'none'}`;
-        let confirmedMissing = !confirmMissingOnline;
-        if (confirmMissingOnline) {
-          const chk = liveMissingCheck.get(ck);
-          if (chk?.status === 'present' && chk.folderId) {
-            const nextFolder = chk.folderId;
-            const next = {
-              ...row,
-              discogs_account: account,
-              discogs_folder_id: nextFolder,
-              discogs_folder_verified_at: syncedAt,
-              discogs_removed: false,
-              discogs_removed_at: null
-            };
-            const stamped = CC.stampStashRevision(next, row, ['discogs_account', 'discogs_folder_id', 'discogs_folder_verified_at', 'discogs_removed', 'discogs_removed_at']);
-            toPutBySync.set(stamped.sync_id, stamped);
-            if (String(row.discogs_folder_id || '') !== nextFolder) movedCount++;
-            continue;
-          }
-          confirmedMissing = chk?.status === 'missing';
-        }
-
-        if (confirmedMissing) {
-          const next = {
-            ...row,
-            discogs_account: account,
-            synced_to_discogs: false,
-            discogs_removed: true,
-            discogs_removed_at: syncedAt,
-            discogs_folder_verified_at: syncedAt,
-            discogs_instance_id: null,
-            discogs_folder_id: null,
-            pending_folder_move: null
-          };
-          const stamped = CC.stampStashRevision(next, row, [
-            'discogs_account', 'synced_to_discogs', 'discogs_removed', 'discogs_removed_at',
-            'discogs_folder_verified_at', 'discogs_instance_id', 'discogs_folder_id', 'pending_folder_move'
-          ]);
-          toPutBySync.set(stamped.sync_id, stamped);
-          removedCount++;
-        }
-      }
-
-      const toPut = Array.from(toPutBySync.values());
-      const ops = [];
-      for (const [retiredSid, entry] of Object.entries(repair.newAliases)) {
-        ops.push({
-          type: 'retire_sync_id',
-          retired_sync_id: retiredSid,
-          target_sync_id: entry.targetSyncId,
-          copy_key: entry.copyKey,
-          retired_at: entry.retiredAt,
-          rev: entry.rev
-        });
-      }
-      toPut.forEach(rec => {
-        const c = { ...rec };
-        delete c.id;
-        ops.push({ type: 'upsert_stash', sync_id: rec.sync_id, record: c });
-      });
-      if (syncResult.collectionIndex) {
-        ops.push({ type: 'discogs_index', index: syncResult.collectionIndex });
-      }
-
+      let mergedDuplicateCount = 0;
+      let discogsCopyCount = 0;
       let nextQueueLen = null;
+
       await CC.idbAtomicWrite(({ stashStore, metaStore }) => {
-        for (const delId of localIdsToDelete) stashStore.delete(delId);
-        for (const rec of toPut) stashStore.put(rec);
-        if (Object.keys(repair.newAliases).length > 0) {
-          metaStore.put({ key: SYNC_ID_ALIASES_KEY, value: mergedAliases });
-        }
-        if (syncResult.collectionIndex) {
-          metaStore.put({ key: 'discogs_collection_index', value: syncResult.collectionIndex });
-        }
-        if (ops.length > 0) {
-          const outReq = metaStore.get(CLOUD_OUTBOX_KEY);
-          outReq.onsuccess = () => {
-            const liveQ = Array.isArray(outReq.result?.value?.queue) ? outReq.result.value.queue.slice() : [];
-            liveQ.push({
-              batchId: CC.newBatchId(),
-              accountEmail: CC.cfg.googleBoundEmail || CC.cfg.googleEmail || '',
-              createdAt: syncedAt,
-              deviceId: CC.getDeviceId(),
-              status: 'queued',
-              ops
+        const allReq = stashStore.getAll();
+        allReq.onsuccess = () => {
+          const rawLocalStash = Array.isArray(allReq.result) ? allReq.result : [];
+          readMetaInTx(metaStore, [SYNC_ID_ALIASES_KEY, CLOUD_OUTBOX_KEY], (m) => {
+            const existingAliases = m[SYNC_ID_ALIASES_KEY] || {};
+            const liveQBefore = Array.isArray(m[CLOUD_OUTBOX_KEY]?.queue) ? m[CLOUD_OUTBOX_KEY].queue.slice() : [];
+
+            const preNormalized = rawLocalStash.map(it => (it.sync_id ? it : { ...it, sync_id: CC.generateSyncId() }));
+
+            // Step A: Automatically merge any existing verified duplicates by (discogs_account, discogs_id, discogs_instance_id)
+            const repair = CC.dedupeAndMergeStashRecords(preNormalized, existingAliases);
+            const localStash = repair.records;
+            const mergedAliases = repair.aliases;
+            const localIdsToDelete = [...repair.duplicateLocalIdsToDelete];
+            const repairedSyncIds = new Set(repair.repairedSurvivors.map(r => r.sync_id));
+            mergedDuplicateCount = repair.mergedDuplicateCount;
+
+            const claimedRemoteKeys = new Set();
+            const matchedLocalIds = new Set();
+            const toPutBySync = new Map();
+            repair.repairedSurvivors.forEach(s => toPutBySync.set(s.sync_id, s));
+
+            // Pass 1: Exact match by (discogs_account, discogs_id, discogs_instance_id) — excluding folder ID!
+            for (const row of localStash) {
+              if (!row.discogs_id || !row.discogs_instance_id || !belongsToAccount(row)) continue;
+              const k = copyKey(row.discogs_id, row.discogs_instance_id);
+              const rem = remoteByKey.get(k);
+              if (!rem) continue;
+
+              claimedRemoteKeys.add(k);
+              if (row.id !== undefined) matchedLocalIds.add(row.id);
+
+              const prevFolder = String(row.discogs_folder_id || '');
+              const nextFolder = String(rem.discogs_folder_id || '1');
+              const changedFolder = prevFolder !== nextFolder;
+              const changedFields = [];
+              const next = { ...row };
+
+              if (next.discogs_account !== account) { next.discogs_account = account; changedFields.push('discogs_account'); }
+              if (String(next.discogs_folder_id || '') !== nextFolder) { next.discogs_folder_id = nextFolder; changedFields.push('discogs_folder_id'); }
+              if (!next.synced_to_discogs) { next.synced_to_discogs = true; changedFields.push('synced_to_discogs'); }
+              if (next.discogs_removed) { next.discogs_removed = false; next.discogs_removed_at = null; changedFields.push('discogs_removed', 'discogs_removed_at'); }
+              if (next.discogs_link_ambiguous) { next.discogs_link_ambiguous = false; next.discogs_ambiguous_candidates = null; changedFields.push('discogs_link_ambiguous'); }
+              if (Number(next.rating || 0) !== Number(rem.rating || 0)) { next.rating = Number(rem.rating || 0); changedFields.push('rating'); }
+              if (!next.master_id && rem.master_id) { next.master_id = rem.master_id; changedFields.push('master_id'); }
+              if (!next.discogs_thumb && rem.discogs_thumb) { next.discogs_thumb = rem.discogs_thumb; changedFields.push('discogs_thumb'); }
+              if (!next.thumb_data_url && rem.discogs_thumb) { next.thumb_data_url = rem.discogs_thumb; changedFields.push('thumb_data_url'); }
+              if ((!next.media_condition || next.media_condition === 'Not Graded') && rem.media_condition && rem.media_condition !== 'Not Graded') {
+                next.media_condition = rem.media_condition;
+                changedFields.push('media_condition');
+              }
+              if ((!next.sleeve_condition || next.sleeve_condition === 'Not Graded') && rem.sleeve_condition && rem.sleeve_condition !== 'Not Graded') {
+                next.sleeve_condition = rem.sleeve_condition;
+                changedFields.push('sleeve_condition');
+              }
+              if (!next.condition_note && rem.condition_note) {
+                next.condition_note = rem.condition_note;
+                changedFields.push('condition_note');
+              }
+              if (next.pending_folder_move && String(next.pending_folder_move.targetFolderId) === nextFolder) {
+                next.pending_folder_move = null;
+                changedFields.push('pending_folder_move');
+              }
+
+              if (changedFields.length > 0) {
+                next.discogs_folder_verified_at = syncedAt;
+                changedFields.push('discogs_folder_verified_at');
+                const stamped = CC.stampStashRevision(next, row, changedFields);
+                toPutBySync.set(stamped.sync_id, stamped);
+                if (changedFolder) movedCount++;
+                else updatedCount++;
+              } else if (repairedSyncIds.has(row.sync_id)) {
+                toPutBySync.set(row.sync_id, row);
+              }
+            }
+
+            // Pass 2: Legacy release-only local rows (synced_to_discogs without discogs_instance_id)
+            const ambiguousRelIds = new Set();
+            for (const row of localStash) {
+              if (row.id !== undefined && matchedLocalIds.has(row.id)) continue;
+              if (!row.synced_to_discogs || !row.discogs_id || row.discogs_instance_id || !belongsToAccount(row)) continue;
+
+              const unclaimed = (remoteByRel.get(Number(row.discogs_id)) || [])
+                .filter(c => !claimedRemoteKeys.has(copyKey(c.discogs_id, c.discogs_instance_id)));
+
+              if (unclaimed.length === 1) {
+                const rem = unclaimed[0];
+                const k = copyKey(rem.discogs_id, rem.discogs_instance_id);
+                claimedRemoteKeys.add(k);
+                if (row.id !== undefined) matchedLocalIds.add(row.id);
+                const prevFolder = String(row.discogs_folder_id || '');
+                const nextFolder = String(rem.discogs_folder_id || '1');
+                const next = {
+                  ...row,
+                  discogs_account: account,
+                  discogs_instance_id: rem.discogs_instance_id,
+                  discogs_folder_id: nextFolder,
+                  discogs_folder_verified_at: syncedAt,
+                  synced_to_discogs: true,
+                  discogs_removed: false,
+                  discogs_removed_at: null,
+                  discogs_link_ambiguous: false,
+                  discogs_ambiguous_candidates: null,
+                  rating: Number(rem.rating || row.rating || 0)
+                };
+                const stamped = CC.stampStashRevision(next, row, [
+                  'discogs_account', 'discogs_instance_id', 'discogs_folder_id',
+                  'discogs_folder_verified_at', 'synced_to_discogs', 'discogs_removed',
+                  'discogs_removed_at', 'discogs_link_ambiguous', 'rating'
+                ]);
+                toPutBySync.set(stamped.sync_id, stamped);
+                if (prevFolder && prevFolder !== nextFolder) movedCount++;
+                else updatedCount++;
+              } else if (unclaimed.length > 1) {
+                if (row.id !== undefined) matchedLocalIds.add(row.id);
+                ambiguousRelIds.add(Number(row.discogs_id));
+                const candidates = unclaimed.map(c => ({
+                  instance_id: c.discogs_instance_id,
+                  folder_id: String(c.discogs_folder_id || '1'),
+                  rating: Number(c.rating || 0)
+                }));
+                const next = {
+                  ...row,
+                  discogs_account: account,
+                  discogs_link_ambiguous: true,
+                  discogs_ambiguous_candidates: candidates
+                };
+                const stamped = CC.stampStashRevision(next, row, ['discogs_account', 'discogs_link_ambiguous']);
+                toPutBySync.set(stamped.sync_id, stamped);
+                ambiguousCount++;
+              }
+            }
+
+            // Pass 3: New Discogs copies -> create distinct Stash rows
+            for (const rem of copies) {
+              const k = copyKey(rem.discogs_id, rem.discogs_instance_id);
+              if (claimedRemoteKeys.has(k)) continue;
+              if (ambiguousRelIds.has(Number(rem.discogs_id))) continue;
+
+              const fresh = CC.stampStashRevision({
+                sync_id: CC.generateSyncId(),
+                discogs_account: account,
+                discogs_id: rem.discogs_id,
+                discogs_instance_id: rem.discogs_instance_id,
+                discogs_folder_id: String(rem.discogs_folder_id || '1'),
+                discogs_folder_verified_at: syncedAt,
+                master_id: rem.master_id || null,
+                title: rem.title,
+                artist: rem.artist,
+                catno: rem.catno || '',
+                format: rem.format || 'Vinyl',
+                year: rem.year || '',
+                label: rem.label || '',
+                country: '',
+                genres: rem.genres || [],
+                media_condition: rem.media_condition || 'Not Graded',
+                sleeve_condition: rem.sleeve_condition || 'Not Graded',
+                condition_note: rem.condition_note || '',
+                rating: Number(rem.rating || 0),
+                thumbs: [],
+                thumb_data_url: rem.discogs_thumb || '',
+                spine_thumb_url: '',
+                spine_source_url: '',
+                spine_flipped: false,
+                discogs_thumb: rem.discogs_thumb || '',
+                discogs_url: rem.discogs_url || `https://www.discogs.com/release/${rem.discogs_id}`,
+                synced_to_discogs: true,
+                discogs_removed: false,
+                discogs_removed_at: null,
+                pending_discogs_sync: false,
+                pending_field_sync: false,
+                pending_delete_old: null,
+                is_high_value: false,
+                is_scarce: false,
+                is_signed: false,
+                est_price: null,
+                est_currency: 'USD',
+                est_usd: null,
+                lowest_price: null,
+                lowest_currency: 'USD',
+                vg_plus_price: null,
+                vg_plus_currency: 'USD',
+                num_for_sale: null,
+                have: 0,
+                want: 0,
+                tracklist: [],
+                pressing_notes: '',
+                discogs_details_synced_at: 0,
+                taste_score: null,
+                taste_verdict: null,
+                taste_summary: '',
+                context_note: '',
+                notable_songs: [],
+                litmus_track: '',
+                litmus_artist: '',
+                created_at: rem.date_added || syncedAt,
+                updated_at: syncedAt
+              }, null);
+              toPutBySync.set(fresh.sync_id, fresh);
+              addedCount++;
+            }
+
+            // Pass 4: Missing previously-linked copies of the SAME account -> use pre-checked live result
+            for (const row of localStash) {
+              if (row.id !== undefined && matchedLocalIds.has(row.id)) continue;
+              if (!row.synced_to_discogs || !row.discogs_id || !belongsToAccount(row)) continue;
+
+              const ck = `${Number(row.discogs_id)}:${row.discogs_instance_id ? Number(row.discogs_instance_id) : 'none'}`;
+              let confirmedMissing = !confirmMissingOnline;
+              if (confirmMissingOnline) {
+                const chk = liveMissingCheck.get(ck);
+                if (chk?.status === 'present' && chk.folderId) {
+                  const nextFolder = chk.folderId;
+                  const next = {
+                    ...row,
+                    discogs_account: account,
+                    discogs_folder_id: nextFolder,
+                    discogs_folder_verified_at: syncedAt,
+                    discogs_removed: false,
+                    discogs_removed_at: null
+                  };
+                  const stamped = CC.stampStashRevision(next, row, ['discogs_account', 'discogs_folder_id', 'discogs_folder_verified_at', 'discogs_removed', 'discogs_removed_at']);
+                  toPutBySync.set(stamped.sync_id, stamped);
+                  if (String(row.discogs_folder_id || '') !== nextFolder) movedCount++;
+                  continue;
+                }
+                confirmedMissing = chk?.status === 'missing';
+              }
+
+              if (confirmedMissing) {
+                const next = {
+                  ...row,
+                  discogs_account: account,
+                  synced_to_discogs: false,
+                  discogs_removed: true,
+                  discogs_removed_at: syncedAt,
+                  discogs_folder_verified_at: syncedAt,
+                  discogs_instance_id: null,
+                  discogs_folder_id: null,
+                  pending_folder_move: null
+                };
+                const stamped = CC.stampStashRevision(next, row, [
+                  'discogs_account', 'synced_to_discogs', 'discogs_removed', 'discogs_removed_at',
+                  'discogs_folder_verified_at', 'discogs_instance_id', 'discogs_folder_id', 'pending_folder_move'
+                ]);
+                toPutBySync.set(stamped.sync_id, stamped);
+                removedCount++;
+              }
+            }
+
+            const toPut = Array.from(toPutBySync.values());
+            const ops = [];
+            for (const [retiredSid, entry] of Object.entries(repair.newAliases)) {
+              ops.push({
+                type: 'retire_sync_id',
+                retired_sync_id: retiredSid,
+                target_sync_id: entry.targetSyncId,
+                copy_key: entry.copyKey,
+                retired_at: entry.retiredAt,
+                rev: entry.rev
+              });
+            }
+            toPut.forEach(rec => {
+              const c = { ...rec };
+              delete c.id;
+              ops.push({ type: 'upsert_stash', sync_id: rec.sync_id, record: c });
             });
-            metaStore.put({ key: CLOUD_OUTBOX_KEY, value: { queue: liveQ } });
-            nextQueueLen = liveQ.length;
-          };
-        }
+            if (syncResult.collectionIndex) {
+              ops.push({ type: 'discogs_index', index: syncResult.collectionIndex });
+            }
+
+            const delIdSet = new Set(localIdsToDelete);
+            for (const delId of localIdsToDelete) stashStore.delete(delId);
+            for (const rec of toPut) stashStore.put(rec);
+            if (Object.keys(repair.newAliases).length > 0) {
+              metaStore.put({ key: SYNC_ID_ALIASES_KEY, value: mergedAliases });
+            }
+            if (syncResult.collectionIndex) {
+              metaStore.put({ key: 'discogs_collection_index', value: syncResult.collectionIndex });
+            }
+            if (ops.length > 0) {
+              liveQBefore.push({
+                batchId: CC.newBatchId(),
+                accountEmail: CC.cfg.googleBoundEmail || CC.cfg.googleEmail || '',
+                createdAt: syncedAt,
+                deviceId: CC.getDeviceId(),
+                status: 'queued',
+                ops
+              });
+              metaStore.put({ key: CLOUD_OUTBOX_KEY, value: { queue: liveQBefore } });
+              nextQueueLen = liveQBefore.length;
+            }
+
+            // Compute final Discogs copy count from the merged in-tx state
+            const finalBySid = new Map();
+            localStash.forEach(r => { if (r.id === undefined || !delIdSet.has(r.id)) finalBySid.set(r.sync_id, r); });
+            toPut.forEach(r => finalBySid.set(r.sync_id, r));
+            discogsCopyCount = Array.from(finalBySid.values())
+              .filter(x => x.synced_to_discogs && !x.discogs_removed && x.discogs_id && x.discogs_instance_id).length;
+          });
+        };
       });
+
       if (nextQueueLen !== null) CC.setPendingCloudChanges(nextQueueLen);
 
       CC.cfg.discogsFolders = syncResult.folders;
@@ -1396,9 +1370,6 @@
         CC.cfg.discogsFolderId = '1';
       }
       CC.persistCfg();
-
-      const finalStash = await CC.idbGetAll('stash');
-      const discogsCopyCount = finalStash.filter(x => x.synced_to_discogs && !x.discogs_removed && x.discogs_id && x.discogs_instance_id).length;
 
       return {
         account,
@@ -1409,9 +1380,9 @@
         updatedCount,
         removedCount,
         ambiguousCount,
-        mergedDuplicateCount: repair.mergedDuplicateCount,
+        mergedDuplicateCount,
         discogsCopyCount,
-        repairSummary: CC.formatDuplicateRepairSummary(repair.mergedDuplicateCount, discogsCopyCount),
+        repairSummary: CC.formatDuplicateRepairSummary(mergedDuplicateCount, discogsCopyCount),
         totalCopies: copies.length,
         syncedAt
       };
@@ -2038,6 +2009,18 @@
   }
   CC.cleanJsonText = cleanJsonText;
 
+  function parseRetryAfterSec(headerVal) {
+    if (!headerVal) return 0;
+    const num = Number(headerVal);
+    if (Number.isFinite(num) && num > 0) return Math.min(120, Math.ceil(num));
+    const dt = Date.parse(headerVal);
+    if (Number.isFinite(dt)) {
+      const diff = Math.ceil((dt - Date.now()) / 1000);
+      if (diff > 0) return Math.min(120, diff);
+    }
+    return 0;
+  }
+
   async function runGeminiRequest(parts, thinkingLevel, opts = {}) {
     const {
       expectJSON = true,
@@ -2045,7 +2028,8 @@
       maxOutputTokens = null,
       mediaResolution = null,
       expectedRootType = 'object',
-      validate = null
+      validate = null,
+      timeoutMs = 60000
     } = opts;
     if (!CC.cfg.geminiKey?.trim()) throw new Error('Add your Gemini API Key in Settings');
     const model = (CC.cfg.geminiModel || 'gemini-3.5-flash-lite').trim();
@@ -2053,9 +2037,9 @@
 
     const ctrl = new AbortController();
     activeAiCtrl = ctrl;
-    const signal = ctrl.signal;
+    const outerSignal = ctrl.signal;
 
-    const send = (useThinking, resMode) => {
+    const send = async (useThinking, resMode) => {
       const genCfg = { temperature: 0.1 };
       if (expectJSON) genCfg.responseMimeType = 'application/json';
       if (maxOutputTokens) genCfg.maxOutputTokens = maxOutputTokens;
@@ -2073,22 +2057,47 @@
         genCfg.mediaResolution = mediaResolution;
       }
 
-      return fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contents: [{ parts: reqParts }], generationConfig: genCfg }),
-        signal
-      });
+      const attemptCtrl = new AbortController();
+      let timedOut = false;
+      const onOuterAbort = () => attemptCtrl.abort();
+      if (outerSignal.aborted) attemptCtrl.abort();
+      else outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+      const timer = setTimeout(() => {
+        timedOut = true;
+        attemptCtrl.abort();
+      }, timeoutMs);
+
+      try {
+        return await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ parts: reqParts }], generationConfig: genCfg }),
+          signal: attemptCtrl.signal
+        });
+      } catch (err) {
+        if (timedOut && !outerSignal.aborted) {
+          const te = new Error(`Gemini request timed out after ${Math.round(timeoutMs / 1000)}s`);
+          te.code = 'GEMINI_TIMEOUT';
+          throw te;
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+        outerSignal.removeEventListener('abort', onOuterAbort);
+      }
     };
 
     const isUltra = mediaResolution === 'MEDIA_RESOLUTION_ULTRA_HIGH';
+    const MAX_TRANSIENT_RETRIES = 4;
+    const MAX_429_RETRIES = 3;
+    const BACKOFF_429_SECS = [15, 30, 60];
 
-    let attempt = 0;
+    let transientRetries = 0;
+    let rateRetries = 0;
     let jsonRetry = 0;
     try {
       while (true) {
-        if (signal.aborted) throw new DOMException('Cancelled by user', 'AbortError');
-        attempt++;
+        if (outerSignal.aborted) throw new DOMException('Cancelled by user', 'AbortError');
         let res = null;
         try {
           if (isUltra) {
@@ -2107,18 +2116,50 @@
             if (res.status === 400 && thinkingLevel) res = await send(false, 'none');
           }
         } catch (netErr) {
-          if (netErr.name === 'AbortError' || signal.aborted) throw new DOMException('Cancelled by user', 'AbortError');
-          for (let sec = 5; sec >= 1; sec--) {
-            statusCb(`${retryLabel}: connection hiccup — retrying in ${sec}s (try #${attempt + 1})...`, true, { cancellable: true });
-            await CC.sleep(1000, signal);
+          if (outerSignal.aborted || (netErr?.name === 'AbortError' && netErr?.code !== 'GEMINI_TIMEOUT')) {
+            throw new DOMException('Cancelled by user', 'AbortError');
+          }
+          if (transientRetries >= MAX_TRANSIENT_RETRIES) {
+            throw new Error(`${retryLabel}: ${netErr?.message || 'Network error'} after ${MAX_TRANSIENT_RETRIES} retries`);
+          }
+          transientRetries++;
+          const waitSec = 5;
+          for (let sec = waitSec; sec >= 1; sec--) {
+            const reason = netErr?.code === 'GEMINI_TIMEOUT' ? 'timed out' : 'connection hiccup';
+            statusCb(`${retryLabel}: ${reason} — retrying in ${sec}s (${transientRetries}/${MAX_TRANSIENT_RETRIES})...`, true, { cancellable: true });
+            await CC.sleep(1000, outerSignal);
+          }
+          continue;
+        }
+
+        if (res.status === 429) {
+          if (rateRetries >= MAX_429_RETRIES) {
+            const t = await res.text().catch(() => '');
+            const e = new Error(`Gemini rate limit (HTTP 429) exceeded after ${MAX_429_RETRIES} waits. ${t.slice(0, 120)}`);
+            e.status = 429;
+            e.code = 'GEMINI_RATE_LIMIT';
+            throw e;
+          }
+          const hdrSec = parseRetryAfterSec(res.headers?.get?.('Retry-After'));
+          const waitSec = hdrSec || BACKOFF_429_SECS[rateRetries] || 60;
+          rateRetries++;
+          for (let sec = waitSec; sec >= 1; sec--) {
+            statusCb(`${retryLabel}: Gemini rate limit (429) — waiting ${sec}s (${rateRetries}/${MAX_429_RETRIES})...`, true, { cancellable: true });
+            await CC.sleep(1000, outerSignal);
           }
           continue;
         }
 
         if ([500, 502, 503, 504].includes(res.status)) {
+          if (transientRetries >= MAX_TRANSIENT_RETRIES) {
+            const e = new Error(`${retryLabel} busy (HTTP ${res.status}) after ${MAX_TRANSIENT_RETRIES} retries`);
+            e.status = res.status;
+            throw e;
+          }
+          transientRetries++;
           for (let sec = 5; sec >= 1; sec--) {
-            statusCb(`${retryLabel} busy (HTTP ${res.status}) — retrying in ${sec}s (try #${attempt + 1})...`, true, { cancellable: true });
-            await CC.sleep(1000, signal);
+            statusCb(`${retryLabel} busy (HTTP ${res.status}) — retrying in ${sec}s (${transientRetries}/${MAX_TRANSIENT_RETRIES})...`, true, { cancellable: true });
+            await CC.sleep(1000, outerSignal);
           }
           continue;
         }
@@ -2131,11 +2172,22 @@
         }
 
         const data = await res.json();
-        recordGeminiUsage(model, data?.usageMetadata);
+        const blockReason = data?.promptFeedback?.blockReason;
+        if (blockReason && blockReason !== 'BLOCK_REASON_UNSPECIFIED') {
+          const e = new Error(`Gemini blocked this request (${blockReason})`);
+          e.code = 'GEMINI_BLOCKED';
+          throw e;
+        }
+        const finishReason = data.candidates?.[0]?.finishReason || '';
+        if (['SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII'].includes(finishReason)) {
+          const e = new Error(`Gemini blocked the response (${finishReason})`);
+          e.code = 'GEMINI_BLOCKED';
+          throw e;
+        }
+
         const raw = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
         if (!expectJSON) return raw.trim();
 
-        const finishReason = data.candidates?.[0]?.finishReason || '';
         let parseErr = null;
         if (finishReason === 'MAX_TOKENS') {
           parseErr = new Error('AI JSON response truncated (MAX_TOKENS)');
@@ -2151,7 +2203,7 @@
         if (parseErr && parseErr.code === 'AI_JSON_PARSE' && jsonRetry < 2) {
           jsonRetry++;
           statusCb(`${retryLabel}: malformed AI JSON — retrying (${jsonRetry}/2)...`, true, { cancellable: true });
-          await CC.sleep(1500, signal);
+          await CC.sleep(1500, outerSignal);
           continue;
         }
         throw parseErr;
@@ -2568,13 +2620,37 @@
       .trim() || 'Playlist';
   }
 
-  async function inflateDeflateRawBytes(compBytes) {
+  const MAX_ZIP_INPUT_BYTES = 32 * 1024 * 1024;    // 32 MiB input limit
+  const MAX_ZIP_EXPANDED_BYTES = 24 * 1024 * 1024; // 24 MiB cumulative expanded limit
+  const MAX_ZIP_ENTRIES = 2000;
+  const MAX_CSV_ROWS = 100000;
+
+  const CRC32_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[i] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32Bytes(u8) {
+    let crc = 0xFFFFFFFF;
+    for (let i = 0; i < u8.length; i++) {
+      crc = CRC32_TABLE[(crc ^ u8[i]) & 0xFF] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+  }
+  CC.crc32Bytes = crc32Bytes;
+
+  async function inflateDeflateRawBytes(compBytes, maxAllowedBytes = MAX_ZIP_EXPANDED_BYTES) {
     if (typeof DecompressionStream !== 'function') {
       throw new Error('This browser cannot decompress DEFLATED .zip entries — please extract the .csv files first');
     }
     const ds = new DecompressionStream('deflate-raw');
     const writer = ds.writable.getWriter();
-    const writePromise = writer.write(compBytes).then(() => writer.close());
+    const writePromise = writer.write(compBytes).then(() => writer.close()).catch(() => {});
     const reader = ds.readable.getReader();
     const chunks = [];
     let totalLen = 0;
@@ -2582,8 +2658,13 @@
       const { value, done } = await reader.read();
       if (done) break;
       if (value && value.byteLength) {
-        chunks.push(value);
         totalLen += value.byteLength;
+        if (totalLen > maxAllowedBytes) {
+          try { await reader.cancel(); } catch (_) {}
+          try { await writer.abort(); } catch (_) {}
+          throw new Error(`ZIP archive exceeds the ${Math.round(MAX_ZIP_EXPANDED_BYTES / (1024 * 1024))} MiB expanded safety limit`);
+        }
+        chunks.push(value);
       }
     }
     await writePromise;
@@ -2597,13 +2678,16 @@
   }
 
   // Pure-JS ZIP extractor supporting STORED (method 0 — Exportify spotify_playlists.zip) and DEFLATED (method 8),
-  // ignoring __MACOSX/ and hidden dot-files, and deduplicating identical CSVs by content hash.
+  // with CRC32 verification, declared-size checks, zip-bomb bounds, and exact duplicate CSV deduplication.
   CC.extractCsvFilesFromZip = async (arrayBuffer) => {
     const u8 = arrayBuffer instanceof Uint8Array
       ? arrayBuffer
       : new Uint8Array(arrayBuffer);
     const len = u8.byteLength;
     if (len < 22) throw new Error('Invalid or truncated .zip archive');
+    if (len > MAX_ZIP_INPUT_BYTES) {
+      throw new Error(`ZIP file exceeds ${Math.round(MAX_ZIP_INPUT_BYTES / (1024 * 1024))} MiB size limit`);
+    }
     const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
 
     // 1. Locate End of Central Directory (EOCD: 0x06054b50)
@@ -2618,6 +2702,9 @@
     if (eocdPos === -1) throw new Error('Could not find ZIP End of Central Directory');
 
     const totalEntries = dv.getUint16(eocdPos + 10, true);
+    if (totalEntries > MAX_ZIP_ENTRIES) {
+      throw new Error(`ZIP archive has ${totalEntries} entries (max ${MAX_ZIP_ENTRIES})`);
+    }
     const cdSize = dv.getUint32(eocdPos + 12, true);
     const cdOffset = dv.getUint32(eocdPos + 16, true);
     if (cdOffset + cdSize > len) throw new Error('Corrupt ZIP Central Directory bounds');
@@ -2626,17 +2713,21 @@
     const rawExtracted = [];
     let pos = cdOffset;
     const cdEnd = cdOffset + cdSize;
+    let totalExpandedBytes = 0;
 
     for (let idx = 0; idx < totalEntries && pos + 46 <= cdEnd; idx++) {
       const sig = dv.getUint32(pos, true);
       if (sig !== 0x02014b50) break;
 
       const method = dv.getUint16(pos + 10, true);
+      const expectedCrc = dv.getUint32(pos + 16, true);
       const compSize = dv.getUint32(pos + 20, true);
+      const uncompSize = dv.getUint32(pos + 24, true);
       const nameLen = dv.getUint16(pos + 28, true);
       const extraLen = dv.getUint16(pos + 30, true);
       const commentLen = dv.getUint16(pos + 32, true);
       const lfhOffset = dv.getUint32(pos + 42, true);
+      if (pos + 46 + nameLen > cdEnd) throw new Error('Corrupt ZIP entry header');
       const nameBytes = u8.subarray(pos + 46, pos + 46 + nameLen);
       const fullName = dec.decode(nameBytes);
       pos += 46 + nameLen + extraLen + commentLen;
@@ -2647,21 +2738,44 @@
       if (!baseName || baseName.startsWith('.')) continue;
       if (!/\.(csv|tsv)$/i.test(baseName)) continue;
 
-      if (lfhOffset + 30 > len || dv.getUint32(lfhOffset, true) !== 0x04034b50) continue;
+      if (compSize === 0xFFFFFFFF || uncompSize === 0xFFFFFFFF || lfhOffset === 0xFFFFFFFF) {
+        throw new Error(`Unsupported ZIP64 entry "${baseName}"`);
+      }
+      if (uncompSize > MAX_ZIP_EXPANDED_BYTES || (totalExpandedBytes + uncompSize) > MAX_ZIP_EXPANDED_BYTES) {
+        throw new Error(`ZIP archive exceeds the ${Math.round(MAX_ZIP_EXPANDED_BYTES / (1024 * 1024))} MiB expanded safety limit`);
+      }
+      if (lfhOffset + 30 > len || dv.getUint32(lfhOffset, true) !== 0x04034b50) {
+        throw new Error(`Corrupt local file header for "${baseName}"`);
+      }
       const lfhNameLen = dv.getUint16(lfhOffset + 26, true);
       const lfhExtraLen = dv.getUint16(lfhOffset + 28, true);
       const dataStart = lfhOffset + 30 + lfhNameLen + lfhExtraLen;
       const dataEnd = dataStart + compSize;
-      if (dataEnd > len) continue;
+      if (dataEnd > len) throw new Error(`Truncated ZIP data for "${baseName}"`);
 
       const compSlice = u8.subarray(dataStart, dataEnd);
       let fileBytes = null;
       if (method === 0) {
+        if (compSize !== uncompSize) {
+          throw new Error(`Corrupt STORED entry "${baseName}" (size mismatch)`);
+        }
         fileBytes = compSlice;
       } else if (method === 8) {
-        fileBytes = await inflateDeflateRawBytes(compSlice);
+        fileBytes = await inflateDeflateRawBytes(compSlice, MAX_ZIP_EXPANDED_BYTES - totalExpandedBytes);
       } else {
         continue;
+      }
+
+      if (fileBytes.byteLength !== uncompSize) {
+        throw new Error(`Corrupt ZIP entry "${baseName}" (declared size mismatch)`);
+      }
+      const actualCrc = crc32Bytes(fileBytes);
+      if (actualCrc !== expectedCrc) {
+        throw new Error(`Corrupt ZIP entry "${baseName}" (CRC32 checksum mismatch)`);
+      }
+      totalExpandedBytes += fileBytes.byteLength;
+      if (totalExpandedBytes > MAX_ZIP_EXPANDED_BYTES) {
+        throw new Error(`ZIP archive exceeds the ${Math.round(MAX_ZIP_EXPANDED_BYTES / (1024 * 1024))} MiB expanded safety limit`);
       }
 
       const text = dec.decode(fileBytes).replace(/^\uFEFF/, '');
@@ -2735,15 +2849,138 @@
     return Math.round(n * f) / f;
   }
 
+  // Auto-detect streaming service from CSV/ZIP headers, content, filename, or playlist names:
+  // (1) TuneMyMusic `<Service> - id` column header (e.g. "Spotify - id", "Soundcloud - id", "Tidal - id")
+  // (2) Exportify `Track URI` (`spotify:track:`) / Exportify columns or Exportify `.zip` -> spotify
+  // (3) Filename (`My YouTube Music Library.csv`, `My Soundcloud Library.csv`, etc.) & playlist name (`My Subscriptions (Artists)` -> youtube_music)
+  // (4) Headerless 4-column scrobbles (`artist,album,track,date`) -> lastfm
+  // (5) Fallback to caller-selected service or `spotify`
+  CC.detectMusicServiceFromFile = ({ fileName = '', headers = [], rows = [], rawText = '', fromZip = false, fallbackServiceId = 'spotify' } = {}) => {
+    const normFallback = String(fallbackServiceId || 'spotify').trim().toLowerCase() || 'spotify';
+    const headerList = Array.isArray(headers)
+      ? headers.map(h => String(h || '').replace(/^\uFEFF/, '').trim().toLowerCase())
+      : [];
+    const baseName = String(fileName || '').split('/').pop().toLowerCase();
+
+    const SERVICE_ALIAS_MAP = [
+      { id: 'youtube_music', rx: /\byoutube\s*music\b|\byt\s*music\b|\byoutubemusic\b/i },
+      { id: 'apple_music', rx: /\bapple\s*music\b|\bapplemusic\b/i },
+      { id: 'amazon_music', rx: /\bamazon\s*music\b|\bamazonmusic\b|\bamazon\b/i },
+      { id: 'yandex_music', rx: /\byandex\s*music\b|\byandexmusic\b|\byandex\b/i },
+      { id: 'spotify', rx: /\bspotify\b/i },
+      { id: 'tidal', rx: /\btidal\b/i },
+      { id: 'soundcloud', rx: /\bsoundcloud\b|\bsound\s*cloud\b/i },
+      { id: 'deezer', rx: /\bdeezer\b/i },
+      { id: 'pandora', rx: /\bpandora\b/i },
+      { id: 'lastfm', rx: /\blast\.?\s*fm\b|\blastfm\b/i },
+      { id: 'qobuz', rx: /\bqobuz\b/i },
+      { id: 'itunes', rx: /\bitunes\b/i },
+      { id: 'beatport', rx: /\bbeatport\b/i },
+      { id: 'audiomack', rx: /\baudiomack\b/i },
+      { id: 'anghami', rx: /\banghami\b/i },
+      { id: 'kkbox', rx: /\bkkbox\b/i },
+      { id: 'boomplay', rx: /\bboomplay\b/i },
+      { id: 'soundmachine', rx: /\bsoundmachine\b|\bsound\s*machine\b/i },
+      { id: 'youtube', rx: /\byoutube\b/i },
+      { id: 'apple_music', rx: /\bapple\b/i }
+    ];
+
+    const matchServiceName = (str) => {
+      const s = String(str || '').trim();
+      if (!s) return '';
+      for (const entry of SERVICE_ALIAS_MAP) {
+        if (entry.rx.test(s)) return entry.id;
+      }
+      return '';
+    };
+
+    // 1. `<Service> - id` column header (TuneMyMusic includes e.g. "Spotify - id", "Soundcloud - id", "Apple - id")
+    for (const h of headerList) {
+      const m = h.match(/^(.+?)\s*[-–—_]\s*id$/i);
+      if (m) {
+        const hit = matchServiceName(m[1]);
+        if (hit) return { serviceId: hit, reason: `header:${h}` };
+      }
+    }
+
+    // 2. Exportify `Track URI` (`spotify:track:`) / Exportify signature columns / Exportify `.zip`
+    const uriIdx = headerList.findIndex(h => /^track\s*uri$/.test(h));
+    if (uriIdx !== -1) {
+      const sampleRows = Array.isArray(rows) ? rows.slice(1, 25) : [];
+      if (sampleRows.some(r => String(r?.[uriIdx] || '').toLowerCase().includes('spotify:'))) {
+        return { serviceId: 'spotify', reason: 'exportify:track_uri' };
+      }
+    }
+    if (String(rawText || '').slice(0, 8192).includes('spotify:track:')) {
+      return { serviceId: 'spotify', reason: 'exportify:spotify_uri' };
+    }
+    if (
+      fromZip && (
+        headerList.includes('artist name(s)') ||
+        headerList.includes('track uri') ||
+        (headerList.includes('danceability') && headerList.includes('energy'))
+      )
+    ) {
+      return { serviceId: 'spotify', reason: 'exportify:zip' };
+    }
+    if (
+      headerList.includes('artist name(s)') &&
+      (headerList.includes('release date') || headerList.includes('danceability') || headerList.includes('popularity'))
+    ) {
+      return { serviceId: 'spotify', reason: 'exportify:headers' };
+    }
+
+    // 3. Filename patterns (e.g. "My YouTube Music Library.csv", "My Soundcloud Library.csv", "spotify_playlists.zip")
+    const fileHit = matchServiceName(baseName.replace(/[_-]+/g, ' '));
+    if (fileHit) return { serviceId: fileHit, reason: `filename:${baseName}` };
+
+    // 3b. Playlist names inside TuneMyMusic rows (e.g., "My Subscriptions (Artists)" -> youtube_music)
+    const playlistIdx = headerList.findIndex(h => /^playlist\s*name$|^playlist$/.test(h));
+    if (playlistIdx !== -1 && Array.isArray(rows) && rows.length > 1) {
+      const sampleLen = Math.min(rows.length, 400);
+      for (let i = 1; i < sampleLen; i++) {
+        const pl = String(rows[i]?.[playlistIdx] || '').trim().toLowerCase();
+        if (!pl) continue;
+        if (pl === 'my subscriptions (artists)' || pl === 'my subscriptions' || pl === 'liked music') {
+          return { serviceId: 'youtube_music', reason: `playlist:${pl}` };
+        }
+        const plHit = matchServiceName(pl);
+        if (plHit) return { serviceId: plHit, reason: `playlist:${pl}` };
+      }
+    }
+
+    // 4. Headerless 4-column Last.fm scrobbles (artist,album,track,date)
+    const hasHeaderKeyword = headerList.some(h =>
+      /^(track\s*name|track\s*title|song\s*name|song\s*title|artist\s*name\(s\)|artist\s*name|artist\(s\)|artists?|album\s*name|album|playlist\s*name|playlist|type|track|song|title|channel\s*title|performer|track\s*uri)$/.test(h)
+    );
+    if (!hasHeaderKeyword && Array.isArray(rows) && rows.length > 0 && rows[0].length === 4) {
+      const col3 = String(rows[0][3] || '').trim();
+      if (/\b(19\d{2}|20\d{2})\b/.test(col3) || /\d{1,2}\s+[a-z]{3}\s+\d{4}/i.test(col3)) {
+        return { serviceId: 'lastfm', reason: 'headerless:lastfm_4col' };
+      }
+    }
+
+    if (fromZip) {
+      return { serviceId: 'spotify', reason: 'zip:default' };
+    }
+
+    return { serviceId: normFallback, reason: 'fallback' };
+  };
+
   // Smart format parser supporting Exportify CSV, TuneMyMusic CSV (Favorite/Playlist/Album/Artist),
   // Last.fm (headered or headerless artist,album,track,date), and Generic CSV/TSV.
-  CC.parseMusicFileToBuckets = (rawText, fileName = 'Library.csv', serviceId = 'spotify') => {
-    const svcId = String(serviceId || 'spotify').trim().toLowerCase() || 'spotify';
+  CC.parseMusicFileToBuckets = (rawText, fileName = 'Library.csv', serviceId = 'auto', opts = {}) => {
     const cleanText = String(rawText || '').replace(/^\uFEFF/, '');
     if (!cleanText.trim()) {
       return { ok: false, error: 'File is empty', buckets: [] };
     }
-    const { delimiter, rows } = CC.parseDelimitedText(cleanText);
+    let parsed;
+    try {
+      parsed = CC.parseDelimitedText(cleanText);
+    } catch (parseErr) {
+      return { ok: false, error: parseErr?.message || 'Failed to parse CSV/TSV', buckets: [] };
+    }
+    const { delimiter, rows } = parsed;
     if (!rows || !rows.length) {
       return { ok: false, error: 'File has no rows', buckets: [] };
     }
@@ -2755,6 +2992,21 @@
     const now = Date.now();
 
     const firstRowLower = rows[0].map(x => String(x || '').replace(/^\uFEFF/, '').trim().toLowerCase());
+    const requestedSvc = String(serviceId || '').trim().toLowerCase();
+    let svcId = requestedSvc;
+    let detectionReason = 'explicit';
+    if (!svcId || svcId === 'auto') {
+      const det = CC.detectMusicServiceFromFile({
+        fileName: baseName,
+        headers: firstRowLower,
+        rows,
+        rawText: cleanText,
+        fromZip: Boolean(opts?.fromZip),
+        fallbackServiceId: opts?.fallbackServiceId || 'spotify'
+      });
+      svcId = det.serviceId;
+      detectionReason = det.reason;
+    }
     const hasHeaderKeyword = firstRowLower.some(h =>
       /^(track\s*name|track\s*title|song\s*name|song\s*title|artist\s*name\(s\)|artist\s*name|artist\(s\)|artists?|album\s*name|album|playlist\s*name|playlist|type|track|song|title|channel\s*title|performer|track\s*uri)$/.test(h)
     );
@@ -2815,6 +3067,8 @@
         return {
           ok: true,
           format: 'lastfm',
+          serviceId: svcId,
+          detectionReason,
           delimiter,
           buckets: [makeBucket('liked', defaultName || 'Last.fm Scrobbles', 'lastfm', items)]
         };
@@ -2916,7 +3170,7 @@
         if (plItems.length) buckets.push(makeBucket('playlist', plName, 'tunemymusic', plItems));
       }
       if (!buckets.length) return { ok: false, error: 'No playable rows found in TuneMyMusic CSV', buckets: [] };
-      return { ok: true, format: 'tunemymusic', delimiter, buckets };
+      return { ok: true, format: 'tunemymusic', serviceId: svcId, detectionReason, delimiter, buckets };
     }
 
     // 3. Exportify CSV detection & rich audio/genre/popularity parsing
@@ -3014,6 +3268,8 @@
       return {
         ok: true,
         format: 'exportify',
+        serviceId: svcId,
+        detectionReason,
         delimiter,
         buckets: [makeBucket(kind, bName, 'exportify', items)]
       };
@@ -3063,7 +3319,7 @@
       buckets.push(makeBucket(kind, bName, svcId === 'lastfm' ? 'lastfm' : 'generic', bItems));
     }
     if (!buckets.length) return { ok: false, error: 'No valid rows found in CSV/TSV', buckets: [] };
-    return { ok: true, format: svcId === 'lastfm' ? 'lastfm' : 'generic', delimiter, buckets };
+    return { ok: true, format: svcId === 'lastfm' ? 'lastfm' : 'generic', serviceId: svcId, detectionReason, delimiter, buckets };
   };
 
   // Normalize legacy v2.5.0 profiles into v2.5.5 granular per-service/per-playlist schema with ZERO data loss
@@ -3763,8 +4019,11 @@
     };
   };
 
-  CC.parseDelimitedText = (rawText, forcedDelimiter = '') => {
+  CC.parseDelimitedText = (rawText, forcedDelimiter = '', maxRows = MAX_CSV_ROWS) => {
     const text = String(rawText || '').replace(/^\uFEFF/, '');
+    if (text.length > MAX_ZIP_EXPANDED_BYTES) {
+      throw new Error(`CSV file exceeds ${Math.round(MAX_ZIP_EXPANDED_BYTES / (1024 * 1024))} MiB text safety limit`);
+    }
     let delim = forcedDelimiter || '';
     if (!delim) {
       // Inspect first non-empty line outside quotes to detect TSV vs CSV vs semicolon-CSV
@@ -3798,12 +4057,23 @@
         else if (c === '\n' || c === '\r') {
           if (c === '\r' && next === '\n') i++;
           row.push(cur);
-          if (row.some(x => x !== '')) out.push(row);
+          if (row.some(x => x !== '')) {
+            out.push(row);
+            if (out.length > maxRows) {
+              throw new Error(`CSV exceeds maximum allowed ${maxRows.toLocaleString()} rows`);
+            }
+          }
           row = []; cur = '';
         } else cur += c;
       }
     }
-    if (cur || row.length) { row.push(cur); out.push(row); }
+    if (cur || row.length) {
+      row.push(cur);
+      out.push(row);
+      if (out.length > maxRows) {
+        throw new Error(`CSV exceeds maximum allowed ${maxRows.toLocaleString()} rows`);
+      }
+    }
     return { delimiter: delim, rows: out };
   };
 
@@ -3821,9 +4091,10 @@
   const CLOUD_OUTBOX_KEY = 'cloud_outbox_v2';
   const CLOUD_META_KEY = 'cloud_sync_meta_v2';
   const SYNC_ID_ALIASES_KEY = 'sync_id_aliases_v1';
+  const MUSIC_LIBRARY_PENDING_KEY = 'music_library_pending_v2';
 
   const PREF_KEYS = [
-    'theme', 'geminiModel', 'geminiTier', 'autoPlayHighlight', 'autoDetective', 'autoGradeOnScan',
+    'theme', 'geminiModel', 'autoPlayHighlight', 'autoDetective', 'autoGradeOnScan',
     'autoCropPhotos', 'photoQuality',
     'homeCountry', 'fetchVgSuggestions', 'threshold', 'voice',
     'showSpotify', 'showApple', 'showTidal', 'showYoutubeMusic', 'showAmazonMusic',
@@ -3849,11 +4120,12 @@
     'lowest_price', 'lowest_currency', 'vg_plus_price', 'vg_plus_currency',
     'num_for_sale', 'have', 'want', 'tracklist', 'pressing_notes', 'discogs_details_synced_at',
     'discogs_url', 'discogs_thumb', 'is_conservative_tiebreak', 'tiebreak_confirmed', 'spotify_matches',
-    'is_franken_copy', 'franken_type', 'franken_note', 'needs_verification', 'is_sealed'
+    'is_franken_copy', 'franken_type', 'franken_note', 'needs_verification', 'is_sealed', 'is_signed'
   ];
 
   let gToken = '';
   let gTokenExp = 0;
+  let gSessionEpoch = 1;
   try {
     const rawSess = localStorage.getItem(GDRIVE_SESSION_KEY) || sessionStorage.getItem(GDRIVE_SESSION_KEY) || 'null';
     const savedSess = JSON.parse(rawSess);
@@ -4323,7 +4595,90 @@
     return { updatedCount, skippedDeletedCount, pendingCount };
   });
 
-  // Serialized atomic local mutation: reads & updates outbox/tombstones/aliases inside ONE readwrite transaction (safe across tabs!)
+  // Atomic Music Library & Taste Profile mutator (C05):
+  // Runs inside ONE readwrite transaction with monotonic timestamps and a unique pending-library token
+  // so mid-upload edits are NEVER lost or cleared when an earlier upload finishes.
+  CC.getPendingLibraryToken = async () => {
+    try {
+      const rec = await CC.idbGet('meta', MUSIC_LIBRARY_PENDING_KEY);
+      return String(rec?.value?.token || '');
+    } catch (_) { return ''; }
+  };
+
+  CC.updateMusicProfile = async (mutatorFn, opts = {}) => withLocalCommitLock(async () => {
+    const {
+      rebuildLibrary = true,
+      markLibraryPending = false,
+      queueTasteOp = false
+    } = opts || {};
+
+    let updatedProfile = null;
+    let pendingLibToken = '';
+    let pendingCount = null;
+    let mutated = true;
+
+    await CC.idbAtomicWrite(({ metaStore }) => {
+      readMetaInTx(metaStore, ['spotify_profile', CLOUD_OUTBOX_KEY, MUSIC_LIBRARY_PENDING_KEY], (m) => {
+        const curNorm = CC.normalizeMusicLibraryProfile(m.spotify_profile || null);
+        const minTs = Math.max(
+          Number(curNorm.libraryUpdatedAt || 0),
+          Number(curNorm.dnaUpdatedAt || 0),
+          Number(curNorm.syncedAt || 0)
+        );
+        const editNow = CC.nextEditTime(minTs);
+        const res = typeof mutatorFn === 'function' ? mutatorFn(curNorm, { now: editNow }) : curNorm;
+        if (res === false) {
+          mutated = false;
+          updatedProfile = curNorm;
+          return;
+        }
+        let nextProf = (res && typeof res === 'object') ? res : curNorm;
+        if (rebuildLibrary) {
+          nextProf = CC.rebuildMusicLibraryIndex(nextProf);
+        }
+        metaStore.put({ key: 'spotify_profile', value: nextProf });
+        updatedProfile = nextProf;
+
+        if (markLibraryPending) {
+          pendingLibToken = CC.newBatchId();
+          metaStore.put({ key: MUSIC_LIBRARY_PENDING_KEY, value: { token: pendingLibToken, updatedAt: editNow } });
+        }
+
+        if (queueTasteOp) {
+          const liveQueue = Array.isArray(m[CLOUD_OUTBOX_KEY]?.queue) ? m[CLOUD_OUTBOX_KEY].queue.slice() : [];
+          liveQueue.push({
+            batchId: CC.newBatchId(),
+            accountEmail: CC.cfg.googleBoundEmail || CC.cfg.googleEmail || '',
+            createdAt: editNow,
+            deviceId: CC.getDeviceId(),
+            status: 'queued',
+            ops: [{
+              type: 'taste_profile',
+              tasteDna: nextProf.tasteDna || '',
+              tasteProfileOrigin: nextProf.tasteProfileOrigin || 'manual',
+              tasteManualSeed: nextProf.tasteManualSeed || '',
+              softSpots: '',
+              dnaUpdatedAt: Number(nextProf.dnaUpdatedAt || editNow)
+            }]
+          });
+          metaStore.put({ key: CLOUD_OUTBOX_KEY, value: { queue: liveQueue } });
+          pendingCount = liveQueue.length;
+        }
+      });
+    });
+
+    if (mutated && markLibraryPending) {
+      CC.cfg.libraryDirty = true;
+      CC.persistCfg();
+    }
+    if (pendingCount !== null) {
+      CC.setPendingCloudChanges(pendingCount);
+    }
+    return { mutated, profile: updatedProfile, pendingLibToken, pendingCount };
+  });
+
+  // Serialized atomic local mutation: reads & updates stash/outbox/tombstones/aliases inside ONE readwrite transaction (safe across tabs!)
+  // Re-reads live Stash row + deleted_sync_ids inside the tx so a stale edit can NEVER resurrect a deleted item (C01).
   CC.commitLocalMutation = async (opts = {}) => withLocalCommitLock(async () => {
     const {
       upsertStash = null,
@@ -4331,77 +4686,109 @@
       metaPuts = [],      // [{ key, value }]
       metaDeletes = [],   // ['key']
       extraOps = [],      // [{ type, ... }]
-      queueOutbox = true
+      queueOutbox = true,
+      allowResurrect = false
     } = opts || {};
 
     let savedStash = upsertStash ? { ...upsertStash } : null;
     let assignedId = savedStash?.id;
     let createdBatch = null;
     let pendingCount = 0;
+    let skippedDeleted = false;
 
     await CC.idbAtomicWrite(({ stashStore, metaStore }) => {
-      readMetaInTx(metaStore, [CLOUD_OUTBOX_KEY, 'deleted_sync_ids', SYNC_ID_ALIASES_KEY], (m) => {
-        const outboxBefore = Array.isArray(m[CLOUD_OUTBOX_KEY]?.queue) ? m[CLOUD_OUTBOX_KEY].queue : [];
-        const deletedBefore = m.deleted_sync_ids || {};
-        const aliases = m[SYNC_ID_ALIASES_KEY] || {};
-        const now = Date.now();
-        const ops = [...extraOps];
+      const finishInTx = (liveRows) => {
+        readMetaInTx(metaStore, [CLOUD_OUTBOX_KEY, 'deleted_sync_ids', SYNC_ID_ALIASES_KEY], (m) => {
+          const outboxBefore = Array.isArray(m[CLOUD_OUTBOX_KEY]?.queue) ? m[CLOUD_OUTBOX_KEY].queue : [];
+          const deletedBefore = m.deleted_sync_ids || {};
+          const aliases = m[SYNC_ID_ALIASES_KEY] || {};
+          const now = CC.nextEditTime();
+          const ops = [...extraOps];
 
-        if (savedStash) {
-          if (!savedStash.sync_id) savedStash.sync_id = CC.generateSyncId();
-          savedStash.sync_id = resolveCanonicalSyncId(savedStash.sync_id, aliases);
-          if (!savedStash.rev) savedStash = CC.stampStashRevision(savedStash, null);
-          const opCopy = { ...savedStash };
-          delete opCopy.id;
-          ops.push({ type: 'upsert_stash', sync_id: savedStash.sync_id, record: opCopy });
-        }
+          if (savedStash) {
+            if (!savedStash.sync_id) savedStash.sync_id = CC.generateSyncId();
+            savedStash.sync_id = resolveCanonicalSyncId(savedStash.sync_id, aliases);
+            const delEntry = deletedBefore[savedStash.sync_id];
+            const delTs = normTombstoneTs(delEntry);
+            const recTs = Number(savedStash.updated_at || savedStash.created_at || 0);
+            const liveBySync = (liveRows || []).find(r => r && resolveCanonicalSyncId(r.sync_id || '', aliases) === savedStash.sync_id);
+            const liveById = (savedStash.id !== undefined && savedStash.id !== null)
+              ? (liveRows || []).find(r => r && r.id === savedStash.id)
+              : null;
 
-        const updatedDeleted = Object.assign({}, deletedBefore);
-        const delSyncId = deleteStash?.sync_id ? resolveCanonicalSyncId(deleteStash.sync_id, aliases) : null;
-        if (delSyncId) {
-          const delEntry = { ts: now, rev: CC.newRev(), deviceId: CC.getDeviceId() };
-          updatedDeleted[delSyncId] = delEntry;
-          ops.push({ type: 'delete_stash', sync_id: delSyncId, deleted: delEntry });
-        }
+            // Refuse to resurrect an item that was concurrently deleted (either tombstoned >= recTs, or editing an existing id that disappeared)
+            if (!allowResurrect && (
+              (delTs > 0 && delTs >= recTs) ||
+              (savedStash.id !== undefined && savedStash.id !== null && !liveById && !liveBySync && delTs > 0)
+            )) {
+              skippedDeleted = true;
+              savedStash = null;
+              assignedId = null;
+            } else {
+              if (liveBySync && liveBySync.id !== undefined) {
+                savedStash.id = liveBySync.id;
+              }
+              if (!savedStash.rev) savedStash = CC.stampStashRevision(savedStash, liveBySync || liveById || null);
+              const opCopy = { ...savedStash };
+              delete opCopy.id;
+              ops.push({ type: 'upsert_stash', sync_id: savedStash.sync_id, record: opCopy });
+            }
+          }
 
-        const nextQueue = outboxBefore.slice();
-        if (queueOutbox && ops.length > 0) {
-          createdBatch = {
-            batchId: CC.newBatchId(),
-            accountEmail: CC.cfg.googleBoundEmail || CC.cfg.googleEmail || '',
-            createdAt: now,
-            deviceId: CC.getDeviceId(),
-            status: 'queued',
-            ops
-          };
-          nextQueue.push(createdBatch);
-        }
-        pendingCount = nextQueue.length;
+          const updatedDeleted = Object.assign({}, deletedBefore);
+          const delSyncId = deleteStash?.sync_id ? resolveCanonicalSyncId(deleteStash.sync_id, aliases) : null;
+          if (delSyncId) {
+            const delEntry = { ts: now, rev: CC.newRev(), deviceId: CC.getDeviceId() };
+            updatedDeleted[delSyncId] = delEntry;
+            ops.push({ type: 'delete_stash', sync_id: delSyncId, deleted: delEntry });
+          }
 
-        if (savedStash) {
-          const req = stashStore.put(savedStash);
-          req.onsuccess = () => { assignedId = req.result; savedStash.id = assignedId; };
-        }
-        if (deleteStash?.id !== undefined && deleteStash?.id !== null) {
-          stashStore.delete(deleteStash.id);
-        }
-        if (delSyncId) {
-          metaStore.put({ key: 'deleted_sync_ids', value: updatedDeleted });
-        }
-        for (const mp of metaPuts) {
-          metaStore.put(mp);
-        }
-        for (const mk of metaDeletes) {
-          metaStore.delete(mk);
-        }
-        if (createdBatch) {
-          metaStore.put({ key: CLOUD_OUTBOX_KEY, value: { queue: nextQueue } });
-        }
-      });
+          const nextQueue = outboxBefore.slice();
+          if (queueOutbox && ops.length > 0) {
+            createdBatch = {
+              batchId: CC.newBatchId(),
+              accountEmail: CC.cfg.googleBoundEmail || CC.cfg.googleEmail || '',
+              createdAt: now,
+              deviceId: CC.getDeviceId(),
+              status: 'queued',
+              ops
+            };
+            nextQueue.push(createdBatch);
+          }
+          pendingCount = nextQueue.length;
+
+          if (savedStash) {
+            const req = stashStore.put(savedStash);
+            req.onsuccess = () => { assignedId = req.result; savedStash.id = assignedId; };
+          }
+          if (deleteStash?.id !== undefined && deleteStash?.id !== null) {
+            stashStore.delete(deleteStash.id);
+          }
+          if (delSyncId) {
+            metaStore.put({ key: 'deleted_sync_ids', value: updatedDeleted });
+          }
+          for (const mp of metaPuts) {
+            metaStore.put(mp);
+          }
+          for (const mk of metaDeletes) {
+            metaStore.delete(mk);
+          }
+          if (createdBatch) {
+            metaStore.put({ key: CLOUD_OUTBOX_KEY, value: { queue: nextQueue } });
+          }
+        });
+      };
+
+      if (savedStash) {
+        const liveReq = stashStore.getAll();
+        liveReq.onsuccess = () => finishInTx(Array.isArray(liveReq.result) ? liveReq.result : []);
+      } else {
+        finishInTx(null);
+      }
     });
 
     if (createdBatch) CC.setPendingCloudChanges(pendingCount);
-    return { savedStash, assignedId, batch: createdBatch, pendingCount };
+    return { savedStash, assignedId, batch: createdBatch, pendingCount, skippedDeleted };
   });
 
   CC.recordLocalCloudChange = async (syncId = null, isDelete = false, extraOps = []) => {
@@ -4429,12 +4816,33 @@
   CC.isGoogleSignedIn = () => Boolean(gToken && Date.now() < gTokenExp - 15000);
   CC.isGoogleTokenExpiringSoon = (withinMs = 5 * 60 * 1000) => Boolean(!gToken || Date.now() >= gTokenExp - withinMs);
 
-  CC.getGoogleClientId = () => (CC.cfg.googleClientId || CC.DEFAULT_GOOGLE_CLIENT_ID || '').trim();
+  function captureDriveSession() {
+    if (!CC.isGoogleSignedIn()) {
+      const err = new Error('Google Drive session expired — tap Reconnect Google Drive');
+      err.code = 'GOOGLE_AUTH_EXPIRED';
+      throw err;
+    }
+    return Object.freeze({ epoch: gSessionEpoch, token: gToken });
+  }
+
+  function assertDriveSession(sess) {
+    if (!sess || !sess.token || sess.epoch !== gSessionEpoch || gToken !== sess.token || !CC.isGoogleSignedIn()) {
+      const err = new Error('Google Drive session changed or signed out mid-sync');
+      err.code = 'GOOGLE_SESSION_CHANGED';
+      throw err;
+    }
+    return sess;
+  }
+
+  CC.captureDriveSession = captureDriveSession;
+  CC.assertDriveSession = assertDriveSession;
+
+  CC.getGoogleClientId = () => (CC.DEFAULT_GOOGLE_CLIENT_ID || '').trim();
 
   CC.requestGoogleAccessToken = (promptMode = '', explicitHint = '') => new Promise((resolve, reject) => {
     const clientId = CC.getGoogleClientId();
     if (!clientId) {
-      reject(new Error('Google OAuth Client ID is missing — check Settings → 1. Google Drive Cloud Sync'));
+      reject(new Error('Google OAuth Client ID is missing'));
       return;
     }
     if (!window.google?.accounts?.oauth2?.initTokenClient) {
@@ -4450,6 +4858,7 @@
             reject(new Error(resp?.error_description || resp?.error || 'Google sign-in cancelled'));
             return;
           }
+          gSessionEpoch++;
           gToken = resp.access_token;
           gTokenExp = Date.now() + (Number(resp.expires_in || 3600) - 60) * 1000;
           try {
@@ -4472,6 +4881,7 @@
 
   CC.signOutGoogle = () => {
     const tok = gToken;
+    gSessionEpoch++;
     gToken = '';
     gTokenExp = 0;
     try { localStorage.removeItem(GDRIVE_SESSION_KEY); } catch (_) {}
@@ -4524,24 +4934,27 @@
     });
   }
 
-  async function gdriveFetch(url, opts = {}) {
-    if (!CC.isGoogleSignedIn()) {
-      const err = new Error('Google Drive session expired — tap Reconnect Google Drive');
-      err.code = 'GOOGLE_AUTH_EXPIRED';
-      throw err;
-    }
+  async function gdriveFetch(url, opts = {}, sess = null) {
+    const activeSess = sess ? assertDriveSession(sess) : captureDriveSession();
     const fetchOpts = opts || {};
-    const headers = Object.assign({}, fetchOpts.headers || {}, { Authorization: `Bearer ${gToken}` });
+    const headers = Object.assign({}, fetchOpts.headers || {}, { Authorization: `Bearer ${activeSess.token}` });
     const res = await fetch(url, { ...fetchOpts, headers });
     if (res.status === 401) {
-      gToken = '';
-      gTokenExp = 0;
-      try { localStorage.removeItem(GDRIVE_SESSION_KEY); } catch (_) {}
-      try { sessionStorage.removeItem(GDRIVE_SESSION_KEY); } catch (_) {}
-      const err = new Error('Google session expired — tap Reconnect Google Drive');
-      err.code = 'GOOGLE_AUTH_EXPIRED';
+      if (activeSess.epoch === gSessionEpoch && gToken === activeSess.token) {
+        gSessionEpoch++;
+        gToken = '';
+        gTokenExp = 0;
+        try { localStorage.removeItem(GDRIVE_SESSION_KEY); } catch (_) {}
+        try { sessionStorage.removeItem(GDRIVE_SESSION_KEY); } catch (_) {}
+        const err = new Error('Google session expired — tap Reconnect Google Drive');
+        err.code = 'GOOGLE_AUTH_EXPIRED';
+        throw err;
+      }
+      const err = new Error('Google Drive session changed mid-request');
+      err.code = 'GOOGLE_SESSION_CHANGED';
       throw err;
     }
+    assertDriveSession(activeSess);
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       const err = new Error(`Google Drive HTTP ${res.status}: ${txt.slice(0, 140)}`);
@@ -4551,9 +4964,11 @@
     return res;
   }
 
-  async function identifyGoogleAccount() {
-    const aboutRes = await gdriveFetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)');
+  async function identifyGoogleAccount(sess = null) {
+    const activeSess = sess ? assertDriveSession(sess) : captureDriveSession();
+    const aboutRes = await gdriveFetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)', {}, activeSess);
     const about = await aboutRes.json();
+    assertDriveSession(activeSess);
     const email = String(about?.user?.emailAddress || '').trim().toLowerCase();
     if (!email) throw new Error('Could not identify Google account email');
     CC.cfg.googleEmail = email;
@@ -4561,8 +4976,10 @@
     return email;
   }
 
-  async function listAppDataFiles() {
+  async function listAppDataFiles(sess = null) {
+    const activeSess = sess ? assertDriveSession(sess) : captureDriveSession();
     const map = new Map();
+    const allFiles = [];
     const v2Batches = new Map();     // batchId -> file
     const allV2BatchFiles = [];      // every ss_v2_batch_*.json file
     const v2Secrets = new Map();     // batchId -> file
@@ -4576,16 +4993,22 @@
     while (true) {
       const url = new URL('https://www.googleapis.com/drive/v3/files');
       url.searchParams.set('spaces', 'appDataFolder');
-      url.searchParams.set('fields', 'nextPageToken,files(id,name,modifiedTime)');
+      url.searchParams.set('q', 'trashed = false');
+      url.searchParams.set('fields', 'nextPageToken,incompleteSearch,files(id,name,modifiedTime)');
       url.searchParams.set('pageSize', '1000');
       if (pageToken) url.searchParams.set('pageToken', pageToken);
-      const res = await gdriveFetch(url.toString());
+      const res = await gdriveFetch(url.toString(), {}, activeSess);
       const data = await res.json();
+      assertDriveSession(activeSess);
       if (!data || !Array.isArray(data.files)) {
         throw new Error('Malformed Google Drive file listing response');
       }
+      if (data.incompleteSearch === true) {
+        throw new Error('Google Drive returned an incomplete file listing — sync paused to protect cloud data');
+      }
       data.files.forEach(f => {
         if (!f?.name || !f?.id) return;
+        allFiles.push(f);
         const prev = map.get(f.name);
         if (!prev || String(f.modifiedTime || '') > String(prev.modifiedTime || '')) {
           map.set(f.name, f);
@@ -4634,10 +5057,11 @@
       String(a.batchId || '').localeCompare(String(b.batchId || ''))
     );
 
-    return { map, snapshotFiles, v2Batches, allV2BatchFiles, v2Secrets, v2Libraries, allV2LibraryFiles, legacyDeltas };
+    return { map, allFiles, snapshotFiles, v2Batches, allV2BatchFiles, v2Secrets, v2Libraries, allV2LibraryFiles, legacyDeltas };
   }
 
-  async function uploadAppDataMultipart(name, contentBlob, mimeType, existingFileId = null) {
+  async function uploadAppDataMultipart(name, contentBlob, mimeType, existingFileId = null, sess = null) {
+    const activeSess = sess ? assertDriveSession(sess) : captureDriveSession();
     const boundary = 'ss_v2_' + Math.random().toString(36).slice(2, 12);
     const meta = existingFileId ? { name } : { name, parents: ['appDataFolder'] };
     const head =
@@ -4656,19 +5080,48 @@
       method: existingFileId ? 'PATCH' : 'POST',
       headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
       body
-    });
+    }, activeSess);
     return res.json();
   }
 
-  async function deleteAppDataFile(fileId) {
+  async function deleteAppDataFile(fileId, sess = null) {
     if (!fileId) return false;
+    const activeSess = sess ? assertDriveSession(sess) : captureDriveSession();
     try {
-      await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, { method: 'DELETE' });
+      await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, { method: 'DELETE' }, activeSess);
       return true;
     } catch (err) {
       if (err?.status === 404) return true;
+      if (err?.code === 'GOOGLE_SESSION_CHANGED' || err?.code === 'GOOGLE_AUTH_EXPIRED') throw err;
       return false;
     }
+  }
+
+  async function readDriveSnapshotState() {
+    let stash = [];
+    let deleted = {};
+    let aliases = {};
+    let spotify = null;
+    let discogsIdx = null;
+    let pendingLibToken = '';
+    await CC.idbAtomicRead(({ stashStore, metaStore }) => {
+      const allReq = stashStore.getAll();
+      allReq.onsuccess = () => {
+        stash = Array.isArray(allReq.result) ? allReq.result : [];
+      };
+      readMetaInTx(
+        metaStore,
+        ['deleted_sync_ids', SYNC_ID_ALIASES_KEY, 'spotify_profile', 'discogs_collection_index', MUSIC_LIBRARY_PENDING_KEY],
+        (m) => {
+          deleted = m.deleted_sync_ids || {};
+          aliases = m[SYNC_ID_ALIASES_KEY] || {};
+          spotify = m.spotify_profile || null;
+          discogsIdx = m.discogs_collection_index || null;
+          pendingLibToken = String(m[MUSIC_LIBRARY_PENDING_KEY]?.token || '');
+        }
+      );
+    });
+    return { stash, deleted, aliases, spotify, discogsIdx, pendingLibToken };
   }
 
   function normTombstoneTs(entry) {
@@ -5535,13 +5988,21 @@
   }
 
   // Single shared READ-ONLY pull path (ZERO Drive writes!) used by Connect Google Drive, Load, and Sync Now.
-  // Phase 1 performs ALL network reads without holding the local commit lock.
+  // Phase 1 performs ALL network reads without holding the local commit lock, bound to an immutable { epoch, token } session.
   // Phase 2 reconciles against the LATEST local IndexedDB state at commit time so concurrent edits are never overwritten!
   CC.pullFromGoogleDrive = async (opts = {}) => {
-    const { quiet = false, skipAccountBindOnEmpty = false, _prefetchedListing = null } = opts || {};
+    const { quiet = false, skipAccountBindOnEmpty = false, _prefetchedListing = null, _driveSession = null } = opts || {};
     const report = (msg) => { if (!quiet) statusCb(msg, true); };
+    const sess = _driveSession ? assertDriveSession(_driveSession) : captureDriveSession();
 
-    const email = await identifyGoogleAccount();
+    const stripRemoteId = (raw) => {
+      if (!raw || typeof raw !== 'object') return raw;
+      const copy = { ...raw };
+      delete copy.id;
+      return copy;
+    };
+
+    const email = await identifyGoogleAccount(sess);
     const preLocalStash = await CC.idbGetAll('stash');
     const preLocalSpotify = (await CC.idbGet('meta', 'spotify_profile'))?.value || null;
     const preOutboxQueue = await CC.getCloudOutbox();
@@ -5563,9 +6024,17 @@
     }
 
     report('☁️ Checking Google Drive appDataFolder...');
-    const listing = _prefetchedListing || await listAppDataFiles();
+    const listing = _prefetchedListing || await listAppDataFiles(sess);
+    assertDriveSession(sess);
     const { map: fileMap, v2Batches, v2Secrets, legacyDeltas } = listing;
     const allV2LibraryFiles = Array.isArray(listing.allV2LibraryFiles) ? listing.allV2LibraryFiles : [];
+    const verifiedFileIds = {
+      snapshots: new Set(),
+      batches: new Set(),
+      libraries: new Set(),
+      secrets: new Set(),
+      legacyDeltas: new Set()
+    };
 
     // Read ALL present snapshot files (including multiple ss_v2_snapshot_*.json / legacy files, oldest -> newest!)
     const legacySnapshotFiles = Array.isArray(listing.snapshotFiles) && listing.snapshotFiles.length
@@ -5583,6 +6052,7 @@
     const hasExistingLocalState = Boolean(preLocalStash.length > 0 || Object.keys(alreadyAppliedIds).length > 0);
 
     if (!hasCloudData) {
+      const emptyPartialErrors = [];
       // If the user opted into key sync and only remote secrets exist so far, pull them now
       if (CC.cfg.googleSyncSecrets && v2Secrets.size > 0) {
         const sortedSec = Array.from(v2Secrets.values()).sort((a, b) =>
@@ -5591,15 +6061,20 @@
         let latestSec = null;
         for (const sf of sortedSec) {
           try {
-            const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(sf.id)}?alt=media`);
+            const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(sf.id)}?alt=media`, {}, sess);
             const sJson = await res.json();
             if (sJson?.secrets) {
+              verifiedFileIds.secrets.add(sf.id);
               if (!latestSec || Number(sJson.cfgUpdatedAt || 0) >= Number(latestSec._ts || 0)) {
                 latestSec = { ...sJson.secrets, _ts: Number(sJson.cfgUpdatedAt || 0) };
               }
             }
-          } catch (_) {}
+          } catch (e) {
+            if (e?.code === 'GOOGLE_SESSION_CHANGED' || e?.code === 'GOOGLE_AUTH_EXPIRED') throw e;
+            emptyPartialErrors.push(`Failed reading secrets ${sf.name}: ${e.message}`);
+          }
         }
+        assertDriveSession(sess);
         if (latestSec) {
           SECRET_KEYS.forEach(k => {
             const rVal = latestSec[k];
@@ -5618,6 +6093,7 @@
       const latestStash = await CC.idbGetAll('stash');
       const latestSp = (await CC.idbGet('meta', 'spotify_profile'))?.value || null;
       const hasLocalNow = latestStash.length > 0 || Boolean(latestSp?.tasteDna || latestSp?.softSpots || latestSp?.totalTracks);
+      assertDriveSession(sess);
       if (!skipAccountBindOnEmpty && !hasLocalNow) {
         CC.cfg.googleBoundEmail = email;
       }
@@ -5638,7 +6114,8 @@
         appliedBatches: 0,
         downloadedPhotos: 0,
         conflicts: [],
-        partialErrors: [],
+        partialErrors: emptyPartialErrors,
+        verifiedFileIds,
         listing
       };
     }
@@ -5715,13 +6192,14 @@
       if (!snapFile?.id) continue;
       try {
         report(`☁️ Reading cloud state (${snapFile.name})...`);
-        const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(snapFile.id)}?alt=media`);
+        const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(snapFile.id)}?alt=media`, {}, sess);
         const snap = await res.json();
         if (!snap || typeof snap !== 'object') {
           partialErrors.push(`Malformed cloud snapshot ${snapFile.name}`);
           continue;
         }
-        (snap.stash || []).forEach(it => { if (it?.sync_id) cloudRawItems.push(it); });
+        verifiedFileIds.snapshots.add(snapFile.id);
+        (snap.stash || []).forEach(it => { if (it?.sync_id) cloudRawItems.push(stripRemoteId(it)); });
         Object.entries(snap.tombstones || snap.deleted_sync_ids || {}).forEach(([sid, ts]) => foldRemoteTombstone(sid, ts));
         Object.entries(snap.sync_id_aliases || {}).forEach(([retiredSid, entry]) => {
           if (entry?.targetSyncId) foldRemoteAlias(retiredSid, entry.targetSyncId, entry.copyKey || '', entry.retiredAt || 0, entry.rev || '');
@@ -5741,6 +6219,7 @@
         if (CC.cfg.googleSyncSecrets && snap.secrets) cloudSecrets = snap.secrets;
         if (Array.isArray(snap.compactedBatchIds)) snap.compactedBatchIds.forEach(bid => compactedBatchIdSet.add(bid));
       } catch (e) {
+        if (e?.code === 'GOOGLE_SESSION_CHANGED' || e?.code === 'GOOGLE_AUTH_EXPIRED') throw e;
         partialErrors.push(`Failed reading snapshot ${snapFile.name}: ${e.message}`);
       }
     }
@@ -5748,17 +6227,30 @@
     // B. Legacy delta_*.json migration inputs
     for (const df of legacyDeltas) {
       try {
-        const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(df.id)}?alt=media`);
+        const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(df.id)}?alt=media`, {}, sess);
         const dJson = await res.json();
-        (dJson?.items || []).forEach(it => { if (it?.sync_id) cloudRawItems.push(it); });
+        if (!dJson || typeof dJson !== 'object') {
+          partialErrors.push(`Malformed legacy delta ${df.name}`);
+          continue;
+        }
+        verifiedFileIds.legacyDeltas.add(df.id);
+        (dJson?.items || []).forEach(it => { if (it?.sync_id) cloudRawItems.push(stripRemoteId(it)); });
         Object.entries(dJson?.deleted_sync_ids || {}).forEach(([sid, ts]) => foldRemoteTombstone(sid, ts));
       } catch (e) {
+        if (e?.code === 'GOOGLE_SESSION_CHANGED' || e?.code === 'GOOGLE_AUTH_EXPIRED') throw e;
         partialErrors.push(`Skipped unreadable legacy delta ${df.name}: ${e.message}`);
       }
     }
 
     // C. Immutable v2 batches (fast incremental pull: skip batches already applied locally when device already has synced state)
-    const sortedV2 = Array.from(v2Batches.values())
+    const allBatchesList = Array.from(v2Batches.values());
+    // Batches already applied locally or already compacted in a verified snapshot are safe to mark verified for compaction
+    allBatchesList.forEach(bf => {
+      if (compactedBatchIdSet.has(bf.batchId) || (hasExistingLocalState && Boolean(alreadyAppliedIds[bf.batchId]))) {
+        verifiedFileIds.batches.add(bf.id);
+      }
+    });
+    const sortedV2 = allBatchesList
       .filter(bf => !compactedBatchIdSet.has(bf.batchId))
       .filter(bf => !(hasExistingLocalState && Boolean(alreadyAppliedIds[bf.batchId])))
       .sort((a, b) =>
@@ -5769,14 +6261,16 @@
       const bf = sortedV2[i];
       report(`☁️ Reading cloud batch ${i + 1}/${sortedV2.length}...`);
       try {
-        const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(bf.id)}?alt=media`);
+        const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(bf.id)}?alt=media`, {}, sess);
         const bJson = await res.json();
         if (!bJson || !Array.isArray(bJson.ops)) {
           partialErrors.push(`Malformed cloud batch ${bf.name}`);
           continue;
         }
+        verifiedFileIds.batches.add(bf.id);
         loadedBatches.push({ batchId: bf.batchId, createdAt: Number(bJson.createdAt || 0), ops: bJson.ops });
       } catch (e) {
+        if (e?.code === 'GOOGLE_SESSION_CHANGED' || e?.code === 'GOOGLE_AUTH_EXPIRED') throw e;
         // Do NOT mark this batchId as applied — keep it pending for retry on next pull!
         partialErrors.push(`Failed reading batch ${bf.name}: ${e.message}`);
       }
@@ -5790,7 +6284,7 @@
         if (op.type === 'retire_sync_id' && op.retired_sync_id && op.target_sync_id) {
           foldRemoteAlias(op.retired_sync_id, op.target_sync_id, op.copy_key || '', op.retired_at || b.createdAt, op.rev || '');
         } else if (op.type === 'upsert_stash' && op.record) {
-          cloudRawItems.push(op.record);
+          cloudRawItems.push(stripRemoteId(op.record));
         } else if (op.type === 'delete_stash' && op.sync_id) {
           foldRemoteTombstone(op.sync_id, op.deleted || b.createdAt);
         } else if (op.type === 'spotify_profile' && op.profile) {
@@ -5822,12 +6316,16 @@
       if (!lf?.id) continue;
       report(`☁️ Reading music library (${i + 1}/${allV2LibraryFiles.length})...`);
       try {
-        const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(lf.id)}?alt=media`);
+        const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(lf.id)}?alt=media`, {}, sess);
         const lJson = await res.json();
         if (lJson && typeof lJson === 'object') {
+          verifiedFileIds.libraries.add(lf.id);
           foldRemoteLibrary(lJson);
+        } else {
+          partialErrors.push(`Malformed library file ${lf.name}`);
         }
       } catch (e) {
+        if (e?.code === 'GOOGLE_SESSION_CHANGED' || e?.code === 'GOOGLE_AUTH_EXPIRED') throw e;
         partialErrors.push(`Failed reading library file ${lf.name}: ${e.message}`);
       }
     }
@@ -5839,14 +6337,18 @@
       );
       for (const sf of sortedSec) {
         try {
-          const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(sf.id)}?alt=media`);
+          const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(sf.id)}?alt=media`, {}, sess);
           const sJson = await res.json();
           if (sJson?.secrets) {
+            verifiedFileIds.secrets.add(sf.id);
             if (!cloudSecrets || Number(sJson.cfgUpdatedAt || 0) >= Number(cloudSecrets._ts || 0)) {
               cloudSecrets = { ...sJson.secrets, _ts: Number(sJson.cfgUpdatedAt || 0) };
             }
           }
-        } catch (_) {}
+        } catch (e) {
+          if (e?.code === 'GOOGLE_SESSION_CHANGED' || e?.code === 'GOOGLE_AUTH_EXPIRED') throw e;
+          partialErrors.push(`Failed reading secrets ${sf.name}: ${e.message}`);
+        }
       }
     }
 
@@ -5893,16 +6395,20 @@
       }
       try {
         report(`☁️ Downloading photo ${downloadedPhotos + 1}...`);
-        const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fInfo.id)}?alt=media`);
+        const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fInfo.id)}?alt=media`, {}, sess);
         const blob = await res.blob();
         const dataUrl = await blobToDataUrl(blob);
         dlCache.set(fname, dataUrl);
         downloadedPhotos++;
       } catch (e) {
+        if (e?.code === 'GOOGLE_SESSION_CHANGED' || e?.code === 'GOOGLE_AUTH_EXPIRED') throw e;
         failedPhotoNames.add(fname);
         partialErrors.push(`Failed downloading ${fname}: ${e.message}`);
       }
     }
+
+    // Guard before Phase 2 commit: if session changed or signed out during downloads, abort before mutating IDB!
+    assertDriveSession(sess);
 
     // ==================== PHASE 2: SINGLE-TRANSACTION ATOMIC RECONCILIATION ====================
     // Reads live stashStore, deleted_sync_ids, aliases, outbox, syncMeta, spotify_profile, and discogs_collection_index
@@ -6006,14 +6512,17 @@
               const cloudStashBySync = new Map();
               for (const rawIt of cloudRawItems) {
                 if (!rawIt?.sync_id) continue;
-                const canonSid = resolveCanonicalSyncId(rawIt.sync_id, mergedAliases);
-                const hydratedRemote = hydrateItemPhotosFromCache(canonSid === rawIt.sync_id ? rawIt : { ...rawIt, sync_id: canonSid });
+                const cleanRaw = stripRemoteId(rawIt);
+                const canonSid = resolveCanonicalSyncId(cleanRaw.sync_id, mergedAliases);
+                const hydratedRemote = hydrateItemPhotosFromCache(canonSid === cleanRaw.sync_id ? cleanRaw : { ...cleanRaw, sync_id: canonSid });
+                delete hydratedRemote.id;
                 const prev = cloudStashBySync.get(canonSid);
                 if (!prev) {
                   cloudStashBySync.set(canonSid, hydratedRemote);
                 } else {
-                  const mRes = CC.mergeStashRecordsDeterministic(prev, hydratedRemote, { duplicateMerge: rawIt.sync_id !== canonSid });
+                  const mRes = CC.mergeStashRecordsDeterministic(prev, hydratedRemote, { duplicateMerge: cleanRaw.sync_id !== canonSid });
                   mRes.merged.sync_id = canonSid;
+                  delete mRes.merged.id;
                   cloudStashBySync.set(canonSid, mRes.merged);
                 }
               }
@@ -6223,6 +6732,7 @@
         deletedCount,
         conflicts: allNewConflictsOut,
         partialErrors,
+        verifiedFileIds,
         spotifyProfile: mergedSpotifyOut,
         discogsCollectionIndex: mergedDiscogsIdxOut,
         listing
@@ -6232,7 +6742,8 @@
 
   // One-tap helper for fresh devices: enables opt-in key sync and immediately pulls saved API keys from ss_v2_secrets_*.json
   CC.loadRemoteSecretsNow = async () => {
-    const listing = await listAppDataFiles();
+    const sess = captureDriveSession();
+    const listing = await listAppDataFiles(sess);
     const { v2Secrets } = listing;
     if (!v2Secrets || v2Secrets.size === 0) {
       return { ok: false, found: false, loadedKeys: [] };
@@ -6243,15 +6754,18 @@
     let latestSec = null;
     for (const sf of sortedSec) {
       try {
-        const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(sf.id)}?alt=media`);
+        const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(sf.id)}?alt=media`, {}, sess);
         const sJson = await res.json();
         if (sJson?.secrets) {
           if (!latestSec || Number(sJson.cfgUpdatedAt || 0) >= Number(latestSec._ts || 0)) {
             latestSec = { ...sJson.secrets, _ts: Number(sJson.cfgUpdatedAt || 0) };
           }
         }
-      } catch (_) {}
+      } catch (e) {
+        if (e?.code === 'GOOGLE_SESSION_CHANGED' || e?.code === 'GOOGLE_AUTH_EXPIRED') throw e;
+      }
     }
+    assertDriveSession(sess);
     if (!latestSec) return { ok: false, found: false, loadedKeys: [] };
 
     CC.cfg.googleSyncSecrets = true;
@@ -6345,6 +6859,7 @@
               }
               if ((normSp.importedSources?.length > 0) || Object.keys(normSp.deletedSourceIds || {}).length > 0) {
                 CC.cfg.libraryDirty = true;
+                metaStore.put({ key: MUSIC_LIBRARY_PENDING_KEY, value: { token: CC.newBatchId(), updatedAt: Date.now() } });
               }
             }
             if (localDiscogsIdx && !queuedTypes.has('discogs_index')) {
@@ -6386,7 +6901,7 @@
     if (nextPendingCount !== null) CC.setPendingCloudChanges(nextPendingCount);
   });
 
-  // Full Two-Way Sync: require active session (prompt ONLY when interactive === true) -> pull -> merge/repair -> upload missing photos -> upload immutable v2 batches -> acknowledge ONLY uploaded batches -> auto-compact when >= 5 batches
+  // Full Two-Way Sync: require active session (prompt ONLY when interactive === true) -> bind immutable session -> pull -> merge/repair -> upload missing photos -> upload immutable v2 batches -> acknowledge ONLY uploaded batches -> auto-compact ONLY verified files with zero partialErrors
   CC.syncNowWithGoogleDrive = async (opts = {}) => {
     const { interactive = false, quiet = false, publishInitialLocal = false } = opts || {};
     if (!CC.isGoogleSignedIn()) {
@@ -6398,11 +6913,13 @@
       await CC.requestGoogleAccessToken('', CC.cfg.googleEmail || CC.cfg.googleBoundEmail || '');
     }
 
+    const sess = captureDriveSession();
     const report = (msg) => { if (!quiet) statusCb(msg, true); };
 
-    // 1. Always pull & merge first via the single shared pull path
-    const pullRes = await CC.pullFromGoogleDrive({ quiet, skipAccountBindOnEmpty: true });
+    // 1. Always pull & merge first via the single shared pull path (bound to the exact same Drive session)
+    const pullRes = await CC.pullFromGoogleDrive({ quiet, skipAccountBindOnEmpty: true, _driveSession: sess });
     if (!pullRes.ok) return pullRes; // e.g., account_mismatch
+    assertDriveSession(sess);
 
     const email = pullRes.email;
     const fileMap = pullRes.listing.map;
@@ -6412,6 +6929,14 @@
     const existingSnapshotFiles = Array.isArray(pullRes.listing.snapshotFiles) ? pullRes.listing.snapshotFiles : [];
     const existingV2Secrets = pullRes.listing.v2Secrets || new Map();
     const existingV2LibraryFiles = Array.isArray(pullRes.listing.allV2LibraryFiles) ? pullRes.listing.allV2LibraryFiles : [];
+    const pullPartialErrors = Array.isArray(pullRes.partialErrors) ? pullRes.partialErrors : [];
+    const verifiedIds = pullRes.verifiedFileIds || {
+      snapshots: new Set(),
+      batches: new Set(),
+      libraries: new Set(),
+      secrets: new Set(),
+      legacyDeltas: new Set()
+    };
 
     if (pullRes.emptyCloud) {
       if (!publishInitialLocal && pullRes.hasLocalData && !CC.cfg.googleBoundEmail) {
@@ -6425,6 +6950,7 @@
 
     // 2. Coalesce redundant queued outbox batches, then atomically snapshot & mark matching-account batches 'uploading' inside ONE readwrite transaction
     await CC.coalesceCloudOutbox();
+    assertDriveSession(sess);
     const activeEmailNorm = String(email || '').trim().toLowerCase();
     const batchMatchesActiveAccount = (b) => {
       const bAcct = String(b?.accountEmail || '').trim().toLowerCase();
@@ -6465,7 +6991,7 @@
         const blob = dataUrlToBlob(s);
         if (blob) {
           report(`☁️ Uploading photo ${uploadedPhotos + 1}...`);
-          const created = await uploadAppDataMultipart(fname, blob, blob.type || 'image/webp');
+          const created = await uploadAppDataMultipart(fname, blob, blob.type || 'image/webp', null, sess);
           fileMap.set(fname, { id: created.id, name: fname });
           uploadedPhotoSet.add(fname);
           uploadedPhotos++;
@@ -6525,6 +7051,7 @@
 
     // Upload each coalesced outbox batch as a NEW immutable ss_v2_batch_<batchId>.json file (POST).
     for (let i = 0; i < batchesToUpload.length; i++) {
+      assertDriveSession(sess);
       const batch = batchesToUpload[i];
       const fname = `ss_v2_batch_${batch.batchId}.json`;
       if (existingV2Batches.has(batch.batchId) || fileMap.has(fname)) {
@@ -6553,7 +7080,9 @@
       const created = await uploadAppDataMultipart(
         fname,
         new Blob([JSON.stringify(payload)], { type: 'application/json' }),
-        'application/json'
+        'application/json',
+        null,
+        sess
       );
       if (!created?.id) {
         throw new Error(`Failed to confirm upload of ${fname}`);
@@ -6565,12 +7094,14 @@
     }
 
     // Dedicated Music Library sync file (ss_v2_library_<batchId>.json):
-    // Keeps heavy CSV/ZIP buckets completely out of normal Stash sync batches, with safe cleanup of ONLY known prior files!
+    // Snapshots unique pending-library token inside ONE readonly transaction before upload and clears it ONLY if unchanged after upload (C05).
+    // Deletes old library files ONLY when pull had ZERO partialErrors and each file was verified readable (C03).
     let uploadedLibrary = false;
     let uploadedLibFileId = '';
     try {
-      const curSpRaw = (await CC.idbGet('meta', 'spotify_profile'))?.value || null;
-      const curSp = curSpRaw ? CC.normalizeMusicLibraryProfile(curSpRaw) : null;
+      const libSnap = await readDriveSnapshotState();
+      const curSp = libSnap.spotify ? CC.normalizeMusicLibraryProfile(libSnap.spotify) : null;
+      const snapshotPendingToken = libSnap.pendingLibToken || '';
       const hasLocalLibrary = Boolean(
         curSp && (
           (Array.isArray(curSp.importedSources) && curSp.importedSources.length > 0) ||
@@ -6578,11 +7109,13 @@
         )
       );
       const shouldUploadLibrary = Boolean(
+        snapshotPendingToken ||
         CC.cfg.libraryDirty ||
         (hasLocalLibrary && (existingV2LibraryFiles.length === 0 || publishInitialLocal)) ||
         (existingV2LibraryFiles.length > 1 && hasLocalLibrary)
       );
       if (shouldUploadLibrary && curSp) {
+        assertDriveSession(sess);
         report('☁️ Uploading music library sync file...');
         const libBatchId = CC.newBatchId();
         const libName = `ss_v2_library_${libBatchId}.json`;
@@ -6598,22 +7131,41 @@
         const libCreated = await uploadAppDataMultipart(
           libName,
           new Blob([JSON.stringify(libPayload)], { type: 'application/json' }),
-          'application/json'
+          'application/json',
+          null,
+          sess
         );
         if (libCreated?.id) {
           uploadedLibrary = true;
           uploadedLibFileId = libCreated.id;
-          CC.cfg.libraryDirty = false;
+          let stillPendingAfterUpload = false;
+          await withLocalCommitLock(async () => {
+            await CC.idbAtomicWrite(({ metaStore }) => {
+              const req = metaStore.get(MUSIC_LIBRARY_PENDING_KEY);
+              req.onsuccess = () => {
+                const liveTok = String(req.result?.value?.token || '');
+                if (!liveTok || liveTok === snapshotPendingToken) {
+                  metaStore.delete(MUSIC_LIBRARY_PENDING_KEY);
+                } else {
+                  stillPendingAfterUpload = true;
+                }
+              };
+            });
+          });
+          CC.cfg.libraryDirty = stillPendingAfterUpload;
           CC.persistCfg();
-          // Delete ONLY older library files that were already read/folded in pullRes (never touching concurrent uploads!)
-          for (const oldLib of existingV2LibraryFiles) {
-            if (oldLib?.id && oldLib.id !== libCreated.id) {
-              await deleteAppDataFile(oldLib.id);
+          // C03: Delete ONLY verified-readable older library files when pull had zero partialErrors!
+          if (pullPartialErrors.length === 0) {
+            for (const oldLib of existingV2LibraryFiles) {
+              if (oldLib?.id && oldLib.id !== libCreated.id && verifiedIds.libraries.has(oldLib.id)) {
+                await deleteAppDataFile(oldLib.id, sess);
+              }
             }
           }
         }
       }
     } catch (libErr) {
+      if (libErr?.code === 'GOOGLE_SESSION_CHANGED' || libErr?.code === 'GOOGLE_AUTH_EXPIRED') throw libErr;
       console.warn('Library sync upload deferred:', libErr?.message || libErr);
     }
 
@@ -6632,6 +7184,8 @@
     );
     let uploadedSecrets = false;
     if (shouldUploadSecrets) {
+      assertDriveSession(sess);
+      const secretsStamp = Number(CC.cfg.cfgUpdatedAt || 0);
       const secretsObj = {};
       SECRET_KEYS.forEach(k => { secretsObj[k] = CC.cfg[k]; });
       const secBatchId = CC.newBatchId();
@@ -6641,15 +7195,19 @@
         cfgUpdatedAt: Number(CC.cfg.cfgUpdatedAt || Date.now()),
         secrets: secretsObj
       })], { type: 'application/json' });
-      const secCreated = await uploadAppDataMultipart(`ss_v2_secrets_${secBatchId}.json`, secBlob, 'application/json');
+      const secCreated = await uploadAppDataMultipart(`ss_v2_secrets_${secBatchId}.json`, secBlob, 'application/json', null, sess);
       if (secCreated?.id) {
         uploadedSecrets = true;
-        CC.cfg.secretsDirty = false;
-        CC.persistCfg();
-        // Clean up older superseded secrets files after confirming new upload
-        for (const oldSec of existingV2Secrets.values()) {
-          if (oldSec?.id && oldSec.id !== secCreated.id) {
-            await deleteAppDataFile(oldSec.id);
+        if (Number(CC.cfg.cfgUpdatedAt || 0) === secretsStamp) {
+          CC.cfg.secretsDirty = false;
+          CC.persistCfg();
+        }
+        // C03: Clean up ONLY verified-readable older secrets files when pull had zero partialErrors
+        if (pullPartialErrors.length === 0) {
+          for (const oldSec of existingV2Secrets.values()) {
+            if (oldSec?.id && oldSec.id !== secCreated.id && verifiedIds.secrets.has(oldSec.id)) {
+              await deleteAppDataFile(oldSec.id, sess);
+            }
           }
         }
       }
@@ -6683,94 +7241,106 @@
       CC.setPendingCloudChanges(remainingQueue.length);
     });
 
-    // 4. Safe Google Drive Auto-Compaction (Max 5 sync files: 1 immutable snapshot + up to 4 recent batches)
-    // NEVER deletes any remote batch file that wasn't explicitly included in compactedBatchIds!
+    // 4. Safe Google Drive Auto-Compaction (C03):
+    // ONLY compacts & deletes when pullRes had ZERO partialErrors, reading local state inside ONE readonly transaction (readDriveSnapshotState),
+    // and ONLY deleting remote batches/snapshots/deltas that were verified readable in this pull (or uploaded in this run)!
     let uploadedSnapFileId = '';
     const nextCompactedSet = new Set(Array.isArray(pullRes.compactedBatchIds) ? pullRes.compactedBatchIds : []);
-    try {
-      const priorCompacted = new Set(Array.isArray(pullRes.compactedBatchIds) ? pullRes.compactedBatchIds : []);
-      const uncompactedBatchFiles = [];
-      const seenFileIds = new Set();
-      [...allRemoteBatchFiles, ...uploadedBatchFiles].forEach(bf => {
-        if (!bf?.id || seenFileIds.has(bf.id)) return;
-        seenFileIds.add(bf.id);
-        if (!priorCompacted.has(bf.batchId)) {
-          uncompactedBatchFiles.push(bf);
-        }
-      });
+    if (pullPartialErrors.length === 0) {
+      try {
+        const priorCompacted = new Set(Array.isArray(pullRes.compactedBatchIds) ? pullRes.compactedBatchIds : []);
+        const uploadedBatchIdSet = new Set(uploadedBatchFiles.map(b => b.id));
+        const uncompactedBatchFiles = [];
+        const seenFileIds = new Set();
+        [...allRemoteBatchFiles, ...uploadedBatchFiles].forEach(bf => {
+          if (!bf?.id || seenFileIds.has(bf.id)) return;
+          seenFileIds.add(bf.id);
+          const isVerified = uploadedBatchIdSet.has(bf.id) || verifiedIds.batches.has(bf.id);
+          if (isVerified && !priorCompacted.has(bf.batchId)) {
+            uncompactedBatchFiles.push(bf);
+          }
+        });
 
-      const shouldCompact = uncompactedBatchFiles.length >= 5 || existingSnapshotFiles.length >= 2;
-      if (shouldCompact) {
-        report(`☁️ Compacting ${uncompactedBatchFiles.length} Drive batch(es) into 1 snapshot...`);
-        const latestStash = await CC.idbGetAll('stash');
-        const latestDeleted = (await CC.idbGet('meta', 'deleted_sync_ids'))?.value || {};
-        const latestAliases = (await CC.idbGet('meta', SYNC_ID_ALIASES_KEY))?.value || {};
-        const latestSpRaw = (await CC.idbGet('meta', 'spotify_profile'))?.value || null;
-        const latestDiscogsIdx = (await CC.idbGet('meta', 'discogs_collection_index'))?.value || null;
+        const verifiedSnapshots = existingSnapshotFiles.filter(sf => sf?.id && verifiedIds.snapshots.has(sf.id));
+        const verifiedLegacyDeltas = legacyDeltaFiles.filter(df => df?.id && verifiedIds.legacyDeltas.has(df.id));
+        const shouldCompact = uncompactedBatchFiles.length >= 5 || verifiedSnapshots.length >= 2;
 
-        // Keep snapshot lean: store compact Taste Profile metadata (heavy CSV library lives in ss_v2_library_*.json!)
-        const compactTasteProfile = latestSpRaw ? {
-          tasteDna: latestSpRaw.tasteDna || '',
-          tasteProfileOrigin: latestSpRaw.tasteProfileOrigin || 'manual',
-          tasteManualSeed: latestSpRaw.tasteManualSeed || '',
-          softSpots: '',
-          dnaUpdatedAt: Number(latestSpRaw.dnaUpdatedAt || 0),
-          libraryUpdatedAt: Number(latestSpRaw.libraryUpdatedAt || 0)
-        } : null;
+        if (shouldCompact) {
+          assertDriveSession(sess);
+          report(`☁️ Compacting ${uncompactedBatchFiles.length} Drive batch(es) into 1 snapshot...`);
+          // C03: Single readonly transaction snapshot of all IDB state
+          const snapState = await readDriveSnapshotState();
+          const latestStash = snapState.stash;
+          const latestDeleted = snapState.deleted;
+          const latestAliases = snapState.aliases;
+          const latestSpRaw = snapState.spotify;
+          const latestDiscogsIdx = snapState.discogsIdx;
 
-        const dehydratedStash = [];
-        for (const rec of latestStash) {
-          dehydratedStash.push(await dehydrateRecord(rec));
-        }
-        const snapPrefs = { cfgUpdatedAt: Number(CC.cfg.cfgUpdatedAt || Date.now()) };
-        PREF_KEYS.forEach(k => { snapPrefs[k] = CC.cfg[k]; });
+          // Keep snapshot lean: store compact Taste Profile metadata (heavy CSV library lives in ss_v2_library_*.json!)
+          const compactTasteProfile = latestSpRaw ? {
+            tasteDna: latestSpRaw.tasteDna || '',
+            tasteProfileOrigin: latestSpRaw.tasteProfileOrigin || 'manual',
+            tasteManualSeed: latestSpRaw.tasteManualSeed || '',
+            softSpots: '',
+            dnaUpdatedAt: Number(latestSpRaw.dnaUpdatedAt || 0),
+            libraryUpdatedAt: Number(latestSpRaw.libraryUpdatedAt || 0)
+          } : null;
 
-        const includedBatchIds = uncompactedBatchFiles.map(b => b.batchId).filter(Boolean);
-        includedBatchIds.forEach(bid => nextCompactedSet.add(bid));
-        const nextCompactedIds = Array.from(nextCompactedSet);
-        const snapBatchId = CC.newBatchId();
-        const snapName = `ss_v2_snapshot_${snapBatchId}.json`;
-        const snapPayload = {
-          formatVersion: 2,
-          snapshotId: snapBatchId,
-          createdAt: Date.now(),
-          deviceId: CC.getDeviceId(),
-          stash: dehydratedStash,
-          tombstones: latestDeleted,
-          sync_id_aliases: latestAliases,
-          spotify_profile: compactTasteProfile,
-          discogs_index: latestDiscogsIdx,
-          prefs: snapPrefs,
-          compactedBatchIds: nextCompactedIds
-        };
+          const dehydratedStash = [];
+          for (const rec of latestStash) {
+            dehydratedStash.push(await dehydrateRecord(rec));
+          }
+          const snapPrefs = { cfgUpdatedAt: Number(CC.cfg.cfgUpdatedAt || Date.now()) };
+          PREF_KEYS.forEach(k => { snapPrefs[k] = CC.cfg[k]; });
 
-        // Upload new immutable snapshot first and confirm created.id BEFORE deleting any old files
-        const snapCreated = await uploadAppDataMultipart(
-          snapName,
-          new Blob([JSON.stringify(snapPayload)], { type: 'application/json' }),
-          'application/json'
-        );
-        if (snapCreated?.id) {
-          uploadedSnapFileId = snapCreated.id;
-          // STRICT SAFETY: Only delete batches whose batchId is explicitly in nextCompactedSet,
-          // and only snapshots that existed in pullRes.listing (never a concurrent snapshot from another device!)
-          const safeBatchesToDelete = uncompactedBatchFiles.filter(bf => bf?.batchId && nextCompactedSet.has(bf.batchId));
-          const filesToDelete = [
-            ...safeBatchesToDelete,
-            ...existingSnapshotFiles.filter(sf => sf?.id && sf.id !== snapCreated.id),
-            ...legacyDeltaFiles
-          ];
-          const deletedIds = new Set();
-          for (const df of filesToDelete) {
-            if (!df?.id || deletedIds.has(df.id)) continue;
-            deletedIds.add(df.id);
-            const okDel = await deleteAppDataFile(df.id);
-            if (okDel) compactedBatches++;
+          const includedBatchIds = uncompactedBatchFiles.map(b => b.batchId).filter(Boolean);
+          includedBatchIds.forEach(bid => nextCompactedSet.add(bid));
+          const nextCompactedIds = Array.from(nextCompactedSet);
+          const snapBatchId = CC.newBatchId();
+          const snapName = `ss_v2_snapshot_${snapBatchId}.json`;
+          const snapPayload = {
+            formatVersion: 2,
+            snapshotId: snapBatchId,
+            createdAt: Date.now(),
+            deviceId: CC.getDeviceId(),
+            stash: dehydratedStash,
+            tombstones: latestDeleted,
+            sync_id_aliases: latestAliases,
+            spotify_profile: compactTasteProfile,
+            discogs_index: latestDiscogsIdx,
+            prefs: snapPrefs,
+            compactedBatchIds: nextCompactedIds
+          };
+
+          // Upload new immutable snapshot first and confirm created.id BEFORE deleting any old files
+          const snapCreated = await uploadAppDataMultipart(
+            snapName,
+            new Blob([JSON.stringify(snapPayload)], { type: 'application/json' }),
+            'application/json',
+            null,
+            sess
+          );
+          if (snapCreated?.id) {
+            uploadedSnapFileId = snapCreated.id;
+            const safeBatchesToDelete = uncompactedBatchFiles.filter(bf => bf?.batchId && nextCompactedSet.has(bf.batchId));
+            const filesToDelete = [
+              ...safeBatchesToDelete,
+              ...verifiedSnapshots.filter(sf => sf?.id && sf.id !== snapCreated.id),
+              ...verifiedLegacyDeltas
+            ];
+            const deletedIds = new Set();
+            for (const df of filesToDelete) {
+              if (!df?.id || deletedIds.has(df.id)) continue;
+              deletedIds.add(df.id);
+              const okDel = await deleteAppDataFile(df.id, sess);
+              if (okDel) compactedBatches++;
+            }
           }
         }
+      } catch (compactErr) {
+        if (compactErr?.code === 'GOOGLE_SESSION_CHANGED' || compactErr?.code === 'GOOGLE_AUTH_EXPIRED') throw compactErr;
+        console.warn('Drive auto-compaction deferred:', compactErr?.message || compactErr);
       }
-    } catch (compactErr) {
-      console.warn('Drive auto-compaction deferred:', compactErr?.message || compactErr);
     }
 
     // 5. Post-Upload Verification Pull: if another device concurrently uploaded a batch, library, or snapshot mid-upload,
@@ -6778,7 +7348,8 @@
     let finalPullRes = pullRes;
     if (uploadedBatches > 0 || uploadedLibrary || uploadedSecrets || compactedBatches > 0) {
       try {
-        const postList = await listAppDataFiles();
+        assertDriveSession(sess);
+        const postList = await listAppDataFiles(sess);
         const knownOldLibIds = new Set(existingV2LibraryFiles.map(f => f.id));
         if (uploadedLibFileId) knownOldLibIds.add(uploadedLibFileId);
         const knownOldSnapIds = new Set(existingSnapshotFiles.map(f => f.id));
@@ -6792,17 +7363,19 @@
 
         if (hasUnappliedConcurrentBatch || hasConcurrentLibrary || hasConcurrentSnapshot) {
           report('☁️ Merging concurrent remote update...');
-          const followup = await CC.pullFromGoogleDrive({ quiet, skipAccountBindOnEmpty: true, _prefetchedListing: postList });
+          const followup = await CC.pullFromGoogleDrive({ quiet, skipAccountBindOnEmpty: true, _prefetchedListing: postList, _driveSession: sess });
           if (followup?.ok) {
             finalPullRes = followup;
             finalStashCount = followup.stashCount ?? finalStashCount;
           }
         }
       } catch (verifyErr) {
+        if (verifyErr?.code === 'GOOGLE_SESSION_CHANGED' || verifyErr?.code === 'GOOGLE_AUTH_EXPIRED') throw verifyErr;
         console.warn('Post-upload verification pull skipped:', verifyErr?.message || verifyErr);
       }
     }
 
+    assertDriveSession(sess);
     CC.cfg.googleLastSyncAt = Date.now();
     CC.persistCfg();
 
@@ -6831,6 +7404,61 @@
 
   // Alias for backward compatibility
   CC.syncWithGoogleDrive = CC.syncNowWithGoogleDrive;
+
+  // Danger Zone: Wipe ALL files in Google Drive appDataFolder for the signed-in account, then sign out
+  CC.wipeAllGoogleDriveAppData = async () => {
+    const sess = captureDriveSession();
+    statusCb('🗑️ Listing Google Drive appDataFolder files...', true);
+    const listing = await listAppDataFiles(sess);
+    const allFiles = Array.isArray(listing.allFiles) ? listing.allFiles : Array.from(listing.map.values());
+    let deletedCount = 0;
+    const seen = new Set();
+    for (let i = 0; i < allFiles.length; i++) {
+      const f = allFiles[i];
+      if (!f?.id || seen.has(f.id)) continue;
+      seen.add(f.id);
+      statusCb(`🗑️ Deleting cloud file ${deletedCount + 1}/${allFiles.length}...`, true);
+      const ok = await deleteAppDataFile(f.id, sess);
+      if (ok) deletedCount++;
+    }
+    CC.signOutGoogle();
+    return { ok: true, deletedCount };
+  };
+
+  // Danger Zone: Wipe ALL local IndexedDB stores, localStorage/sessionStorage keys, and app caches
+  CC.wipeAllLocalData = async () => {
+    await withLocalCommitLock(async () => {
+      try {
+        await CC.idbAtomicWrite(({ stashStore, metaStore }) => {
+          stashStore.clear();
+          metaStore.clear();
+        });
+      } catch (_) {}
+      try {
+        const toClear = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && /^(cratecheck_|softspot_)/i.test(k)) toClear.push(k);
+        }
+        toClear.forEach(k => { try { localStorage.removeItem(k); } catch (_) {} });
+      } catch (_) {}
+      try {
+        const sClear = [];
+        for (let i = 0; i < sessionStorage.length; i++) {
+          const k = sessionStorage.key(i);
+          if (k && /^(cratecheck_|softspot_)/i.test(k)) sClear.push(k);
+        }
+        sClear.forEach(k => { try { sessionStorage.removeItem(k); } catch (_) {} });
+      } catch (_) {}
+      try {
+        if ('caches' in window && typeof caches.keys === 'function') {
+          const keys = await caches.keys();
+          await Promise.all(keys.filter(k => /^(softspot|cratecheck)/i.test(k)).map(k => caches.delete(k)));
+        }
+      } catch (_) {}
+    });
+    return { ok: true };
+  };
 
   // Deterministic legacy fallback ID for pre-sync_id backups (immutable identity fields only so editing notes/grades never creates duplicates)
   function computeLegacyFingerprintSyncId(rec) {

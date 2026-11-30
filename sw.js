@@ -1,4 +1,5 @@
-const SHELL_VERSION = '2.5.5';
+const SHELL_VERSION = '2.6.0';
+const SHELL_MARKER = '/* softspot-shell: ' + SHELL_VERSION + ' */';
 const SCOPE_PATH = new URL(self.registration.scope).pathname;
 
 function hashScopePath(str) {
@@ -39,14 +40,60 @@ const OPTIONAL_LOGO_ASSETS = [
   './logo/icon-512-maskable.png'
 ];
 
+function isPrivacyPath(pathname) {
+  return /\/privacy(\.html|\/)?$/i.test(String(pathname || ''));
+}
+
+function isTermsPath(pathname) {
+  return /\/terms(\.html|\/)?$/i.test(String(pathname || ''));
+}
+
+function isVerifiedHtmlForPath(assetPath, htmlText) {
+  const txt = String(htmlText || '');
+  if (isPrivacyPath(assetPath) || isTermsPath(assetPath)) {
+    return txt.includes('src/style.css?v=' + SHELL_VERSION);
+  }
+  return (
+    txt.includes('src/style.css?v=' + SHELL_VERSION) &&
+    txt.includes('src/apis.js?v=' + SHELL_VERSION) &&
+    txt.includes('src/app.js?v=' + SHELL_VERSION)
+  );
+}
+
+function isVerifiedCodeAsset(text) {
+  return String(text || '').includes(SHELL_MARKER);
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
+    // C09: Fetch and verify ALL release markers & HTML version links BEFORE committing to cache.
+    // Let active tabs finish cleanly on the current release without forcing immediate activation.
+    const verifiedPairs = [];
+    for (const asset of SHELL_ASSETS) {
+      const res = await fetch(asset, { cache: 'no-cache' });
+      if (!res || !res.ok) {
+        throw new Error('SW install failed fetching ' + asset + ' (HTTP ' + (res ? res.status : 'ERR') + ')');
+      }
+      const text = await res.clone().text();
+      if (asset.includes('/src/')) {
+        if (!isVerifiedCodeAsset(text)) {
+          throw new Error('SW install aborted: missing release marker in ' + asset);
+        }
+      } else {
+        if (!isVerifiedHtmlForPath(asset, text)) {
+          throw new Error('SW install aborted: HTML version mismatch in ' + asset);
+        }
+      }
+      verifiedPairs.push([asset, res]);
+    }
+
     const cache = await caches.open(CACHE_NAME);
-    await cache.addAll(SHELL_ASSETS);
+    for (const [asset, res] of verifiedPairs) {
+      await cache.put(asset, res);
+    }
     await Promise.all(
       OPTIONAL_LOGO_ASSETS.map((asset) => cache.add(asset).catch(() => {}))
     );
-    await self.skipWaiting();
   })());
 });
 
@@ -78,8 +125,8 @@ function isShellRequest(request, url) {
   const p = url.pathname || '';
   return p === SCOPE_PATH ||
     p.endsWith('/index.html') ||
-    p.endsWith('/privacy.html') ||
-    p.endsWith('/terms.html') ||
+    isPrivacyPath(p) ||
+    isTermsPath(p) ||
     p.endsWith('/src/style.css') ||
     p.endsWith('/src/apis.js') ||
     p.endsWith('/src/app.js') ||
@@ -112,18 +159,16 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (!isShellRequest(req, url)) return;
 
-  // Network-first with collision-free scope-isolated cache, 5xx outage fallback,
-  // page-accurate legal route caching, and atomic version-locked caching.
+  // Network-first with scope-isolated cache, verified marker/version checks,
+  // clean extensionless legal route mapping (/privacy, /terms), and 5xx outage fallback.
   event.respondWith((async () => {
     const cache = await caches.open(CACHE_NAME);
     const p = url.pathname || '';
-    const isPrivacyNav = p.endsWith('/privacy.html');
-    const isTermsNav = p.endsWith('/terms.html');
+    const isPrivacyNav = isPrivacyPath(p);
+    const isTermsNav = isTermsPath(p);
 
     const serveFallback = async () => {
-      if (req.mode === 'navigate') {
-        const exactNav = await cache.match(req);
-        if (exactNav) return exactNav;
+      if (req.mode === 'navigate' || isPrivacyNav || isTermsNav) {
         if (isPrivacyNav) {
           const cachedPrivacy = await cache.match('./privacy.html');
           if (cachedPrivacy) return cachedPrivacy;
@@ -132,6 +177,8 @@ self.addEventListener('fetch', (event) => {
           const cachedTerms = await cache.match('./terms.html');
           if (cachedTerms) return cachedTerms;
         }
+        const exactNav = await cache.match(req);
+        if (exactNav) return exactNav;
         const cachedIndex = await cache.match('./index.html') || await cache.match('./');
         if (cachedIndex) return cachedIndex;
       } else {
@@ -149,35 +196,47 @@ self.addEventListener('fetch', (event) => {
       if (!networkRes || networkRes.status >= 500) {
         return await serveFallback();
       }
+      // If a static host doesn't rewrite extensionless /privacy or /terms (404), serve the cached legal page cleanly
+      if (networkRes.status === 404 && (isPrivacyNav || isTermsNav)) {
+        const cachedLegal = await cache.match(isPrivacyNav ? './privacy.html' : './terms.html');
+        if (cachedLegal) return cachedLegal;
+      }
       if (networkRes.ok && (networkRes.type === 'basic' || networkRes.type === 'default')) {
         if (req.mode === 'navigate') {
           const textCopy = networkRes.clone();
           const cacheCopy = networkRes.clone();
           if (isPrivacyNav) {
             textCopy.text().then((htmlText) => {
-              if (htmlText.includes('src/style.css?v=' + SHELL_VERSION)) {
+              if (isVerifiedHtmlForPath('./privacy.html', htmlText)) {
                 cache.put('./privacy.html', cacheCopy).catch(() => {});
               }
             }).catch(() => {});
           } else if (isTermsNav) {
             textCopy.text().then((htmlText) => {
-              if (htmlText.includes('src/style.css?v=' + SHELL_VERSION)) {
+              if (isVerifiedHtmlForPath('./terms.html', htmlText)) {
                 cache.put('./terms.html', cacheCopy).catch(() => {});
               }
             }).catch(() => {});
           } else {
             textCopy.text().then((htmlText) => {
-              if (
-                htmlText.includes('src/app.js?v=' + SHELL_VERSION) &&
-                htmlText.includes('src/apis.js?v=' + SHELL_VERSION) &&
-                htmlText.includes('src/style.css?v=' + SHELL_VERSION)
-              ) {
+              if (isVerifiedHtmlForPath('./index.html', htmlText)) {
                 cache.put('./index.html', cacheCopy).catch(() => {});
               }
             }).catch(() => {});
           }
         } else if (isMatchingVersionedAsset(url)) {
-          cache.put(req, networkRes.clone()).catch(() => {});
+          const isCode = p.endsWith('/src/style.css') || p.endsWith('/src/apis.js') || p.endsWith('/src/app.js');
+          if (isCode) {
+            const textCopy = networkRes.clone();
+            const cacheCopy = networkRes.clone();
+            textCopy.text().then((codeText) => {
+              if (isVerifiedCodeAsset(codeText)) {
+                cache.put(req, cacheCopy).catch(() => {});
+              }
+            }).catch(() => {});
+          } else {
+            cache.put(req, networkRes.clone()).catch(() => {});
+          }
         }
       }
       return networkRes;

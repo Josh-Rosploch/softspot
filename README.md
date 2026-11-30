@@ -6,32 +6,32 @@ A zero-backend, sharp monochrome industrial Progressive Web App (PWA) for scanni
 
 ---
 
-## Core Features (v2.5.5)
+## Core Features (v2.6.0)
 
 | Area | Highlights |
 | --- | --- |
-| **Per-Service Multi-Platform `.zip` / `.csv` Music Library Manager** | Zero Spotify OAuth/PKCE friction! Independent upload cards for **Top 5 services** (**Spotify via Exportify — Recommended**, **Apple Music**, **YouTube Music**, **Amazon Music**, **Tidal**) plus **14 more services** (SoundCloud, Deezer, Pandora, YouTube, Last.fm, Qobuz, iTunes, Beatport, Audiomack, Yandex Music, Anghami, KKBOX, Boomplay, SoundMachine). Built-in pure-JS `.zip` extractor (`STORED` + `DEFLATED`, content-hash deduplication), smart parsers for Exportify, TuneMyMusic (`Favorite`/`Playlist`/`Album`/`Artist`), and Last.fm, plus granular per-service and per-playlist Enable/Disable/Delete controls. |
-| **Exportify Statistical Taste Fingerprint & Anti-Double-Expand Profile** | Computes Top 25 core genres + distinct niche/long-tail genre pockets, Artist Frequency Transform (`Core Favorite >= 10`, `Familiar 3–9`, `1–2 song discovery` + eclecticness %), Era curve, Popularity profile, and Sonic Audio Feature fingerprint (energy, valence, danceability, acousticness, instrumentalness, BPM, Major/Minor %, duration). Powers both low-token **Auto-Draft Profile** and scan-time matching, with an anti-double-expand guard + `↩️ Edit Raw Notes` on `✨ Expand with AI`. |
-| **True Auto-Save, Live Sync Pill & Concurrent-Safe Google Drive CRDT** | Eliminated manual Save buttons across Gemini, Discogs, and Taste Profile with debounced/paste/blur auto-save and `✓ Auto-saved` indicators. Live header pill (`☁️ Syncing...`, `☁️ Synced`, `☁️ Pending (N)`, `☁️ Reconnect`, `☁️ Off`). Dedicated `ss_v2_library_<batchId>.json` sync with deterministic CRDT merge, safe snapshot compaction, multi-snapshot convergence, post-upload concurrent verification pull, and **opt-out API key sync** (ON by default). |
-| **11-Service Mini-Player "Open In" & Streamlined 4-Step Rebuild** | Keyless Mini-Player "Open In" links for **Spotify, Apple Music, Tidal, YouTube Music, Amazon Music, Deezer, SoundCloud, Qobuz, Pandora, Last.fm, and YouTube** (auto-enabled when importing that service and synced across devices). Streamlined 4-step **Rebuild & Sync Workflow** in Settings #5 with automatic Drive pre-sync. |
-| **Official `logo/` Suite, Monochrome Dark & Light Modes & Smart Onboarding** | Logo-only `<header>` powered by `logo/logo.svg`, auto-adapting `logo/favicon.svg`, full **Monochrome Light & Dark Modes** (`0px` sharp corners, pure achromatic grayscale), smart Step 1 **`🔑 Load Saved Keys`** routing, and crisp 2-card Step 4 Taste setup. |
-| **8-Photo Capture, Zero-Hallucination Verification & Pile Scanner** | Up to **8 photos** per scan with format-aware camera guides, **🔒 Factory Sealed Mode**, multi-copy support, slot-cited `visual_proof` anti-hallucination verification, **🧟 Franken-Copy Detector**, **📥 Offline Thrift Queue**, and **Multi-Shot Pile Scanner**. |
+| **Hardened Drive Sync, IDB & Gemini Resilience** | Transaction-complete IDB writes, immutable `{ epoch, token }` Google Drive sessions, `q=trashed = false` + `incompleteSearch` protection, verified-file-only compaction, unique pending-library tokens, atomic `updateMusicProfile`, anti-resurrection Stash edits, ZIP CRC32 & size/row bounds, safe URL/DOM hygiene, CSV formula neutralization, and release-marker verified Service Worker installs. Gemini requests now enforce 60s timeouts, HTTP 429 `Retry-After` / 15s→30s→60s countdown backoff, immediate safety-block handling, and 12-item Stash Recalibration batches. |
+| **Streamlined 4-Accordion Settings & Danger Zone Wipe** | Consolidated Settings into 4 crisp accordions (**1. Cloud Sync & Data**, **2. Gemini Cloud & Playback**, **3. Discogs Account & Preferences**, **4. Music Library & Taste Profile**) with Local Point-in-Time JSON/CSV Backups, **Re-run Setup Guide** + **How to Scan Tutorial** buttons, one-click **Delete Everything & Start Fresh** (local + Drive `appDataFolder`), and a symmetrical 3-item footer (`Privacy Policy · Terms of Service · Contact`). |
+| **Unified Auto-Detecting Music Library Manager** | One primary **`📂 Upload Music Library (.zip or .csv)`** button auto-detects Spotify (Exportify `.zip`/`.csv`), Apple Music, YouTube Music, Amazon Music, Tidal, SoundCloud, Last.fm, and 12 more platforms from `<Service> - id` headers, Exportify `Track URI`, filenames, playlist names, and headerless scrobbles. Only imported/added service cards are rendered, every service is deletable, and expanded playlist lists stay open across toggles. |
+| **Signed / Autographed Copy Support** | First-class **`✍️ Signed`** flag across Scan, Inspector, Stash cards, Stash Detail (editable toggle), CSV export, and Drive sync. Gemini Vision detects visible autographs, documents signature placement & legibility in condition notes, and treats signed + shrink-wrapped copies as **Signed / Resealed** rather than auto-`Mint (M)`. |
+| **Interactive "How to Scan" Tutorial & Clean URLs** | Crisp 3-slide monochrome quick tutorial accessible from the subtle `?` button in Scan view and Settings #1 covering Single Item, Pile / Shelf Scan, and Offline Queue & Stash. Clickable header logos everywhere and clean extensionless `./privacy` and `./terms` routes backed by `sw.js`. |
+| **8-Photo Capture, Zero-Hallucination Verification & Pile Scanner** | Up to **8 photos** per scan with format-aware camera guides, **🔒 Factory Sealed** & **✍️ Signed** flags, multi-copy support, slot-cited `visual_proof` verification, **🧟 Franken-Copy Detector**, **📥 Offline Thrift Queue**, and **Multi-Shot Pile Scanner**. |
 
 ---
 
-## Project Structure (`v2.5.5/`)
+## Project Structure (`v2.6.0/`)
 
 ```text
-v2.5.5/
+v2.6.0/
 ├── index.html          # Main PWA shell
-├── sw.js               # Scope-isolated Service Worker (SHELL_VERSION = '2.5.5')
-├── privacy.html        # Privacy Policy (offline-cached)
-├── terms.html          # Terms of Service (offline-cached)
+├── sw.js               # Scope-isolated Service Worker with release-marker verification (SHELL_VERSION = '2.6.0')
+├── privacy.html        # Privacy Policy (offline-cached, clean /privacy route)
+├── terms.html          # Terms of Service (offline-cached, clean /terms route)
 ├── DESIGN.md           # Sharp Monochrome Dark & Light Design System
 ├── CHANGELOG.md        # Release notes
 ├── README.md           # Project overview
 ├── src/
-│   ├── style.css       # Monochrome Dark & Light CSS tokens & layout
+│   ├── style.css       # Monochrome Dark & Light CSS tokens & layout (/* softspot-shell: 2.6.0 */)
 │   ├── apis.js         # Gemini, Discogs, Google Drive V2 CRDT, ZIP/CSV Library & Audio engines
 │   └── app.js          # UI state, camera viewfinder, verification, library manager & Stash logic
 └── logo/
@@ -54,7 +54,7 @@ v2.5.5/
    - **Step 1 (Optional):** Connect Google Drive (`drive.appdata`) to sync your Stash, photos, music libraries, and Taste Profile across phone & PC (or tap **🔑 Load Saved Keys** on returning devices).
    - **Step 2 (Required):** Create a free Gemini API key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey), paste, and tap **Save & Test Gemini**.
    - **Step 3 (Required):** Generate a Discogs Personal Access Token at [discogs.com/settings/developers](https://www.discogs.com/settings/developers), paste, and tap **Save & Verify Discogs**.
-   - **Step 4 (Optional):** Choose **📥 Import Your Music Library (`.zip` or `.csv`)** (Exportify for Spotify, TuneMyMusic for Apple/YouTube/Amazon/Tidal & 14 more) or **✍️ Quick Manual Taste Profile** + **✨ Expand with AI**.
+   - **Step 4 (Optional):** Upload your music library `.zip` / `.csv` (auto-detected across 19 services) or type a quick manual Taste Profile + **✨ Expand with AI**.
 
 ---
 
@@ -62,14 +62,14 @@ v2.5.5/
 
 - **100% Client-Side, Zero Backend:** Pure HTML, CSS, and Vanilla JavaScript with no server, no database, and no analytics. All requests go directly from your browser to Google Gemini, Discogs, iTunes/Deezer, and Google Drive. Zero Spotify OAuth API usage.
 - **Strictly Sandboxed Google Drive Sync:** Uses only `https://www.googleapis.com/auth/drive.appdata` — Soft Spot cannot see, read, or modify any of your normal Drive files.
-- **Opt-Out Cross-Device Key Sync:** Syncing your personal Gemini key & Discogs token to your private `appDataFolder` (`ss_v2_secrets_*.json`) is enabled by default when Cloud Sync is connected and can be turned OFF anytime in **Settings → 1. Google Drive Cloud Sync** (recommended on shared/public computers). Local `.zip`/`.csv` music imports are unpacked and parsed 100% on-device.
+- **Opt-Out Cross-Device Key Sync & One-Click Full Wipe:** Syncing your personal Gemini key & Discogs token to your private `appDataFolder` (`ss_v2_secrets_*.json`) is ON by default when connected and can be turned OFF anytime in **Settings → 1. Cloud Sync & Data**. Erase all local and cloud Soft Spot data anytime via **Delete Everything & Start Fresh**.
 
 ---
 
 ## Self-Hosting Guide
 
-Soft Spot requires **zero build step** and runs on any static host (such as GitHub Pages):
+Soft Spot requires **zero build step** and runs on any static HTTPS host (such as GitHub Pages, Cloudflare Pages, or Netlify):
 
-1. Fork or clone this repository and point GitHub Pages (or any static web server) at `v2.5.5/` (or copy its contents to root).
+1. Copy the **contents of `v2.6.0/` directly into your deployment web root** (e.g., your repository root or `docs/` folder, so `index.html`, `sw.js`, `privacy.html`, `terms.html`, `src/`, and `logo/` sit at the root of the hosted URL).
 2. *(Optional)* Add a `CNAME` file for your custom subdomain with HTTPS enabled (required for in-app Camera and Google Sign-In).
-3. *(Optional)* To use your own Google Cloud OAuth Client ID for Drive Sync, enable **Google Drive API** in [Google Cloud Console](https://console.cloud.google.com/apis/library/drive.googleapis.com), create a **Web application** OAuth Client ID with your exact origin, and paste it under **Settings → 1. Google Drive Cloud Sync → Advanced**.
+3. *(Optional)* To enable Google Drive Sync on your own custom domain, enable **Google Drive API** in [Google Cloud Console](https://console.cloud.google.com/apis/library/drive.googleapis.com), create a **Web application** OAuth Client ID authorized for your domain's origin, and set `CC.DEFAULT_GOOGLE_CLIENT_ID` in `src/apis.js`.

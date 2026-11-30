@@ -1,3 +1,4 @@
+/* softspot-shell: 2.6.0 */
 (() => {
   'use strict';
   const CC = window.CC;
@@ -38,13 +39,17 @@
   const STASH_SORT_KEY = 'cratecheck_stash_sort_v1';
   const ONBOARDING_DONE_KEY = 'cratecheck_onboarding_done_v1';
   const THEME_KEY = 'cratecheck_theme_v1';
-  const TASTE_CACHE_VER = 'v255';
+  const TASTE_CACHE_VER = 'v260';
   const RAW_EXT_RX = /\.(arw|dng|cr2|cr3|nef|nrw|orf|raf|rw2|pef|srw|raw)$/i;
   const RAW_MIME_RX = /(raw|x-sony-arw|x-canon-cr2|x-nikon-nef|x-adobe-dng)/i;
+  const MAX_PHOTO_BYTES = 24 * 1024 * 1024;
+  const MAX_PHOTO_PIXELS = 64 * 1000 * 1000;
 
   let spotifyProfile = null;
   let pendingSvcUpload = { serviceId: 'spotify', mode: 'add' };
   let obSelectedServiceId = 'spotify';
+  let activeMusicGuideServiceId = '';
+  const expandedMusicServiceIds = new Set();
   const autoSaveFieldTimers = {};
   let tasteAutoSaveTimer = null;
   let discogsCollectionIndex = null;
@@ -61,8 +66,6 @@
     try { return localStorage.getItem(STASH_SORT_KEY) || 'newest'; } catch (_) { return 'newest'; }
   })();
   let frankenState = null;
-  let rebuildWorkflowActive = false;
-  let rebuildWorkflowCancelled = false;
   let lastQuietFocusPullAt = 0;
   const hydratingStashIds = new Set();
   const autoHydrateAttemptedIds = new Set();
@@ -73,6 +76,8 @@
   let cloudEmptyAwaitingPublish = false;
   let hasRemoteCloudSecrets = false;
   let scanManualSealed = false;
+  let scanManualSigned = false;
+  let tutCurrentSlide = 0;
   let broadSearchPending = false;
   let lastSearchContext = null;
   let showEliminatedCandidates = false;
@@ -467,52 +472,14 @@
     return String(Math.round(val));
   }
 
-  function updateGeminiUsageUI() {
+  function updateAiPillUI() {
     const hAi = document.getElementById('aiPill');
-    const usage = CC.getGeminiUsageToday();
-    const tier = cfg.geminiTier === 'paid' ? 'paid' : 'free';
-    const rates = CC.getGeminiModelRates(cfg.geminiModel);
     const aiOk = CC.isAiReady();
-
     if (hAi) {
-      if (!aiOk) {
-        hAi.textContent = 'Gemini: Off';
-        hAi.className = 'pill warn';
-      } else if (tier === 'paid') {
-        const costStr = usage.estCostUsd > 0 && usage.estCostUsd < 0.01 ? '<$0.01' : `$${usage.estCostUsd.toFixed(2)}`;
-        hAi.textContent = `Gemini: ${usage.requests} · ~${costStr}`;
-        hAi.className = 'pill ok';
-      } else if (rates.freeDailyLimit) {
-        const pct = usage.requests / rates.freeDailyLimit;
-        hAi.textContent = `Gemini: ${usage.requests}/${rates.freeDailyLimit}`;
-        hAi.className = 'pill ' + (pct >= 0.95 ? 'err' : pct >= 0.80 ? 'warn' : 'ok');
-      } else {
-        hAi.textContent = `Gemini: ${usage.requests} today`;
-        hAi.className = 'pill ok';
-      }
-    }
-
-    const reqEl = document.getElementById('usageReqs');
-    const tokEl = document.getElementById('usageTokens');
-    const costEl = document.getElementById('usageCost');
-    if (reqEl) {
-      reqEl.textContent = (tier === 'free' && rates.freeDailyLimit)
-        ? `${usage.requests.toLocaleString()} / ${rates.freeDailyLimit}`
-        : usage.requests.toLocaleString();
-    }
-    if (tokEl) {
-      tokEl.textContent = `${formatCompactTokens(usage.inTokens)} / ${formatCompactTokens(usage.outTokens)}`;
-    }
-    if (costEl) {
-      costEl.textContent = usage.estCostUsd > 0 && usage.estCostUsd < 0.01 ? '<$0.01' : `$${usage.estCostUsd.toFixed(2)}`;
+      hAi.textContent = aiOk ? 'Gemini: On' : 'Gemini: Off';
+      hAi.className = 'pill ' + (aiOk ? 'ok' : 'warn');
     }
   }
-
-  window.resetGeminiUsageUI = () => {
-    CC.resetGeminiUsageToday();
-    updateGeminiUsageUI();
-    toast('Gemini daily usage counter reset');
-  };
 
   window.guideUserToSetting = (which = 'gemini') => {
     const map = {
@@ -642,9 +609,9 @@
     const pAi = document.getElementById('pillAi');
     const pD = document.getElementById('pillDiscogs');
     const pM = document.getElementById('pillMusic');
-    const pB = document.getElementById('pillData');
+    const bCnt = document.getElementById('backupStashCount');
     updateCloudUI();
-    updateGeminiUsageUI();
+    updateAiPillUI();
     updateRatePill();
 
     const aiOk = CC.isAiReady();
@@ -673,9 +640,9 @@
       }
     }
 
-    if (pB) {
-      pB.textContent = `${stashCache.length} items`;
-      pB.className = 'pill';
+    if (bCnt) {
+      bCnt.textContent = `${stashCache.length} item${stashCache.length === 1 ? '' : 's'}`;
+      bCnt.className = 'pill';
     }
   }
 
@@ -726,6 +693,101 @@
     cropState.onApply = null;
   }
 
+  function hideScanTutorialUI() {
+    document.getElementById('scanTutorialModal')?.classList.add('hidden');
+  }
+
+  function hideWipeModalUI() {
+    document.getElementById('wipeAllModal')?.classList.add('hidden');
+  }
+
+  function renderScanTutorialSlide() {
+    const total = 3;
+    const idx = Math.max(0, Math.min(total - 1, tutCurrentSlide));
+    tutCurrentSlide = idx;
+    for (let i = 0; i < total; i++) {
+      document.getElementById(`tutSlide${i}`)?.classList.toggle('hidden', i !== idx);
+    }
+    const lbl = document.getElementById('tutStepLabel');
+    if (lbl) lbl.textContent = `HOW TO SCAN · ${idx + 1} OF ${total}`;
+    const fill = document.getElementById('tutProgressFill');
+    if (fill) fill.style.width = `${((idx + 1) / total) * 100}%`;
+    document.querySelectorAll('#scanTutorialModal .tut-dot').forEach(d => {
+      d.classList.toggle('active', Number(d.dataset.dot) === idx);
+    });
+    const prevBtn = document.getElementById('tutPrevBtn');
+    const nextBtn = document.getElementById('tutNextBtn');
+    if (prevBtn) prevBtn.disabled = idx === 0;
+    if (nextBtn) nextBtn.textContent = idx === total - 1 ? 'Got It ✓' : 'Next →';
+  }
+
+  window.openScanTutorial = (startSlide = 0) => {
+    tutCurrentSlide = Number(startSlide) || 0;
+    renderScanTutorialSlide();
+    document.getElementById('scanTutorialModal')?.classList.remove('hidden');
+    try {
+      if (history.state?.modal === 'scanTutorial') history.replaceState({ view: currentView, modal: 'scanTutorial' }, '');
+      else history.pushState({ view: currentView, modal: 'scanTutorial' }, '');
+    } catch (_) {}
+  };
+
+  window.stepScanTutorial = (delta) => {
+    const next = tutCurrentSlide + Number(delta || 0);
+    if (next >= 3) {
+      closeScanTutorial();
+      return;
+    }
+    tutCurrentSlide = Math.max(0, next);
+    renderScanTutorialSlide();
+  };
+
+  window.closeScanTutorial = () => {
+    hideScanTutorialUI();
+    if (history.state?.modal === 'scanTutorial') {
+      try { history.back(); } catch (_) {}
+    }
+  };
+
+  window.openWipeEverythingModal = () => {
+    const chk = document.getElementById('chkConfirmWipeAll');
+    const btn = document.getElementById('btnConfirmWipeAll');
+    const scopeEl = document.getElementById('wipeDriveScopeLine');
+    if (chk) chk.checked = false;
+    if (btn) { btn.disabled = true; btn.textContent = '🗑️ Delete Everything'; }
+    if (scopeEl) {
+      scopeEl.textContent = CC.isGoogleSignedIn()
+        ? `ALL private Soft Spot files in Google Drive appDataFolder (${cfg.googleEmail || cfg.googleBoundEmail || 'connected account'})`
+        : 'Google Drive sync data (not currently signed in — sign in first if you also want to erase cloud files)';
+    }
+    document.getElementById('wipeAllModal')?.classList.remove('hidden');
+  };
+
+  window.closeWipeEverythingModal = () => {
+    hideWipeModalUI();
+  };
+
+  window.confirmWipeEverything = async () => {
+    const chk = document.getElementById('chkConfirmWipeAll');
+    if (!chk?.checked) return;
+    const btn = document.getElementById('btnConfirmWipeAll');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Deleting...'; }
+    clearTimeout(googleAutoSyncTimer);
+    try {
+      if (CC.isGoogleSignedIn()) {
+        await CC.wipeAllGoogleDriveAppData();
+      }
+      setStatus('🗑️ Erasing local IndexedDB, settings & caches...', true);
+      await CC.wipeAllLocalData();
+      setStatus('', false);
+      toast('🗑️ Everything deleted — reloading fresh...', 2000);
+      setTimeout(() => location.reload(), 450);
+    } catch (err) {
+      setStatus('', false);
+      if (btn) { btn.disabled = false; btn.textContent = '🗑️ Delete Everything'; }
+      toast('Delete failed: ' + (err?.message || 'Error'), 5000);
+    }
+  };
+
   window.closeOpenInMenu = () => {
     document.getElementById('openInMenu').classList.add('hidden');
     document.getElementById('audioOpenInBtn').classList.remove('open');
@@ -733,16 +795,14 @@
 
   window.switchView = (name, fromPop = false) => {
     const viewChanged = name !== currentView;
-    if (rebuildWorkflowActive && !fromPop && viewChanged) {
-      toast('Rebuild in progress — tap Cancel to stop', 2600);
-      return;
-    }
     hideStashDetailUI();
     hideManualModalUI();
     hidePileFsUI();
     hideCameraUI();
     hideLightboxUI();
     hideCropModalUI();
+    hideScanTutorialUI();
+    hideWipeModalUI();
     closeOpenInMenu();
 
     if (!fromPop) {
@@ -765,7 +825,6 @@
       }
       if (name === 'settings') {
         updateSettingsDirtyButtons();
-        updateRebuildWorkflowBtn();
       }
       window.scrollTo({ top: 0, behavior: 'instant' });
     }
@@ -778,6 +837,7 @@
     if (st.modal !== 'camera') hideCameraUI();
     if (st.modal !== 'manual') hideManualModalUI();
     if (st.modal !== 'pileFs') hidePileFsUI();
+    if (st.modal !== 'scanTutorial') hideScanTutorialUI();
 
     if (st.modal === 'stashDetail' && st.itemId) {
       if (currentView !== 'stash') switchView('stash', true);
@@ -1699,11 +1759,16 @@ Return ONLY valid JSON:
     const c = document.createElement('canvas');
     c.width = width;
     c.height = height;
-    const ctx = c.getContext('2d');
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(srcEl, 0, 0, width, height);
-    return canvasToDataUrl(c, mime, quality);
+    try {
+      const ctx = c.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(srcEl, 0, 0, width, height);
+      return canvasToDataUrl(c, mime, quality);
+    } finally {
+      c.width = 0;
+      c.height = 0;
+    }
   }
 
   // Fit entire uncropped image inside a square (default 1600x1600) with neutral #0d0d0d padding — NEVER crop or stretch
@@ -1712,13 +1777,18 @@ Return ONLY valid JSON:
     const c = document.createElement('canvas');
     c.width = rect.size;
     c.height = rect.size;
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = '#0d0d0d';
-    ctx.fillRect(0, 0, rect.size, rect.size);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(srcEl, rect.dx, rect.dy, rect.drawW, rect.drawH);
-    return canvasToDataUrl(c, mime, quality);
+    try {
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#0d0d0d';
+      ctx.fillRect(0, 0, rect.size, rect.size);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(srcEl, rect.dx, rect.dy, rect.drawW, rect.drawH);
+      return canvasToDataUrl(c, mime, quality);
+    } finally {
+      c.width = 0;
+      c.height = 0;
+    }
   }
 
   function rotateDataUrlByDeg(dataUrl, angleDeg = 180, mime = 'image/webp', quality = 0.84, maxLongEdge = 1600) {
@@ -1726,6 +1796,7 @@ Return ONLY valid JSON:
       if (!dataUrl) { resolve(''); return; }
       const img = new Image();
       img.onload = () => {
+        const c = document.createElement('canvas');
         try {
           const nw = img.naturalWidth || img.width;
           const nh = img.naturalHeight || img.height;
@@ -1737,7 +1808,6 @@ Return ONLY valid JSON:
           const { width: dstW, height: dstH } = (maxLongEdge === null || maxLongEdge === undefined)
             ? { width: rawW, height: rawH }
             : fitDims(rawW, rawH, maxLongEdge);
-          const c = document.createElement('canvas');
           c.width = dstW;
           c.height = dstH;
           const ctx = c.getContext('2d');
@@ -1750,6 +1820,9 @@ Return ONLY valid JSON:
           resolve(canvasToDataUrl(c, mime, quality));
         } catch (_) {
           resolve(dataUrl);
+        } finally {
+          c.width = 0;
+          c.height = 0;
         }
       };
       img.onerror = () => resolve(dataUrl);
@@ -1762,6 +1835,7 @@ Return ONLY valid JSON:
       if (!dataUrl) { resolve(''); return; }
       const img = new Image();
       img.onload = () => {
+        const c = document.createElement('canvas');
         try {
           const nw = img.naturalWidth || img.width;
           const nh = img.naturalHeight || img.height;
@@ -1770,7 +1844,6 @@ Return ONLY valid JSON:
           const rawW = tr.swapDims ? nh : nw;
           const rawH = tr.swapDims ? nw : nh;
           const { width: dstW, height: dstH } = fitDims(rawW, rawH, 1200);
-          const c = document.createElement('canvas');
           c.width = dstW;
           c.height = dstH;
           const ctx = c.getContext('2d');
@@ -1783,6 +1856,9 @@ Return ONLY valid JSON:
           resolve(canvasToDataUrl(c, 'image/webp', 0.84));
         } catch (_) {
           resolve(dataUrl);
+        } finally {
+          c.width = 0;
+          c.height = 0;
         }
       };
       img.onerror = () => resolve(dataUrl);
@@ -1943,6 +2019,10 @@ Return ONLY valid JSON:
             reject(new Error(`Image decoded with empty dimensions for ${meta}.`));
             return;
           }
+          if ((w * h) > MAX_PHOTO_PIXELS) {
+            reject(new Error(`Photo ${meta} (${w}×${h}) exceeds the 64 MP safety limit.`));
+            return;
+          }
           const apiDataUrl = renderSourceToDataUrl(img, w, h, aiMaxDim, 'image/jpeg', aiQuality);
           const saveWebp = squarePreview
             ? renderSquareFittedPreview(img, w, h, saveMaxDim, 'image/webp', saveQuality)
@@ -1969,6 +2049,14 @@ Return ONLY valid JSON:
     if (RAW_EXT_RX.test(fname) || RAW_MIME_RX.test(mime)) {
       throw new Error(`Unsupported camera RAW file ${meta}. Please shoot or export as JPEG/PNG.`);
     }
+    if (Number(blob.size || 0) > MAX_PHOTO_BYTES) {
+      throw new Error(`Photo ${meta} exceeds the ${Math.round(MAX_PHOTO_BYTES / (1024 * 1024))} MiB safety limit.`);
+    }
+
+    const jpegDims = await readJpegDimensions(blob).catch(() => null);
+    if (jpegDims && (jpegDims.width * jpegDims.height) > MAX_PHOTO_PIXELS) {
+      throw new Error(`Photo ${meta} (${jpegDims.width}×${jpegDims.height}) exceeds the 64 MP safety limit.`);
+    }
 
     const spec = getPhotoQualitySpec();
     const opts = Object.assign({
@@ -1993,12 +2081,26 @@ Return ONLY valid JSON:
       pair = await decodeViaImgElement(blob, opts);
     }
 
-    if (opts.rawSave || opts.keepOrigDataUrl) {
+    if (opts.rawSave) {
       try {
         const rawUrl = await readBlobAsDataUrl(blob);
         if (rawUrl && rawUrl.startsWith('data:image/')) {
           pair.origDataUrl = rawUrl;
-          if (opts.rawSave) pair.saveWebp = rawUrl;
+          pair.saveWebp = rawUrl;
+        }
+      } catch (_) {}
+    } else if (opts.keepOrigDataUrl) {
+      // C08: Cap non-Raw edit copies to 3072px to avoid mobile browser RAM exhaustion!
+      try {
+        const editPair = await decodeViaImageBitmap(blob, {
+          aiMaxDim: 3072,
+          aiQuality: 0.92,
+          saveMaxDim: 3072,
+          saveQuality: 0.90,
+          squarePreview: false
+        }).catch(() => null);
+        if (editPair?.apiB64) {
+          pair.origDataUrl = `data:image/jpeg;base64,${editPair.apiB64}`;
         }
       } catch (_) {}
     }
@@ -3610,7 +3712,10 @@ Return ONLY valid JSON:
     for (const def of platformDefs) {
       if (cfg[def.cfgKey] && activePlatforms[def.key]?.url) {
         const p = activePlatforms[def.key];
-        rows.push(`<a class="open-in-link" target="_blank" rel="noopener" onclick="closeOpenInMenu()" href="${esc(p.url)}"><span>${def.icon} ${esc(p.label)}</span><span>↗</span></a>`);
+        const safeUrl = CC.safeExternalUrl(p.url);
+        if (safeUrl) {
+          rows.push(`<a class="open-in-link" target="_blank" rel="noopener" onclick="closeOpenInMenu()" href="${esc(safeUrl)}"><span>${def.icon} ${esc(p.label)}</span><span>↗</span></a>`);
+        }
       }
     }
 
@@ -3838,9 +3943,18 @@ Return ONLY valid JSON:
     return Boolean(document.getElementById('scanSealedChk')?.checked || scanManualSealed || currentExtracted?.is_sealed);
   }
 
+  function isCurrentScanSigned() {
+    return Boolean(document.getElementById('scanSignedChk')?.checked || scanManualSigned || currentExtracted?.is_signed);
+  }
+
   window.onScanSealedToggle = (checked) => {
     scanManualSealed = Boolean(checked);
     if (currentExtracted) currentExtracted.is_sealed = scanManualSealed;
+  };
+
+  window.onScanSignedToggle = (checked) => {
+    scanManualSigned = Boolean(checked);
+    if (currentExtracted) currentExtracted.is_signed = scanManualSigned;
   };
 
   // ==================== SINGLE-ITEM SCAN & ZERO-GUESSING ENGINE ====================
@@ -4241,9 +4355,15 @@ Return ONLY valid JSON:
 
     const upcHint = stagedUpc ? `User also scanned UPC barcode: ${stagedUpc}.` : '';
     const userMarkedSealed = Boolean(document.getElementById('scanSealedChk')?.checked || scanManualSealed);
+    const userMarkedSigned = Boolean(document.getElementById('scanSignedChk')?.checked || scanManualSigned);
     const sealedHint = userMarkedSealed
-      ? 'USER MARKED THIS ITEM AS FACTORY SEALED (shrink-wrapped / unopened): media inside cannot be photographed; inspect outer jacket/case, barcode, and hype stickers only.'
+      ? (userMarkedSigned
+        ? 'USER MARKED THIS ITEM AS SIGNED + SHRINK-WRAPPED (RESEALED): Because it is signed, treat shrink-wrap as Signed / Resealed — do NOT auto-grade media as Mint (M).'
+        : 'USER MARKED THIS ITEM AS FACTORY SEALED (shrink-wrapped / unopened): media inside cannot be photographed; inspect outer jacket/case, barcode, and hype stickers only.')
       : 'FACTORY SEALED DETECTION: Set "is_sealed": true ONLY if you clearly see intact factory shrink-wrap/cellophane or an unbroken factory seal strip covering the unopened item (otherwise false).';
+    const signedHint = userMarkedSigned
+      ? 'USER MARKED THIS ITEM AS SIGNED / AUTOGRAPHED: Set "is_signed": true. Note the signature placement, ink/marker color, and legibility in "condition_note". If shrink-wrap is present, treat as Signed / Resealed (NOT factory-sealed Mint).'
+      : 'SIGNED / AUTOGRAPHED DETECTION: Set "is_signed": true if you see a clear handwritten artist autograph/signature on the cover, jacket, insert, booklet, disc, or label (not generic owner names/price tags). Note signature placement and legibility in "condition_note". If signed AND shrink-wrapped, treat as Signed / Resealed and do NOT grade media as Mint (M).';
     const sharedOcrInstructions = `
 TRUE VISUAL FORMAT RULE (CRITICAL):
 - Detect "detected_format" STRICTLY from what you physically see in the photos. NEVER guess or override based on any filter!
@@ -4251,6 +4371,7 @@ TRUE VISUAL FORMAT RULE (CRITICAL):
 - Classify ALL vinyl record sizes/types (LP, 12", 7", 10", Flexi-disc, Lathe Cut) as "Vinyl".
 
 ${sealedHint}
+${signedHint}
 
 PHOTO ROLE IDENTIFICATION (DO NOT ASSUME SLOT ORDER):
 - Photos are submitted as [Photo 0], [Photo 1], ... in arbitrary order. NEVER assume Photo 0 is Front or Photo 2 is Spine!
@@ -4296,6 +4417,7 @@ Return ONLY valid JSON:
 {
   "detected_format": "Cassette" | "CD" | "Vinyl" | "8-Track Cartridge" | "Reel-To-Reel" | "MiniDisc" | "DAT" | "DVD" | "VHS" | "LaserDisc" | "Blu-ray" | "Betamax" | "UMD" | "Shellac" | "SACD" | "File" | "Box Set" | "Unknown",
   "is_sealed": true | false,
+  "is_signed": true | false,
   "has_case_or_insert": true | false,
   "media_visible": true | false,
   "packaging_visible": true | false,
@@ -4332,6 +4454,7 @@ Return ONLY valid JSON:
 {
   "detected_format": "Cassette" | "CD" | "Vinyl" | "8-Track Cartridge" | "Reel-To-Reel" | "MiniDisc" | "DAT" | "DVD" | "VHS" | "LaserDisc" | "Blu-ray" | "Betamax" | "UMD" | "Shellac" | "SACD" | "File" | "Box Set" | "Unknown",
   "is_sealed": true | false,
+  "is_signed": true | false,
   "has_case_or_insert": true | false,
   "media_visible": true | false,
   "packaging_visible": true | false,
@@ -4485,13 +4608,20 @@ Return ONLY valid JSON:
       }
       if (anyPhotoChanged) updateStageUI();
 
-      // Factory Sealed detection: true when EITHER user checked 🔒 Factory Sealed OR Gemini detected intact shrink-wrap
+      // Factory Sealed & Signed detection
       const isSealed = Boolean(userMarkedSealed || ext.is_sealed === true);
+      const isSigned = Boolean(userMarkedSigned || ext.is_signed === true);
       ext.is_sealed = isSealed;
+      ext.is_signed = isSigned;
       if (isSealed) {
         scanManualSealed = true;
         const sealedChk = document.getElementById('scanSealedChk');
         if (sealedChk) sealedChk.checked = true;
+      }
+      if (isSigned) {
+        scanManualSigned = true;
+        const signedChk = document.getElementById('scanSignedChk');
+        if (signedChk) signedChk.checked = true;
       }
 
       // Franken-Copy detection & handling (Factory Sealed bypasses Packaging-Only blocker!)
@@ -4508,20 +4638,36 @@ Return ONLY valid JSON:
         ext.condition_note = editingStashItem.condition_note || '';
         ext.graded_by_ai = false;
       } else if (!shouldGradeNow) {
-        ext.media_condition = isSealed ? 'Mint (M)' : 'Not Graded';
+        // Signed + shrink-wrapped = Signed / Resealed (NEVER auto-Mint!)
+        ext.media_condition = (isSealed && !isSigned) ? 'Mint (M)' : 'Not Graded';
         ext.sleeve_condition = (ext.has_case_or_insert === false || mismatchType === 'different_album' || mismatchType === 'different_format')
           ? 'No Cover'
           : 'Not Graded';
         const baseNote = mismatchType !== 'none' && mismatchReason ? `Franken-copy: ${mismatchReason}` : '';
-        ext.condition_note = isSealed ? (baseNote ? `Factory sealed. ${baseNote}` : 'Factory sealed.') : baseNote;
+        const copyPrefix = (isSealed && isSigned)
+          ? 'Signed / resealed.'
+          : (isSigned ? 'Signed / autographed copy.' : (isSealed ? 'Factory sealed.' : ''));
+        if (copyPrefix) {
+          ext.condition_note = baseNote ? `${copyPrefix} ${baseNote}` : copyPrefix;
+        } else {
+          ext.condition_note = baseNote;
+        }
         ext.graded_by_ai = false;
       } else {
         ext.graded_by_ai = true;
-        if (isSealed) {
+        const curNote = String(ext.condition_note || '').trim();
+        if (isSealed && !isSigned) {
           ext.media_condition = 'Mint (M)';
-          const curNote = String(ext.condition_note || '').trim();
           if (!/sealed/i.test(curNote)) {
             ext.condition_note = curNote ? `Factory sealed. ${curNote}` : 'Factory sealed.';
+          }
+        } else if (isSealed && isSigned) {
+          if (!/signed|autograph|reseal/i.test(curNote)) {
+            ext.condition_note = curNote ? `Signed / resealed. ${curNote}` : 'Signed / resealed.';
+          }
+        } else if (isSigned) {
+          if (!/signed|autograph/i.test(curNote)) {
+            ext.condition_note = curNote ? `Signed / autographed copy. ${curNote}` : 'Signed / autographed copy.';
           }
         }
         if (mismatchType === 'different_album' || mismatchType === 'different_format') {
@@ -5674,18 +5820,23 @@ Return ONLY valid JSON:
 
       const keepOldGrades = Boolean(editingStashItem && !document.getElementById('chkRegradeEdit').checked);
       const isSealedItem = Boolean(isCurrentScanSealed() || (editingStashItem && editingStashItem.is_sealed));
+      const isSignedItem = Boolean(isCurrentScanSigned() || (editingStashItem && editingStashItem.is_signed));
       let mediaCond = keepOldGrades
         ? (editingStashItem.media_condition || 'Not Graded')
-        : normalizeGrade(currentExtracted?.media_condition, MEDIA_GRADES, isSealedItem ? 'Mint (M)' : 'Not Graded');
+        : normalizeGrade(currentExtracted?.media_condition, MEDIA_GRADES, (isSealedItem && !isSignedItem) ? 'Mint (M)' : 'Not Graded');
       const sleeveCond = keepOldGrades
         ? (editingStashItem.sleeve_condition || 'Not Graded')
         : normalizeGrade(currentExtracted?.sleeve_condition, SLEEVE_GRADES, 'Not Graded');
       let condNote = keepOldGrades
         ? (editingStashItem.condition_note || '')
         : (currentExtracted?.condition_note || '');
-      if (isSealedItem && !keepOldGrades) {
+      if (isSealedItem && !isSignedItem && !keepOldGrades) {
         if (!mediaCond || mediaCond === 'Not Graded') mediaCond = 'Mint (M)';
         if (!/sealed/i.test(condNote)) condNote = condNote ? `Factory sealed. ${condNote}` : 'Factory sealed.';
+      } else if (isSealedItem && isSignedItem && !keepOldGrades) {
+        if (!/signed|autograph|reseal/i.test(condNote)) condNote = condNote ? `Signed / resealed. ${condNote}` : 'Signed / resealed.';
+      } else if (isSignedItem && !keepOldGrades) {
+        if (!/signed|autograph/i.test(condNote)) condNote = condNote ? `Signed / autographed copy. ${condNote}` : 'Signed / autographed copy.';
       }
       const spineThumb = stagedSpineThumbUrl || currentExtracted?.spine_thumb_url || (editingStashItem?.spine_thumb_url || '');
       const spineSource = stagedSpineSourceUrl || currentExtracted?.spine_source_url || (editingStashItem?.spine_source_url || '');
@@ -5699,6 +5850,7 @@ Return ONLY valid JSON:
         genres: [...(release.genres || []), ...(release.styles || [])],
         media_condition: mediaCond, sleeve_condition: sleeveCond, condition_note: condNote,
         is_sealed: isSealedItem,
+        is_signed: isSignedItem,
         spine_thumb_url: spineThumb, spine_source_url: spineSource, spine_flipped: spineFlipped,
         lowest_price: lowestPrice, lowest_currency: lowestCurrency,
         vg_plus_price: vgPlusPrice, vg_plus_currency: vgPlusCurrency,
@@ -5748,11 +5900,16 @@ Return ONLY valid JSON:
     const otherPressingMatches = findOtherPressingMatches(null, null, artist, title);
     const keepOldGrades = Boolean(editingStashItem && !document.getElementById('chkRegradeEdit').checked);
     const isSealedItem = Boolean(isCurrentScanSealed() || (editingStashItem && editingStashItem.is_sealed));
-    let uMediaCond = keepOldGrades ? (editingStashItem.media_condition || 'Not Graded') : normalizeGrade(currentExtracted?.media_condition, MEDIA_GRADES, isSealedItem ? 'Mint (M)' : 'Not Graded');
+    const isSignedItem = Boolean(isCurrentScanSigned() || (editingStashItem && editingStashItem.is_signed));
+    let uMediaCond = keepOldGrades ? (editingStashItem.media_condition || 'Not Graded') : normalizeGrade(currentExtracted?.media_condition, MEDIA_GRADES, (isSealedItem && !isSignedItem) ? 'Mint (M)' : 'Not Graded');
     let uCondNote = keepOldGrades ? (editingStashItem.condition_note || '') : (currentExtracted?.condition_note || '');
-    if (isSealedItem && !keepOldGrades) {
+    if (isSealedItem && !isSignedItem && !keepOldGrades) {
       if (!uMediaCond || uMediaCond === 'Not Graded') uMediaCond = 'Mint (M)';
       if (!/sealed/i.test(uCondNote)) uCondNote = uCondNote ? `Factory sealed. ${uCondNote}` : 'Factory sealed.';
+    } else if (isSealedItem && isSignedItem && !keepOldGrades) {
+      if (!/signed|autograph|reseal/i.test(uCondNote)) uCondNote = uCondNote ? `Signed / resealed. ${uCondNote}` : 'Signed / resealed.';
+    } else if (isSignedItem && !keepOldGrades) {
+      if (!/signed|autograph/i.test(uCondNote)) uCondNote = uCondNote ? `Signed / autographed copy. ${uCondNote}` : 'Signed / autographed copy.';
     }
     currentInspected = {
       _saveAttemptId: CC.newBatchId(),
@@ -5766,6 +5923,7 @@ Return ONLY valid JSON:
       sleeve_condition: keepOldGrades ? (editingStashItem.sleeve_condition || 'Not Graded') : normalizeGrade(currentExtracted?.sleeve_condition, SLEEVE_GRADES, 'Not Graded'),
       condition_note: uCondNote,
       is_sealed: isSealedItem,
+      is_signed: isSignedItem,
       spine_thumb_url: stagedSpineThumbUrl || currentExtracted?.spine_thumb_url || (editingStashItem?.spine_thumb_url || ''),
       spine_source_url: stagedSpineSourceUrl || currentExtracted?.spine_source_url || (editingStashItem?.spine_source_url || ''),
       spine_flipped: stagedSpineThumbUrl ? Boolean(stagedSpineFlipped) : Boolean(currentExtracted?.spine_flipped ?? editingStashItem?.spine_flipped),
@@ -5898,10 +6056,13 @@ Return ONLY valid JSON:
     document.getElementById('inspectorCard').classList.remove('hidden');
     document.getElementById('inspTitle').textContent = `${item.artist} — ${item.title}`;
     document.getElementById('inspSub').textContent = `${item.format} · ${item.country || '?'} · ${item.year || '?'} · ${item.label || 'Unknown Label'} · ${item.catno || 'No Cat#'}`;
-    const sealedBadgeHtml = item.is_sealed ? `<span class="badge badge-green">🔒 SEALED</span>` : '';
+    const sealedBadgeHtml = item.is_sealed
+      ? (item.is_signed ? `<span class="badge badge-yellow">🔒 RESEALED</span>` : `<span class="badge badge-green">🔒 SEALED</span>`)
+      : '';
+    const signedBadgeHtml = item.is_signed ? `<span class="badge badge-signed">✍️ SIGNED</span>` : '';
     document.getElementById('inspBadge').innerHTML = (hasDiscogs
       ? `<span class="badge ${item.is_conservative_tiebreak ? 'badge-yellow' : 'badge-blue'}">#${item.discogs_id}</span>`
-      : `<span class="badge badge-yellow">Unlisted</span>`) + sealedBadgeHtml;
+      : `<span class="badge badge-yellow">Unlisted</span>`) + sealedBadgeHtml + signedBadgeHtml;
 
     let alerts = '';
     const effFmtFilter = getEffectiveScanFormat();
@@ -5959,9 +6120,10 @@ Return ONLY valid JSON:
     const ebayQ = encodeURIComponent(`${item.artist} ${item.title} ${item.format} ${item.catno}`.trim());
     let links = `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="https://www.ebay.com/sch/i.html?_nkw=${ebayQ}&LH_Sold=1&LH_Complete=1">💸 eBay Sold</a>`;
     if (hasDiscogs) {
-      links = `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="${esc(item.discogs_url)}">💿 Discogs</a>` +
-              `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="https://www.discogs.com/sell/history/${item.discogs_id}">📈 Sales History</a>` +
-              `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="https://www.discogs.com/sell/post/${item.discogs_id}">🏷️ Sell</a>` + links;
+      const safeDcUrl = CC.safeExternalUrl(item.discogs_url) || `https://www.discogs.com/release/${Number(item.discogs_id)}`;
+      links = `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="${esc(safeDcUrl)}">💿 Discogs</a>` +
+              `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="https://www.discogs.com/sell/history/${Number(item.discogs_id)}">📈 Sales History</a>` +
+              `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="https://www.discogs.com/sell/post/${Number(item.discogs_id)}">🏷️ Sell</a>` + links;
     }
     document.getElementById('inspLinks').innerHTML = links;
 
@@ -5979,6 +6141,9 @@ Return ONLY valid JSON:
       if (keptEdit) {
         hintEl.textContent = 'Kept Saved Grade';
         hintEl.className = 'badge badge-purple';
+      } else if (item.is_sealed && item.is_signed && !isAiGraded) {
+        hintEl.textContent = '✍️ Signed / Resealed';
+        hintEl.className = 'badge badge-signed';
       } else if (item.is_sealed && !isAiGraded) {
         hintEl.textContent = '🔒 Sealed (M)';
         hintEl.className = 'badge badge-green';
@@ -6704,12 +6869,18 @@ Return ONLY valid JSON:
     setStatus(`✨ AI grading ${photoCount} labeled photo(s) on ${aiEngineLabel()}...`, true, { cancellable: true });
 
     const isSealedNow = Boolean(targetItem.is_sealed || isCurrentScanSealed());
+    const isSignedNow = Boolean(targetItem.is_signed || isCurrentScanSigned());
     const sealedGradeRule = isSealedNow
-      ? `\nFACTORY SEALED RULE: This item is FACTORY SEALED (shrink-wrapped / unopened). Set "media_condition": "Mint (M)", grade the outer jacket/case/shrink-wrap honestly for "sleeve_condition", and start "condition_note" with "Factory sealed." followed by outer sleeve/shrink observations.`
+      ? (isSignedNow
+        ? `\nSIGNED / RESEALED RULE: This item is SIGNED and has shrink-wrap — treat it as Signed / Resealed (do NOT auto-grade media as "Mint (M)" unless clearly unopened factory-signed). Note signature placement, ink/marker color, and legibility clearly in "condition_note".`
+        : `\nFACTORY SEALED RULE: This item is FACTORY SEALED (shrink-wrapped / unopened). Set "media_condition": "Mint (M)", grade the outer jacket/case/shrink-wrap honestly for "sleeve_condition", and start "condition_note" with "Factory sealed." followed by outer sleeve/shrink observations.`)
       : '';
+    const signedGradeRule = isSignedNow
+      ? `\nSIGNED / AUTOGRAPHED RULE: Set "is_signed": true. Note the signature placement, ink/marker color, and legibility in "condition_note" without penalizing the autograph as unwanted writing.`
+      : `\nSIGNED / AUTOGRAPHED DETECTION: If you spot a clear handwritten artist autograph/signature on the cover, jacket, insert, booklet, disc, or label, set "is_signed": true, note its placement & legibility in "condition_note", and if also shrink-wrapped treat as Signed / Resealed (do NOT auto-grade as "Mint (M)").`;
     const prompt = `You are a strict, conservative Discogs/Goldmine visual grading expert. Inspect EVERY attached labeled photo ([Front], [Back], [Spine], [Label A], [Label B], [Disc], [Extra ...]) closely for every physical flaw on the media, case, sleeve, insert, and spine.
 
-Item: "${targetItem.artist} - ${targetItem.title}" (${targetItem.format || 'Cassette'})${sealedGradeRule}
+Item: "${targetItem.artist} - ${targetItem.title}" (${targetItem.format || 'Cassette'})${sealedGradeRule}${signedGradeRule}
 
 PHOTO-SCOPE, SPINE & VERBATIM MARKING RULES:
 - If ONLY the bare cassette shell or bare disc is shown (no case, no J-card, no cover insert), set "sleeve_condition": "No Cover" and note loose media in "condition_note".
@@ -6719,7 +6890,7 @@ PHOTO-SCOPE, SPINE & VERBATIM MARKING RULES:
 STRICT DISCOGS SELLER GRADING RULES (Be brutally honest and conservative — never over-grade!):
 1. List every flaw first in "media_defects" and "sleeve_defects" (including spine cut-out markings: hole punches, drill holes, saw cuts, notched corners, cracked hinges, or stamps).
 2. Media Condition MUST be one of: ${JSON.stringify(MEDIA_GRADES.filter(g => g !== 'Not Graded'))}
-   * "Mint (M)" ONLY if factory sealed. "Near Mint (NM or M-)" = spotless, zero visible wear.
+   * "Mint (M)" ONLY if factory sealed (and NOT resealed after signing). "Near Mint (NM or M-)" = spotless, zero visible wear.
    * "Very Good Plus (VG+)" = very clean, only tiny handling scuffs, crisp flat label.
    * "Very Good (VG)" = visible scuffs/scratches, light label wear or fading.
    * "Good Plus (G+)" = heavy scratches/scuffing, peeling/warped/bubbling/stained label, writing/yellowing.
@@ -6734,11 +6905,12 @@ STRICT DISCOGS SELLER GRADING RULES (Be brutally honest and conservative — nev
 
 Return ONLY valid JSON:
 {
+  "is_signed": true | false,
   "media_defects": ["list every flaw on cassette/disc, or empty array if spotless"],
   "sleeve_defects": ["list every flaw on case/insert/spine including cut-out holes/saw cuts/hinge cracks/stamps, or empty array if spotless or no cover"],
   "media_condition": "exact Discogs media grade from list",
   "sleeve_condition": "exact Discogs sleeve grade from list",
-  "condition_note": "blunt, factual, buyer-ready Discogs seller note listing visible flaws across all photos + verbatim text of any notable stamps/stickers/handwriting (1-3 short sentences, NEVER say 'mint' unless sealed)"
+  "condition_note": "blunt, factual, buyer-ready Discogs seller note listing visible flaws across all photos + signature placement/legibility if signed + verbatim text of any notable stamps/stickers/handwriting (1-3 short sentences, NEVER say 'mint' unless sealed)"
 }`;
 
     const parts = [{ text: prompt }, ...labeledImgParts];
@@ -6746,13 +6918,29 @@ Return ONLY valid JSON:
       const res = await CC.callAI(parts, 'MEDIUM', { retryLabel: 'AI Visual Grade' });
       if (myRun !== scanRunId || currentInspected !== targetItem) return;
 
+      const finalSigned = Boolean(isSignedNow || res.is_signed === true);
+      if (finalSigned) {
+        targetItem.is_signed = true;
+        scanManualSigned = true;
+        const signedChk = document.getElementById('scanSignedChk');
+        if (signedChk) signedChk.checked = true;
+      }
+
       let newMedia = normalizeGrade(res.media_condition, MEDIA_GRADES, 'Not Graded');
       const newSleeve = normalizeGrade(res.sleeve_condition, SLEEVE_GRADES, 'Not Graded');
       let newNote = String(res.condition_note || '').trim();
-      if (isSealedNow) {
+      if (isSealedNow && !finalSigned) {
         newMedia = 'Mint (M)';
         if (!/sealed/i.test(newNote)) {
           newNote = newNote ? `Factory sealed. ${newNote}` : 'Factory sealed.';
+        }
+      } else if (isSealedNow && finalSigned) {
+        if (!/signed|autograph|reseal/i.test(newNote)) {
+          newNote = newNote ? `Signed / resealed. ${newNote}` : 'Signed / resealed.';
+        }
+      } else if (finalSigned) {
+        if (!/signed|autograph/i.test(newNote)) {
+          newNote = newNote ? `Signed copy. ${newNote}` : 'Signed copy.';
         }
       }
 
@@ -6764,6 +6952,7 @@ Return ONLY valid JSON:
       targetItem.sleeve_condition = newSleeve;
       targetItem.condition_note = newNote;
       if (!currentExtracted) currentExtracted = {};
+      currentExtracted.is_signed = finalSigned;
       currentExtracted.media_condition = newMedia;
       currentExtracted.sleeve_condition = newSleeve;
       currentExtracted.condition_note = newNote;
@@ -7065,7 +7254,7 @@ Include up to 6 genuinely recognizable songs in notable_songs (or empty array if
           expBtn.disabled = true;
           expBtn.textContent = '✅ Auto-Drafted from Library';
         } else {
-          expBtn.disabled = Boolean(rebuildWorkflowActive);
+          expBtn.disabled = false;
           expBtn.textContent = '✨ Expand with AI';
         }
       }
@@ -7197,23 +7386,15 @@ Write a dense, super-specific ~400-word Taste Profile dossier with these exact 4
       const finalDna = (await CC.callAI([{ text: prompt }], 'MEDIUM', { expectJSON: false, retryLabel: 'Taste Profile Draft' })).trim();
       if (!finalDna) throw new Error('Empty Taste Profile response from Gemini');
 
-      spotifyProfile.tasteDna = finalDna;
-      spotifyProfile.tasteProfileOrigin = 'ai_drafted';
-      spotifyProfile.tasteManualSeed = '';
-      spotifyProfile.softSpots = '';
-      spotifyProfile.dnaUpdatedAt = Date.now();
-      await CC.commitLocalMutation({
-        metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
-        extraOps: [{
-          type: 'taste_profile',
-          tasteDna: finalDna,
-          tasteProfileOrigin: 'ai_drafted',
-          tasteManualSeed: '',
-          softSpots: '',
-          dnaUpdatedAt: spotifyProfile.dnaUpdatedAt
-        }],
-        queueOutbox: true
-      });
+      const updRes = await CC.updateMusicProfile((prof, { now }) => {
+        prof.tasteDna = finalDna;
+        prof.tasteProfileOrigin = 'ai_drafted';
+        prof.tasteManualSeed = '';
+        prof.softSpots = '';
+        prof.dnaUpdatedAt = now;
+        return prof;
+      }, { rebuildLibrary: false, markLibraryPending: false, queueTasteOp: true });
+      spotifyProfile = updRes.profile;
       tasteCache.clear();
       const cfgDna = document.getElementById('cfgTasteDna');
       if (cfgDna) cfgDna.value = finalDna;
@@ -7302,28 +7483,23 @@ Expand this cleanly into these exact 4 numbered sections while staying 100% fait
   };
 
   window.saveTasteDnaManual = async (silent = false) => {
-    if (!spotifyProfile) {
-      spotifyProfile = CC.normalizeMusicLibraryProfile(null);
-    }
-    spotifyProfile.tasteDna = (document.getElementById('cfgTasteDna')?.value || '').trim();
-    spotifyProfile.softSpots = '';
-    spotifyProfile.dnaUpdatedAt = Date.now();
-    if (!spotifyProfile.tasteDna) {
-      spotifyProfile.tasteProfileOrigin = 'manual';
-      spotifyProfile.tasteManualSeed = '';
-    }
-    await CC.commitLocalMutation({
-      metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
-      extraOps: [{
-        type: 'taste_profile',
-        tasteDna: spotifyProfile.tasteDna,
-        tasteProfileOrigin: spotifyProfile.tasteProfileOrigin || 'manual',
-        tasteManualSeed: spotifyProfile.tasteManualSeed || '',
-        softSpots: '',
-        dnaUpdatedAt: spotifyProfile.dnaUpdatedAt
-      }],
-      queueOutbox: true
-    });
+    const nextDna = (document.getElementById('cfgTasteDna')?.value || '').trim();
+    const curOrigin = spotifyProfile?.tasteProfileOrigin || 'manual';
+    const curSeed = spotifyProfile?.tasteManualSeed || '';
+    const updRes = await CC.updateMusicProfile((prof, { now }) => {
+      prof.tasteDna = nextDna;
+      prof.softSpots = '';
+      prof.dnaUpdatedAt = now;
+      if (!nextDna) {
+        prof.tasteProfileOrigin = 'manual';
+        prof.tasteManualSeed = '';
+      } else {
+        prof.tasteProfileOrigin = curOrigin;
+        prof.tasteManualSeed = curSeed;
+      }
+      return prof;
+    }, { rebuildLibrary: false, markLibraryPending: false, queueTasteOp: true });
+    spotifyProfile = updRes.profile;
     tasteCache.clear();
     updateSpotifyUI();
     updateCloudUI();
@@ -8547,12 +8723,14 @@ Return ONLY valid JSON:
       frankenSnap: (frankenState?.active && frankenState.mismatchType && frankenState.mismatchType !== 'none')
         ? { is_franken_copy: true, franken_type: frankenState.mismatchType || '', franken_note: frankenState.reason || '' }
         : { is_franken_copy: Boolean(currentInspected?.is_franken_copy || currentExtracted?.is_franken_copy), franken_type: currentInspected?.franken_type || currentExtracted?.franken_type || '', franken_note: currentInspected?.franken_note || currentExtracted?.franken_note || '' },
-      isSealed: Boolean(currentInspected?.is_sealed || isCurrentScanSealed() || (editingStashItem && editingStashItem.is_sealed))
+      isSealed: Boolean(currentInspected?.is_sealed || isCurrentScanSealed() || (editingStashItem && editingStashItem.is_sealed)),
+      isSigned: Boolean(currentInspected?.is_signed || isCurrentScanSigned() || (editingStashItem && editingStashItem.is_signed))
     };
     snap.inspected.media_condition = snap.mediaCond;
     snap.inspected.sleeve_condition = snap.sleeveCond;
     snap.inspected.condition_note = snap.condNote;
     snap.inspected.is_sealed = snap.isSealed;
+    snap.inspected.is_signed = snap.isSigned;
 
     const isEditing = Boolean(snap.editingItem);
     const oldItem = snap.editingItem;
@@ -8621,6 +8799,7 @@ Return ONLY valid JSON:
           ...cleanInspected,
           sync_id: (isEditing && oldItem.sync_id) ? oldItem.sync_id : CC.generateSyncId(),
           is_sealed: Boolean(snap.isSealed),
+          is_signed: Boolean(snap.isSigned),
           is_conservative_tiebreak: Boolean(snap.inspected.is_conservative_tiebreak),
           tiebreak_confirmed: Boolean(!snap.inspected.is_conservative_tiebreak || snap.tiebreakChecked),
           synced_to_discogs: synced,
@@ -8811,6 +8990,11 @@ Return ONLY valid JSON:
 
   // Offline Thrift Queue: "📥 Save Now, Verify Later" — 100% offline, ZERO Gemini/Discogs calls!
   window.saveUnverifiedOffline = async () => runButtonGuarded('btnSaveOffline', '⏳ Saving...', async () => {
+    // C11: Guard against creating a duplicate unverified row while editing an existing Stash item
+    if (editingStashItem) {
+      toast('Finish or cancel editing the current Stash item before queuing a new offline scan.', 4200);
+      return;
+    }
     const titleVal = document.getElementById('fTitle').value.trim();
     const artistVal = document.getElementById('fArtist').value.trim();
     const catnoVal = document.getElementById('fCatno').value.trim();
@@ -8837,6 +9021,10 @@ Return ONLY valid JSON:
     const spineThumb = stagedSpineThumbUrl || stagedSlots.spine?.saveWebp || '';
     const spineSource = stagedSpineSourceUrl || stagedSlots.spine?.origDataUrl || spineThumb;
     const isSealedNow = isCurrentScanSealed();
+    const isSignedNow = isCurrentScanSigned();
+    const copyPrefix = (isSealedNow && isSignedNow)
+      ? 'Signed / resealed. '
+      : (isSignedNow ? 'Signed copy. ' : (isSealedNow ? 'Factory sealed. ' : ''));
 
     const rec = CC.stampStashRevision({
       sync_id: CC.generateSyncId(),
@@ -8849,12 +9037,11 @@ Return ONLY valid JSON:
       year: document.getElementById('fYear').value.trim(),
       country: '',
       genres: [],
-      media_condition: isSealedNow ? 'Mint (M)' : 'Not Graded',
+      media_condition: (isSealedNow && !isSignedNow) ? 'Mint (M)' : 'Not Graded',
       sleeve_condition: 'Not Graded',
-      condition_note: isSealedNow
-        ? (barcodeVal ? `Factory sealed. Queued offline (UPC: ${barcodeVal})` : 'Factory sealed. Queued offline — ready to verify at home.')
-        : (barcodeVal ? `Queued offline (UPC: ${barcodeVal})` : 'Queued offline — ready to verify at home.'),
+      condition_note: `${copyPrefix}${barcodeVal ? `Queued offline (UPC: ${barcodeVal})` : 'Queued offline — ready to verify at home.'}`,
       is_sealed: isSealedNow,
+      is_signed: isSignedNow,
       needs_verification: true,
       is_franken_copy: false,
       franken_type: '',
@@ -8897,6 +9084,8 @@ Return ONLY valid JSON:
     setScanMode('single');
     switchView('scan');
     resetScanner();
+    // C11: Capture stageSeq after resetScanner so concurrent photo staging or another edit aborts cleanly!
+    const myStageSeq = ++stageSeq;
 
     editingStashItem = { ...it };
     const isQueued = Boolean(it.needs_verification);
@@ -8919,30 +9108,46 @@ Return ONLY valid JSON:
     scanManualSealed = Boolean(it.is_sealed);
     const editSealedChk = document.getElementById('scanSealedChk');
     if (editSealedChk) editSealedChk.checked = scanManualSealed;
+    scanManualSigned = Boolean(it.is_signed);
+    const editSignedChk = document.getElementById('scanSignedChk');
+    if (editSignedChk) editSignedChk.checked = scanManualSigned;
 
     if (preloadPhotos || isQueued) {
       setStatus('Loading saved photos into scanner...', true);
-      const slots = getStashPhotoSlots(it);
-      if (slots.front) stagedSlots.front = await hydratePhotoPairFromSavedDataUrl(slots.front, false, !isQueued);
-      if (slots.back) stagedSlots.back = await hydratePhotoPairFromSavedDataUrl(slots.back, false, !isQueued);
-      if (it.spine_thumb_url) {
-        stagedSlots.spine = await hydratePhotoPairFromSavedDataUrl(it.spine_thumb_url, !isQueued, !isQueued);
-        if (stagedSlots.spine) {
-          stagedSlots.spine.detectedRole = 'spine';
-          stagedSpineThumbUrl = it.spine_thumb_url;
-          stagedSpineSourceUrl = it.spine_source_url || it.spine_thumb_url;
-          stagedSpineFlipped = Boolean(it.spine_flipped);
+      try {
+        const slots = getStashPhotoSlots(it);
+        const frontPair = slots.front ? await hydratePhotoPairFromSavedDataUrl(slots.front, false, !isQueued) : null;
+        if (stageSeq !== myStageSeq) return;
+        if (frontPair) stagedSlots.front = frontPair;
+
+        const backPair = slots.back ? await hydratePhotoPairFromSavedDataUrl(slots.back, false, !isQueued) : null;
+        if (stageSeq !== myStageSeq) return;
+        if (backPair) stagedSlots.back = backPair;
+
+        if (it.spine_thumb_url) {
+          const spPair = await hydratePhotoPairFromSavedDataUrl(it.spine_thumb_url, !isQueued, !isQueued);
+          if (stageSeq !== myStageSeq) return;
+          if (spPair) {
+            spPair.detectedRole = 'spine';
+            stagedSlots.spine = spPair;
+            stagedSpineThumbUrl = it.spine_thumb_url;
+            stagedSpineSourceUrl = it.spine_source_url || it.spine_thumb_url;
+            stagedSpineFlipped = Boolean(it.spine_flipped);
+          }
         }
+        const maxExtras = Math.max(0, MAX_SCAN_PHOTOS - (stagedSlots.front ? 1 : 0) - (stagedSlots.back ? 1 : 0) - (stagedSlots.spine ? 1 : 0));
+        for (const ex of (slots.extras || []).slice(0, maxExtras)) {
+          const pair = await hydratePhotoPairFromSavedDataUrl(ex, false, !isQueued);
+          if (stageSeq !== myStageSeq) return;
+          if (pair) stagedSlots.extras.push(pair);
+        }
+        syncStagedPhotosCompat();
+      } finally {
+        if (stageSeq === myStageSeq) setStatus('', false);
       }
-      const maxExtras = Math.max(0, MAX_SCAN_PHOTOS - (stagedSlots.front ? 1 : 0) - (stagedSlots.back ? 1 : 0) - (stagedSlots.spine ? 1 : 0));
-      for (const ex of (slots.extras || []).slice(0, maxExtras)) {
-        const pair = await hydratePhotoPairFromSavedDataUrl(ex, false, !isQueued);
-        if (pair) stagedSlots.extras.push(pair);
-      }
-      syncStagedPhotosCompat();
-      setStatus('', false);
     }
 
+    if (stageSeq !== myStageSeq) return;
     updateStageUI();
     toast(preloadPhotos || isQueued
       ? '🔍 Photos & UPC loaded — tap Search & Verify!'
@@ -8986,6 +9191,9 @@ Return ONLY valid JSON:
     scanManualSealed = false;
     const sealedResetChk = document.getElementById('scanSealedChk');
     if (sealedResetChk) sealedResetChk.checked = false;
+    scanManualSigned = false;
+    const signedResetChk = document.getElementById('scanSignedChk');
+    if (signedResetChk) signedResetChk.checked = false;
     detectiveDiffs = {};
     detectivePickId = null;
     detectiveEliminatedIds = new Set();
@@ -9055,7 +9263,7 @@ Return ONLY valid JSON:
       return;
     }
     recalBtn.classList.remove('hidden');
-    recalBtn.disabled = Boolean(rebuildWorkflowActive);
+    recalBtn.disabled = false;
     recalBtn.textContent = `🔄 Recalibrate All (${staleCount})`;
   }
 
@@ -9117,7 +9325,7 @@ Return ONLY valid JSON:
       const fid = String(f.id);
       const localCnt = countsByFolder[fid] || 0;
       const isActive = activeDiscogsFolderFilter === fid;
-      return `<button type="button" class="chip ${isActive ? 'active' : ''}" onclick="selectStashFolderFilter('${esc(fid)}')">📁 ${esc(f.name)} (${localCnt})</button>`;
+      return `<button type="button" class="chip ${isActive ? 'active' : ''}" data-folder-id="${esc(fid)}" onclick="selectStashFolderFilter(this.dataset.folderId)">📁 ${esc(f.name)} (${localCnt})</button>`;
     });
     const localChipActive = activeStashFilter === 'localonly' && activeDiscogsFolderFilter === null;
     chips.push(`<button type="button" class="chip ${localChipActive ? 'active' : ''}" onclick="selectLocalOnlyQuickFilter()">💾 Local Only (${localOnlyCount})</button>`);
@@ -9401,7 +9609,8 @@ Return ONLY valid JSON:
 
       const copyInfo = copyIndexMap.get(it.id);
       const flags = [
-        it.is_sealed ? `<span class="badge badge-green">🔒 SEALED</span>` : '',
+        it.is_sealed ? (it.is_signed ? `<span class="badge badge-yellow">🔒 RESEALED</span>` : `<span class="badge badge-green">🔒 SEALED</span>`) : '',
+        it.is_signed ? `<span class="badge badge-signed">✍️ SIGNED</span>` : '',
         (copyInfo && copyInfo.total > 1) ? `<span class="badge badge-blue">COPY ${copyInfo.copyNum}/${copyInfo.total}</span>` : '',
         it.needs_verification ? `<span class="badge badge-yellow">⏳ TO VERIFY</span>` : '',
         it.is_franken_copy ? `<span class="badge badge-red">🧟 FRANKEN</span>` : '',
@@ -9591,7 +9800,7 @@ Return ONLY valid JSON:
     }
     if (!targets.length) return { updated: 0, failed: 0, skipped: true };
 
-    const BATCH_SIZE = 5;
+    const BATCH_SIZE = 12;
     const startProfileTs = getLatestTasteProfileTime();
     recalibratingStash = true;
     recalibrateProgressText = `⏳ Recalibrating 1–${Math.min(BATCH_SIZE, targets.length)} of ${targets.length}...`;
@@ -9718,6 +9927,9 @@ Return ONLY valid JSON:
 
         await loadStashCache();
         renderStash();
+        if (start + BATCH_SIZE < targets.length && recalibratingStash) {
+          await CC.sleep(1500);
+        }
       }
 
       tasteCache.clear();
@@ -10416,10 +10628,11 @@ Return ONLY valid JSON:
     let links = `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="https://www.ebay.com/sch/i.html?_nkw=${ebayQ}&LH_Sold=1&LH_Complete=1">💸 eBay Sold</a>`;
     if (hasDiscogs) {
       const isHydratingNow = hydratingStashIds.has(it.id);
-      links = `<button id="sdBtnRefreshDiscogs" type="button" class="btn btn-secondary btn-sm" ${isHydratingNow ? 'disabled' : ''} onclick="refreshSingleStashDiscogsData(${it.id}, false)">${isHydratingNow ? '⏳ Loading Discogs...' : '🔄 Refresh Discogs'}</button>` +
-              `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="${esc(it.discogs_url)}">💿 Discogs</a>` +
-              `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="https://www.discogs.com/sell/history/${it.discogs_id}">📈 Sales History</a>` +
-              `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="https://www.discogs.com/sell/post/${it.discogs_id}">🏷️ Sell</a>` + links;
+      const safeDcUrl = CC.safeExternalUrl(it.discogs_url) || `https://www.discogs.com/release/${Number(it.discogs_id)}`;
+      links = `<button id="sdBtnRefreshDiscogs" type="button" class="btn btn-secondary btn-sm" ${isHydratingNow ? 'disabled' : ''} onclick="refreshSingleStashDiscogsData(${Number(it.id)}, false)">${isHydratingNow ? '⏳ Loading Discogs...' : '🔄 Refresh Discogs'}</button>` +
+              `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="${esc(safeDcUrl)}">💿 Discogs</a>` +
+              `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="https://www.discogs.com/sell/history/${Number(it.discogs_id)}">📈 Sales History</a>` +
+              `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="https://www.discogs.com/sell/post/${Number(it.discogs_id)}">🏷️ Sell</a>` + links;
     }
     links = (it.needs_verification
       ? `<button type="button" class="btn btn-green btn-sm" onclick="verifyQueuedStashItem(${it.id})">🔍 Verify &amp; Price Now</button>`
@@ -10437,9 +10650,9 @@ Return ONLY valid JSON:
     }
     if (it.discogs_link_ambiguous && Array.isArray(it.discogs_ambiguous_candidates) && it.discogs_ambiguous_candidates.length) {
       alerts += `<div class="alert-box alert-dup">
-        <div>⚠️ <strong>Multiple Discogs copies found for #${it.discogs_id}</strong> — pick which exact copy this Stash item represents:</div>
+        <div>⚠️ <strong>Multiple Discogs copies found for #${Number(it.discogs_id)}</strong> — pick which exact copy this Stash item represents:</div>
         <div class="inline-actions" style="margin-top:8px;">
-          ${it.discogs_ambiguous_candidates.map(c => `<button type="button" class="btn btn-green btn-sm" onclick="resolveAmbiguousDiscogsLink(${it.id}, ${Number(c.instance_id)}, '${esc(c.folder_id)}')">Link Copy #${Number(c.instance_id)} (${esc(getFolderNameById(c.folder_id))})</button>`).join('')}
+          ${it.discogs_ambiguous_candidates.map(c => `<button type="button" class="btn btn-green btn-sm" data-stash-id="${Number(it.id)}" data-instance-id="${Number(c.instance_id)}" data-folder-id="${esc(c.folder_id)}" onclick="resolveAmbiguousDiscogsLink(Number(this.dataset.stashId), Number(this.dataset.instanceId), this.dataset.folderId)">Link Copy #${Number(c.instance_id)} (${esc(getFolderNameById(c.folder_id))})</button>`).join('')}
         </div>
       </div>`;
     }
@@ -10449,8 +10662,8 @@ Return ONLY valid JSON:
           <div>⚠️ <strong>Sync Conflict on "${esc(c.field)}"</strong></div>
           <div style="font-size:0.78rem; margin-top:4px;">Current: <code>${esc(formatConflictValue(c.keptVal))}</code> · Competing edit: <code>${esc(formatConflictValue(c.retainedVal))}</code></div>
           <div class="inline-actions" style="margin-top:8px;">
-            <button type="button" class="btn btn-secondary btn-sm" onclick="resolveStashConflict(${it.id}, '${esc(c.id)}', false)">Keep Current</button>
-            <button type="button" class="btn btn-purple btn-sm" onclick="resolveStashConflict(${it.id}, '${esc(c.id)}', true)">Use Competing Edit</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-stash-id="${Number(it.id)}" data-conflict-id="${esc(c.id)}" onclick="resolveStashConflict(Number(this.dataset.stashId), this.dataset.conflictId, false)">Keep Current</button>
+            <button type="button" class="btn btn-purple btn-sm" data-stash-id="${Number(it.id)}" data-conflict-id="${esc(c.id)}" onclick="resolveStashConflict(Number(this.dataset.stashId), this.dataset.conflictId, true)">Use Competing Edit</button>
           </div>
         </div>
       `).join('');
@@ -10604,9 +10817,10 @@ Return ONLY valid JSON:
     const sdCopyMap = computeStashCopyIndexMap(stashCache);
     const sdCopyInfo = sdCopyMap.get(it.id);
     const sdRightBadges = [
-      it.is_sealed ? `<span class="badge badge-green">🔒 SEALED</span>` : '',
+      it.is_sealed ? (it.is_signed ? `<span class="badge badge-yellow">🔒 RESEALED</span>` : `<span class="badge badge-green">🔒 SEALED</span>`) : '',
+      it.is_signed ? `<span class="badge badge-signed">✍️ SIGNED</span>` : '',
       (sdCopyInfo && sdCopyInfo.total > 1) ? `<span class="badge badge-blue">COPY ${sdCopyInfo.copyNum}/${sdCopyInfo.total}</span>` : '',
-      hasDiscogs ? `<span class="badge ${it.is_conservative_tiebreak ? 'badge-yellow' : 'badge-blue'}">#${it.discogs_id}</span>` : `<span class="badge badge-yellow">Unlisted</span>`
+      hasDiscogs ? `<span class="badge ${it.is_conservative_tiebreak ? 'badge-yellow' : 'badge-blue'}">#${Number(it.discogs_id)}</span>` : `<span class="badge badge-yellow">Unlisted</span>`
     ].filter(Boolean).join('');
 
     const body = document.getElementById('sdBody');
@@ -10680,6 +10894,10 @@ Return ONLY valid JSON:
             <select id="sdSleeveCond">${gradeOptionsHtml(SLEEVE_GRADES, it.sleeve_condition || 'Not Graded')}</select>
           </div>
         </div>
+        <label class="inline-toggle-row" style="margin-bottom:8px; background:var(--well); padding:8px 10px;">
+          <input id="sdSignedChk" type="checkbox" ${it.is_signed ? 'checked' : ''} data-stash-id="${Number(it.id)}" onchange="toggleStashItemSigned(Number(this.dataset.stashId), this.checked)" />
+          <span>✍️ Signed / Autographed Copy</span>
+        </label>
         <div style="margin-bottom:10px;">
           <label class="field-label">Condition / Listing Report</label>
           <textarea id="sdNotes" class="tall-textarea" rows="5">${esc(it.condition_note || '')}</textarea>
@@ -11080,11 +11298,36 @@ Return ONLY valid JSON:
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
   }
 
+  window.toggleStashItemSigned = async (id, checked) => {
+    const numId = Number(id);
+    const it = stashCache.find(x => x.id === numId);
+    if (!it) return;
+    const nextSigned = Boolean(checked);
+    const mutRes = await CC.mutateStashItemIfAlive(
+      numId,
+      it.sync_id || null,
+      (live) => ({ ...live, is_signed: nextSigned }),
+      ['is_signed']
+    );
+    if (mutRes.aborted) return;
+    await loadStashCache();
+    renderStash();
+    updateCloudUI();
+    scheduleGoogleAutoSync();
+    if (activeStashItem?.id === numId) openStashDetail(numId, true);
+    toast(nextSigned ? '✍️ Marked as Signed / Autographed' : 'Cleared Signed flag', 2200);
+  };
+
   window.exportCSV = () => {
     if (!stashCache.length) { toast('Nothing to export'); return; }
-    const cols = ['artist', 'title', 'format', 'country', 'catno', 'label', 'year', 'media_condition', 'sleeve_condition', 'condition_note', 'est_price', 'est_currency', 'lowest_price', 'num_for_sale', 'have', 'want', 'is_high_value', 'is_scarce', 'taste_score', 'taste_verdict', 'synced_to_discogs', 'discogs_url'];
-    const c = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    dl([cols.join(','), ...stashCache.map(it => cols.map(k => c(it[k])).join(','))].join('\n'), `softspot-stash-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv');
+    const cols = ['artist', 'title', 'format', 'country', 'catno', 'label', 'year', 'is_sealed', 'is_signed', 'media_condition', 'sleeve_condition', 'condition_note', 'est_price', 'est_currency', 'lowest_price', 'num_for_sale', 'have', 'want', 'is_high_value', 'is_scarce', 'taste_score', 'taste_verdict', 'synced_to_discogs', 'discogs_url'];
+    // C12: Neutralize spreadsheet formula injection (=, +, -, @, tab, CR) before CSV quoting
+    const sanitizeCsvCell = (v) => {
+      let s = String(v ?? '');
+      if (/^[\t\r\n ]*[=+\-@]/.test(s)) s = `'${s}`;
+      return `"${s.replace(/"/g, '""')}"`;
+    };
+    dl([cols.join(','), ...stashCache.map(it => cols.map(k => sanitizeCsvCell(it[k])).join(','))].join('\n'), `softspot-stash-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv');
   };
 
   function countUnresolvedDrivePhotoRefs(items) {
@@ -11343,8 +11586,6 @@ Return ONLY valid JSON:
     if (gSyncSecEl) gSyncSecEl.checked = cfg.googleSyncSecrets !== false;
     document.getElementById('cfgGeminiKey').value = cfg.geminiKey || '';
     document.getElementById('cfgGeminiModel').value = cfg.geminiModel || 'gemini-3.5-flash-lite';
-    const tierEl = document.getElementById('cfgGeminiTier');
-    if (tierEl) tierEl.value = cfg.geminiTier === 'paid' ? 'paid' : 'free';
     document.getElementById('cfgAutoPlay').checked = cfg.autoPlayHighlight !== false;
     document.getElementById('cfgAutoDetective').checked = cfg.autoDetective !== false;
     document.getElementById('cfgAutoGradeOnScan').checked = Boolean(cfg.autoGradeOnScan);
@@ -11384,11 +11625,6 @@ Return ONLY valid JSON:
     updateSpotifyUI();
     refreshNotice();
   }
-
-  window.copyGoogleOrigin = async () => {
-    try { await navigator.clipboard.writeText(location.origin); toast('Authorized Origin copied!'); }
-    catch (_) { prompt('Copy Authorized JavaScript Origin:', location.origin); }
-  };
 
   window.handleCloudPillClick = () => {
     if (CC.isGoogleSignedIn() && !cloudAccountMismatch) {
@@ -11689,7 +11925,6 @@ Return ONLY valid JSON:
   };
 
   function scheduleGoogleAutoSync() {
-    if (rebuildWorkflowActive) return;
     if (!cfg.googleAutoSync || !CC.isGoogleSignedIn()) return;
     if (cloudAccountMismatch || cloudEmptyAwaitingPublish) return;
     if (!cfg.googleBoundEmail || (cfg.googleEmail && cfg.googleBoundEmail !== cfg.googleEmail)) return;
@@ -11699,7 +11934,6 @@ Return ONLY valid JSON:
     }
     clearTimeout(googleAutoSyncTimer);
     googleAutoSyncTimer = setTimeout(() => {
-      if (rebuildWorkflowActive) return;
       if (cfg.googleAutoSync && CC.isGoogleSignedIn() && !cloudAccountMismatch && !cloudEmptyAwaitingPublish) {
         runGoogleSyncFlow({ interactive: false, quiet: true, publishInitialLocal: false });
       }
@@ -11910,244 +12144,10 @@ Return ONLY valid JSON:
     saveSettings(true, 'cloud');
   };
 
-  function setRebuildLockdown(locked) {
-    const isLocked = Boolean(locked);
-    const settingsView = document.getElementById('view-settings');
-    if (settingsView) {
-      settingsView.querySelectorAll('button, input, select, textarea').forEach(el => {
-        if (el.id === 'btnCancelRebuild') {
-          el.disabled = false;
-          return;
-        }
-        el.disabled = isLocked;
-      });
-    }
-    document.querySelectorAll('.bottom-nav .nav-btn').forEach(b => {
-      const isOtherTab = b.dataset.view !== currentView;
-      b.classList.toggle('nav-locked', isLocked && isOtherTab);
-      if (isLocked && isOtherTab) b.setAttribute('aria-disabled', 'true');
-      else b.removeAttribute('aria-disabled');
-    });
-    const recalBtn = document.getElementById('btnRecalibrateStash');
-    if (recalBtn && isLocked) recalBtn.disabled = true;
-  }
-
-  window.updateRebuildWorkflowBtn = () => {
-    const ids = ['rbStepDraftTaste', 'rbStepDiscogs', 'rbStepRecalibrate', 'rbStepDriveSync'];
-    const anyChecked = ids.some(id => Boolean(document.getElementById(id)?.checked));
-    const runBtn = document.getElementById('btnRunRebuild');
-    const cancelBtn = document.getElementById('btnCancelRebuild');
-    if (runBtn) runBtn.disabled = rebuildWorkflowActive || !anyChecked;
-    if (cancelBtn) {
-      cancelBtn.classList.toggle('hidden', !rebuildWorkflowActive);
-      cancelBtn.disabled = !rebuildWorkflowActive;
-    }
-  };
-
-  window.cancelMaintenanceWorkflow = () => {
-    if (!rebuildWorkflowActive) return;
-    rebuildWorkflowCancelled = true;
-    recalibratingStash = false;
-    CC.cancelAI();
-    CC.cancelDiscogsEnrich();
-    toast('Cancelling maintenance workflow...', 2000);
-  };
-
-  window.runMaintenanceWorkflow = async () => {
-    if (rebuildWorkflowActive) return;
-    const steps = [];
-    if (document.getElementById('rbStepDraftTaste')?.checked) steps.push({ key: 'draft_taste', label: 'Re-Drafting Taste Profile from Enabled Music Library...' });
-    if (document.getElementById('rbStepDiscogs')?.checked) steps.push({ key: 'discogs', label: 'Syncing with Discogs...' });
-    if (document.getElementById('rbStepRecalibrate')?.checked) steps.push({ key: 'recalibrate', label: 'Recalibrating Taste across Stash...' });
-    if (document.getElementById('rbStepDriveSync')?.checked) steps.push({ key: 'drive_sync', label: 'Force Syncing with Google Drive...' });
-    if (!steps.length) return;
-
-    const recalScope = document.getElementById('rbRecalMode')?.value === 'all' ? 'all' : 'stale';
-
-    rebuildWorkflowActive = true;
-    rebuildWorkflowCancelled = false;
-    clearTimeout(googleAutoSyncTimer);
-    setRebuildLockdown(true);
-    updateRebuildWorkflowBtn();
-
-    const progWrap = document.getElementById('rebuildProgressWrap');
-    const stepLbl = document.getElementById('rebuildStepLabel');
-    const pctLbl = document.getElementById('rebuildPctLabel');
-    const fillEl = document.getElementById('rebuildProgressFill');
-    const setProg = (label, pct, tone = 'running', rightText = null) => {
-      if (progWrap) {
-        progWrap.classList.remove('hidden', 'is-ok', 'is-warn', 'is-err');
-        if (tone === 'ok') progWrap.classList.add('is-ok');
-        else if (tone === 'warn') progWrap.classList.add('is-warn');
-        else if (tone === 'err') progWrap.classList.add('is-err');
-      }
-      if (stepLbl) stepLbl.textContent = label;
-      const p = Math.max(0, Math.min(100, Math.round(pct)));
-      if (pctLbl) pctLbl.textContent = rightText !== null ? rightText : `${p}%`;
-      if (fillEl) {
-        fillEl.style.width = `${p}%`;
-        fillEl.classList.remove('is-ok', 'is-warn', 'is-err');
-        if (tone === 'ok') fillEl.classList.add('is-ok');
-        else if (tone === 'warn') fillEl.classList.add('is-warn');
-        else if (tone === 'err') fillEl.classList.add('is-err');
-      }
-    };
-
-    const stepResults = [];
-    const stepOutcomes = {};
-    const hasDraftTaste = steps.some(s => s.key === 'draft_taste');
-    const hasMutatingLocalStep = steps.some(s => ['draft_taste', 'discogs', 'recalibrate'].includes(s.key));
-    let drivePreCompleted = false;
-    const notes = [];
-
-    const summarizeCounts = () => {
-      const completed = stepResults.filter(r => r.status === 'completed').length;
-      const skipped = stepResults.filter(r => r.status === 'skipped').length;
-      const failed = stepResults.filter(r => r.status === 'failed').length;
-      const parts = [];
-      if (completed > 0 || (skipped === 0 && failed === 0)) parts.push(`${completed} completed`);
-      if (skipped > 0) parts.push(`${skipped} skipped`);
-      if (failed > 0) parts.push(`${failed} failed`);
-      return { completed, skipped, failed, text: parts.join(' · ') };
-    };
-
-    const abortIfCancelled = () => {
-      if (!rebuildWorkflowCancelled) return false;
-      stoppedEarly = true;
-      const cnt = summarizeCounts();
-      setProg(`Cancelled (${cnt.text})`, (cnt.completed / steps.length) * 100, 'warn', `${cnt.completed}/${steps.length}`);
-      toast('Maintenance workflow cancelled');
-      return true;
-    };
-
-    let stoppedEarly = false;
-
-    try {
-      // Automatic safe Google Drive pre-sync when connected before mutating Taste/Discogs/Stash so nothing is overwritten!
-      if (hasMutatingLocalStep && CC.isGoogleSignedIn() && !cloudAccountMismatch) {
-        setProg('Pre-syncing with Google Drive...', 5, 'running');
-        const preRes = await runGoogleSyncFlow({ interactive: false, quiet: true, publishInitialLocal: false });
-        if (abortIfCancelled()) return;
-        if (preRes?.ok && preRes.status !== 'account_mismatch' && preRes.status !== 'partial') {
-          drivePreCompleted = true;
-        }
-      }
-
-      for (let i = 0; i < steps.length; i++) {
-        if (abortIfCancelled()) return;
-        const st = steps[i];
-        setProg(`Step ${i + 1}/${steps.length}: ${st.label}`, (i / steps.length) * 100, 'running');
-
-        let status = 'completed';
-        let stepNote = '';
-
-        if (st.key === 'draft_taste') {
-          if (!CC.isAiReady() || !(spotifyProfile?.totalArtists > 0)) {
-            status = 'skipped';
-            stepNote = 'Skipped Taste Profile draft: Gemini key or enabled Music Library missing';
-          } else {
-            const draftedOk = await analyzeFullSpotifyDNA({ suppressAutoSync: true });
-            if (abortIfCancelled()) return;
-            status = draftedOk ? 'completed' : 'failed';
-            if (!draftedOk) stepNote = 'Taste Profile draft failed';
-          }
-        } else if (st.key === 'discogs') {
-          if (!cfg.discogsToken || !cfg.discogsUser) {
-            status = 'skipped';
-            stepNote = 'Skipped Discogs: account not verified';
-          } else {
-            const dRec = await syncWithDiscogsUI(true, false, { skipDriveGate: drivePreCompleted, suppressAutoSync: true });
-            if (abortIfCancelled()) return;
-            if (dRec) {
-              status = 'completed';
-            } else {
-              const driveConfigured = Boolean(cfg.googleBoundEmail || cfg.googleEmail || cfg.googleLastSyncAt || cfg.googleLastLoadAt);
-              if (!drivePreCompleted && driveConfigured && (!CC.isGoogleSignedIn() || cloudAccountMismatch)) {
-                status = 'skipped';
-                stepNote = 'Skipped Discogs: reconnect Google Drive first';
-              } else {
-                status = 'failed';
-                stepNote = 'Discogs sync failed';
-              }
-            }
-          }
-        } else if (st.key === 'recalibrate') {
-          if (hasDraftTaste && (stepOutcomes.draft_taste === 'failed' || stepOutcomes.draft_taste === 'skipped')) {
-            status = 'skipped';
-            stepNote = 'Skipped recalibration: Taste Profile draft did not complete';
-          } else if (!CC.isAiReady() || !stashCache.length) {
-            status = 'skipped';
-          } else {
-            const rRes = await recalibrateStashBatch({ skipConfirm: true, silentConfirm: true, scope: recalScope, suppressAutoSync: true });
-            if (rRes?.cancelled || rebuildWorkflowCancelled) {
-              rebuildWorkflowCancelled = true;
-              abortIfCancelled();
-              return;
-            }
-            if (rRes?.skipped) {
-              status = 'skipped';
-            } else if (rRes?.error || Number(rRes?.failed || 0) > 0) {
-              status = 'failed';
-            } else {
-              status = 'completed';
-            }
-          }
-        } else if (st.key === 'drive_sync') {
-          if (!CC.isGoogleSignedIn() || cloudAccountMismatch) {
-            status = 'skipped';
-            stepNote = 'Skipped Drive sync: Google Drive not connected';
-          } else {
-            const pRes = await runGoogleSyncFlow({ interactive: false, quiet: false, publishInitialLocal: true });
-            if (abortIfCancelled()) return;
-            status = (pRes && pRes.ok && pRes.status !== 'partial' && pRes.status !== 'account_mismatch') ? 'completed' : 'failed';
-            if (status === 'failed') stepNote = 'Google Drive Force Sync failed';
-          }
-        }
-
-        stepOutcomes[st.key] = status;
-        stepResults.push({ key: st.key, status, note: stepNote });
-        if (stepNote) notes.push(stepNote);
-
-        if (abortIfCancelled()) return;
-        const progressDetail = stepNote ? `Step ${i + 1}/${steps.length}: ${stepNote}` : `Step ${i + 1}/${steps.length} ${status}`;
-        setProg(progressDetail, ((i + 1) / steps.length) * 100, status === 'failed' ? 'err' : (status === 'skipped' ? 'warn' : 'running'));
-      }
-
-      if (!stoppedEarly) {
-        const cnt = summarizeCounts();
-        const allClean = cnt.failed === 0 && cnt.skipped === 0 && cnt.completed === steps.length;
-        const tone = cnt.failed > 0 ? 'err' : (cnt.skipped > 0 ? 'warn' : 'ok');
-        const finalPct = allClean ? 100 : (cnt.completed / steps.length) * 100;
-        const rightText = allClean ? '100%' : `${cnt.completed}/${steps.length}`;
-        const headlineNote = notes.length ? ` — ${notes[0]}` : '';
-        const finalMsg = allClean
-          ? `✅ Done: ${cnt.completed} completed`
-          : `Done: ${cnt.text}${headlineNote}`;
-        setProg(finalMsg, finalPct, tone, rightText);
-        toast(allClean ? `✅ Rebuild complete (${cnt.completed}/${steps.length})` : `⚠️ Rebuild finished — ${cnt.text}${headlineNote}`, 5000);
-      }
-    } catch (err) {
-      if (err?.name !== 'AbortError') {
-        const cnt = summarizeCounts();
-        setProg(`Error: ${err?.message || 'Failed'} (${cnt.text})`, (cnt.completed / steps.length) * 100, 'err', `${cnt.completed}/${steps.length}`);
-        toast('Workflow error: ' + (err?.message || 'Failed'), 4800);
-      }
-    } finally {
-      rebuildWorkflowActive = false;
-      rebuildWorkflowCancelled = false;
-      setStatus('', false);
-      setRebuildLockdown(false);
-      updateRebuildWorkflowBtn();
-      updateSpotifyUI();
-      updateCloudUI();
-      updateRecalibrateStashBtn();
-    }
-  };
-
   window.saveSettings = (silent = false, scope = 'all') => {
     const sc = scope || 'all';
     const prefKeys = CC.PREF_KEYS || [
-      'theme', 'geminiModel', 'geminiTier', 'autoPlayHighlight', 'autoDetective', 'autoGradeOnScan',
+      'theme', 'geminiModel', 'autoPlayHighlight', 'autoDetective', 'autoGradeOnScan',
       'autoCropPhotos', 'photoQuality', 'homeCountry', 'fetchVgSuggestions',
       'threshold', 'voice',
       'showSpotify', 'showApple', 'showTidal', 'showYoutubeMusic', 'showAmazonMusic',
@@ -12158,12 +12158,12 @@ Return ONLY valid JSON:
       'discogsFolders', 'discogsFields'
     ];
     const prevSyncSecrets = Boolean(cfg.googleSyncSecrets);
+    const prevDiscogsToken = String(cfg.discogsToken || '').trim();
     const prevVals = {};
     prefKeys.forEach(k => { prevVals[k] = JSON.stringify(cfg[k]); });
     secretKeys.forEach(k => { prevVals[k] = JSON.stringify(cfg[k]); });
 
     if (sc === 'all' || sc === 'cloud') {
-      cfg.googleClientId = (document.getElementById('cfgGoogleClientId')?.value || '').trim();
       cfg.googleAutoSync = document.getElementById('cfgGoogleAutoSync')?.checked !== false;
       const secChk = document.getElementById('cfgGoogleSyncSecrets');
       if (secChk) cfg.googleSyncSecrets = Boolean(secChk.checked);
@@ -12171,8 +12171,6 @@ Return ONLY valid JSON:
     if (sc === 'all' || sc === 'gemini') {
       cfg.geminiKey = (document.getElementById('cfgGeminiKey')?.value || '').trim();
       cfg.geminiModel = document.getElementById('cfgGeminiModel')?.value || cfg.geminiModel;
-      const tierEl = document.getElementById('cfgGeminiTier');
-      if (tierEl) cfg.geminiTier = tierEl.value === 'paid' ? 'paid' : 'free';
       cfg.autoPlayHighlight = document.getElementById('cfgAutoPlay')?.checked !== false;
       cfg.autoDetective = document.getElementById('cfgAutoDetective')?.checked !== false;
       cfg.autoGradeOnScan = Boolean(document.getElementById('cfgAutoGradeOnScan')?.checked);
@@ -12183,9 +12181,20 @@ Return ONLY valid JSON:
       const pqEl = document.getElementById('cfgPhotoQuality');
       if (pqEl) cfg.photoQuality = pqEl.value || 'medium';
     }
+    let discogsTokenReset = false;
     if (sc === 'all' || sc === 'discogs') {
-      cfg.discogsToken = (document.getElementById('cfgDiscogsToken')?.value || '').trim();
-      cfg.discogsFolderId = document.getElementById('cfgDiscogsFolder')?.value || '1';
+      const nextDiscogsToken = (document.getElementById('cfgDiscogsToken')?.value || '').trim();
+      cfg.discogsToken = nextDiscogsToken;
+      // C11: Reset Discogs account identity & folders whenever token changes so stale credentials never mix!
+      if (nextDiscogsToken !== prevDiscogsToken) {
+        cfg.discogsUser = '';
+        cfg.discogsFolders = [{ id: 1, name: 'Uncategorized' }];
+        cfg.discogsFolderId = '1';
+        activeDiscogsFolderFilter = null;
+        discogsTokenReset = true;
+      } else {
+        cfg.discogsFolderId = document.getElementById('cfgDiscogsFolder')?.value || '1';
+      }
       cfg.homeCountry = document.getElementById('cfgHomeCountry')?.value ?? 'US';
       cfg.fetchVgSuggestions = document.getElementById('cfgFetchVg')?.checked !== false;
       cfg.threshold = Number(document.getElementById('cfgThreshold')?.value) || 20;
@@ -12219,6 +12228,11 @@ Return ONLY valid JSON:
     const syncedSettingChanged = prefsChanged || secretsChanged;
 
     CC.persistCfg(syncedSettingChanged);
+    if (discogsTokenReset) {
+      populateFolders();
+      updateDiscogsCollectionUI();
+      if (currentView === 'stash') renderStash();
+    }
     refreshNotice();
     updateStageUI();
     updateCloudUI();
@@ -12310,29 +12324,10 @@ Return ONLY valid JSON:
     updateSettingsDirtyButtons();
   }
 
-  // ==================== PER-SERVICE MULTI-PLATFORM .ZIP / .CSV MUSIC LIBRARY MANAGER ====================
+  // ==================== UNIFIED AUTO-DETECTING MULTI-PLATFORM .ZIP / .CSV MUSIC LIBRARY MANAGER ====================
   function ensureLibraryProfile() {
     spotifyProfile = CC.normalizeMusicLibraryProfile(spotifyProfile);
     return spotifyProfile;
-  }
-
-  async function commitLibraryProfileMutation(opts = {}) {
-    const { autoSync = true } = opts || {};
-    ensureLibraryProfile();
-    spotifyProfile.libraryUpdatedAt = Date.now();
-    spotifyProfile.syncedAt = spotifyProfile.libraryUpdatedAt;
-    spotifyProfile = CC.rebuildMusicLibraryIndex(spotifyProfile);
-    cfg.libraryDirty = true;
-    CC.persistCfg();
-
-    await CC.commitLocalMutation({
-      metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
-      queueOutbox: false
-    });
-    tasteCache.clear();
-    updateSpotifyUI();
-    updateCloudUI();
-    if (autoSync) scheduleGoogleAutoSync();
   }
 
   function bucketKindIcon(kind) {
@@ -12347,9 +12342,75 @@ Return ONLY valid JSON:
     return String(meta.name || serviceId).toUpperCase().slice(0, 14);
   }
 
+  function buildMusicExportGuideHtml(serviceId, includeAddBtn = false) {
+    const meta = CC.getMusicServiceMeta(serviceId || 'spotify');
+    let bodyHtml = '';
+    if (meta.id === 'spotify') {
+      bodyHtml = `
+        <strong>Spotify (Exportify — Recommended):</strong>
+        <ol style="margin:5px 0 0; padding-left:18px;">
+          <li>Open <a href="https://exportify.net" target="_blank" rel="noopener">Exportify ↗</a> and sign in with Spotify (unlimited tracks, includes genres, release dates, popularity &amp; audio features).</li>
+          <li>Click <strong>Export All</strong> to download a single <code>.zip</code> archive, or export individual playlists as <code>.csv</code>.</li>
+          <li>Tap <strong>📂 Upload Music Library (.zip or .csv)</strong> — Soft Spot automatically detects Spotify and deduplicates CSVs.</li>
+        </ol>`;
+    } else if (meta.id === 'lastfm') {
+      bodyHtml = `
+        <strong>Last.fm Export (lastfm-to-csv or TuneMyMusic):</strong>
+        <ol style="margin:5px 0 0; padding-left:18px;">
+          <li>Option A (Free, no login): Open <a href="https://benjaminbenben.com/lastfm-to-csv/" target="_blank" rel="noopener">lastfm-to-csv ↗</a>, enter your Last.fm username, and download your <code>.csv</code>.</li>
+          <li>Option B: Open <a href="https://www.tunemymusic.com/transfer" target="_blank" rel="noopener">TuneMyMusic ↗</a> (no account needed) → pick <strong>Last.fm</strong> → <strong>Export to file</strong> → <strong>CSV</strong>.</li>
+          <li>Tap <strong>📂 Upload Music Library (.zip or .csv)</strong> — Soft Spot auto-detects Last.fm automatically.</li>
+        </ol>`;
+    } else {
+      bodyHtml = `
+        <strong>${esc(meta.name)} (TuneMyMusic CSV — 4 Steps):</strong>
+        <ol style="margin:5px 0 0; padding-left:18px;">
+          <li>Open <a href="https://www.tunemymusic.com/transfer" target="_blank" rel="noopener">TuneMyMusic ↗</a> (no account needed).</li>
+          <li>Pick <strong>${esc(meta.name)}</strong> as your source and select your playlists, favorites &amp; albums.</li>
+          <li>Choose <strong>Export to file</strong> as the destination and select <strong>CSV</strong>.</li>
+          <li>Upload your <code>.csv</code> file(s) right here — Soft Spot auto-detects <strong>${esc(meta.name)}</strong> and splits Favorites, Playlists, Albums &amp; Artists automatically!</li>
+        </ol>`;
+    }
+    const addRow = includeAddBtn
+      ? `<div class="inline-actions" style="margin-top:8px;">
+           <button type="button" class="btn btn-secondary btn-sm" data-service-id="${esc(meta.id)}" onclick="triggerServiceFileUpload(this.dataset.serviceId, 'add')">📂 Upload for ${esc(meta.name)}</button>
+           <button type="button" class="btn btn-secondary btn-sm" onclick="closeMusicServiceGuideUI()">Hide Guide</button>
+         </div>`
+      : '';
+    return bodyHtml + addRow;
+  }
+
+  window.selectMusicServiceGuideUI = (serviceId) => {
+    const svcId = String(serviceId || '').trim().toLowerCase();
+    activeMusicGuideServiceId = svcId;
+    const box = document.getElementById('svcExportGuideBox');
+    if (!box) return;
+    if (!svcId) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    box.innerHTML = buildMusicExportGuideHtml(svcId, true);
+    box.classList.remove('hidden');
+  };
+
+  window.closeMusicServiceGuideUI = () => {
+    activeMusicGuideServiceId = '';
+    const box = document.getElementById('svcExportGuideBox');
+    const sel = document.getElementById('moreMusicServiceSelect');
+    if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
+    if (sel) sel.value = '';
+  };
+
+  window.onMusicServiceBucketsToggle = (detailsEl) => {
+    const sid = String(detailsEl?.dataset?.serviceId || '').trim();
+    if (!sid) return;
+    if (detailsEl.open) expandedMusicServiceIds.add(sid);
+    else expandedMusicServiceIds.delete(sid);
+  };
+
   function renderMusicServicesUI() {
     const container = document.getElementById('musicServicesList');
-    const moreSel = document.getElementById('moreMusicServiceSelect');
     if (!container) return;
 
     const prof = ensureLibraryProfile();
@@ -12360,18 +12421,18 @@ Return ONLY valid JSON:
       sourcesBySvc.get(b.serviceId).push(b);
     }
 
-    const visibleServices = CC.MUSIC_SERVICES.filter(svc =>
-      svc.top ||
-      Boolean(prof.serviceSettings?.[svc.id]?.added) ||
-      sourcesBySvc.has(svc.id)
+    // Only render service cards that have imported playlists OR were explicitly added (all services including Top 5 are removable!)
+    const knownIds = new Set(CC.MUSIC_SERVICES.map(s => s.id));
+    const extraDynamicServices = Array.from(sourcesBySvc.keys())
+      .filter(id => !knownIds.has(id))
+      .map(id => CC.getMusicServiceMeta(id));
+    const visibleServices = [...CC.MUSIC_SERVICES, ...extraDynamicServices].filter(svc =>
+      sourcesBySvc.has(svc.id) || Boolean(prof.serviceSettings?.[svc.id]?.added)
     );
-    const visibleIds = new Set(visibleServices.map(s => s.id));
 
-    if (moreSel) {
-      Array.from(moreSel.options).forEach(opt => {
-        if (!opt.value) return;
-        opt.disabled = visibleIds.has(opt.value);
-      });
+    if (!visibleServices.length) {
+      container.innerHTML = `<div style="font-size:0.76rem; color:var(--muted); padding:6px 0;">No services imported yet. Upload any Exportify <code>.zip</code>/<code>.csv</code> or TuneMyMusic <code>.csv</code> above, or pick a platform below for step-by-step export instructions.</div>`;
+      return;
     }
 
     const cardsHtml = visibleServices.map(svc => {
@@ -12382,17 +12443,14 @@ Return ONLY valid JSON:
       const totalItems = buckets.reduce((s, b) => s + Number(b.trackCount || b.itemCount || 0), 0);
       const enabledItems = enabledBuckets.reduce((s, b) => s + Number(b.trackCount || b.itemCount || 0), 0);
       const badgeLabel = serviceShortBadge(svc.id);
+      const isExpanded = expandedMusicServiceIds.has(svc.id);
 
       const metaLine = hasData
         ? `${enabledBuckets.length}/${buckets.length} playlist${buckets.length === 1 ? '' : 's'} enabled · ${(svcEnabled ? enabledItems : 0).toLocaleString()} active / ${totalItems.toLocaleString()} total`
-        : 'Not imported yet';
-
-      const toolLinks = svc.altToolUrl
-        ? `<a href="${esc(svc.toolUrl)}" target="_blank" rel="noopener">${esc(svc.toolName)} ↗</a> · <a href="${esc(svc.altToolUrl)}" target="_blank" rel="noopener">TuneMyMusic ↗</a>`
-        : `<a href="${esc(svc.toolUrl)}" target="_blank" rel="noopener">${esc(svc.toolName)} ↗</a>`;
+        : 'Added — no playlists uploaded yet';
 
       const bucketsHtml = hasData ? `
-        <details class="svc-buckets">
+        <details class="svc-buckets" data-service-id="${esc(svc.id)}" ${isExpanded ? 'open' : ''} ontoggle="onMusicServiceBucketsToggle(this)">
           <summary>
             <span>Playlists &amp; Buckets (${buckets.length})</span>
             <span style="color:var(--muted); font-size:0.7rem;">Tap to expand ▾</span>
@@ -12405,21 +12463,19 @@ Return ONLY valid JSON:
               return `
                 <div class="svc-bucket-row ${bOn && svcEnabled ? '' : 'is-off'}">
                   <label class="svc-bucket-main">
-                    <input type="checkbox" ${bOn ? 'checked' : ''} onchange="toggleMusicBucketEnabled('${esc(b.sourceId)}', this.checked)" />
+                    <input type="checkbox" ${bOn ? 'checked' : ''} data-source-id="${esc(b.sourceId)}" onchange="toggleMusicBucketEnabled(this.dataset.sourceId, this.checked)" />
                     <span>${bucketKindIcon(b.kind)}</span>
                     <span class="svc-bucket-name" title="${esc(b.name)}">${esc(b.name)}</span>
                   </label>
                   <span class="svc-bucket-badge">${esc(badgeLabel)}</span>
                   <span class="svc-bucket-cnt">${cnt.toLocaleString()} ${unit}</span>
-                  <button type="button" class="svc-bucket-del" title="Delete ${esc(b.name)}" onclick="deleteMusicBucket('${esc(b.sourceId)}')">×</button>
+                  <button type="button" class="svc-bucket-del" title="Delete ${esc(b.name)}" data-source-id="${esc(b.sourceId)}" onclick="deleteMusicBucket(this.dataset.sourceId)">×</button>
                 </div>
               `;
             }).join('')}
           </div>
         </details>
       ` : '';
-
-      const canDeleteCard = hasData || !svc.top;
 
       return `
         <div class="svc-card ${hasData ? 'has-data' : ''} ${!svcEnabled ? 'is-disabled' : ''}">
@@ -12431,16 +12487,15 @@ Return ONLY valid JSON:
               </div>
               <div class="svc-meta">${esc(metaLine)}</div>
             </div>
-            <label class="svc-enable-lbl" title="Enable or disable ${esc(svc.name)} for matching & Auto-Draft">
+            <label class="svc-enable-lbl" title="Enable or disable ${esc(svc.name)} for matching &amp; Auto-Draft">
               <span>${svcEnabled ? 'ON' : 'OFF'}</span>
-              <input type="checkbox" ${svcEnabled ? 'checked' : ''} onchange="toggleMusicServiceEnabled('${esc(svc.id)}', this.checked)" />
+              <input type="checkbox" ${svcEnabled ? 'checked' : ''} data-service-id="${esc(svc.id)}" onchange="toggleMusicServiceEnabled(this.dataset.serviceId, this.checked)" />
             </label>
           </div>
-          <div class="svc-note">${esc(svc.note)} ${toolLinks}</div>
           <div class="svc-actions">
-            <button type="button" class="btn btn-secondary btn-sm" onclick="triggerServiceFileUpload('${esc(svc.id)}', 'add')">📂 Add .zip / .csv</button>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="triggerServiceFileUpload('${esc(svc.id)}', 'replace')" ${hasData ? '' : 'disabled'}>↻ Replace</button>
-            <button type="button" class="btn btn-danger btn-sm" onclick="deleteMusicService('${esc(svc.id)}')" ${canDeleteCard ? '' : 'disabled'}>🗑 Delete</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-service-id="${esc(svc.id)}" onclick="triggerServiceFileUpload(this.dataset.serviceId, 'add')">📂 Add</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-service-id="${esc(svc.id)}" onclick="triggerServiceFileUpload(this.dataset.serviceId, 'replace')" ${hasData ? '' : 'disabled'}>↻ Replace</button>
+            <button type="button" class="btn btn-danger btn-sm" data-service-id="${esc(svc.id)}" onclick="deleteMusicService(this.dataset.serviceId)">🗑 Delete</button>
           </div>
           ${bucketsHtml}
         </div>
@@ -12450,75 +12505,121 @@ Return ONLY valid JSON:
     container.innerHTML = cardsHtml;
   }
 
+  async function finalizeMusicProfileMutation(updRes, autoSync = true) {
+    if (updRes?.profile) spotifyProfile = updRes.profile;
+    tasteCache.clear();
+    updateSpotifyUI();
+    updateCloudUI();
+    if (autoSync) scheduleGoogleAutoSync();
+  }
+
   window.addMoreMusicServiceUI = async (serviceId) => {
     const svcId = String(serviceId || '').trim().toLowerCase();
     if (!svcId) return;
-    const prof = ensureLibraryProfile();
-    prof.serviceSettings[svcId] = {
-      ...(prof.serviceSettings[svcId] || {}),
-      enabled: true,
-      added: true,
-      updatedAt: Date.now(),
-      rev: CC.newRev()
-    };
-    await commitLibraryProfileMutation();
-    toast(`Added ${CC.getMusicServiceMeta(svcId).name} upload slot`);
+    const updRes = await CC.updateMusicProfile((prof, { now }) => {
+      prof.serviceSettings[svcId] = {
+        ...(prof.serviceSettings[svcId] || {}),
+        enabled: true,
+        added: true,
+        updatedAt: now,
+        rev: CC.newRev()
+      };
+      prof.libraryUpdatedAt = now;
+      prof.syncedAt = now;
+      return prof;
+    }, { rebuildLibrary: true, markLibraryPending: true });
+    await finalizeMusicProfileMutation(updRes);
+    toast(`Added ${CC.getMusicServiceMeta(svcId).name}`);
   };
 
   window.toggleMusicServiceEnabled = async (serviceId, enabled) => {
-    const prof = ensureLibraryProfile();
-    prof.serviceSettings[serviceId] = {
-      ...(prof.serviceSettings[serviceId] || {}),
-      enabled: Boolean(enabled),
-      added: true,
-      updatedAt: Date.now(),
-      rev: CC.newRev()
-    };
-    await commitLibraryProfileMutation();
+    const svcId = String(serviceId || '').trim().toLowerCase();
+    if (!svcId) return;
+    const updRes = await CC.updateMusicProfile((prof, { now }) => {
+      prof.serviceSettings[svcId] = {
+        ...(prof.serviceSettings[svcId] || {}),
+        enabled: Boolean(enabled),
+        added: true,
+        updatedAt: now,
+        rev: CC.newRev()
+      };
+      prof.libraryUpdatedAt = now;
+      prof.syncedAt = now;
+      return prof;
+    }, { rebuildLibrary: true, markLibraryPending: true });
+    await finalizeMusicProfileMutation(updRes);
   };
 
   window.toggleMusicBucketEnabled = async (sourceId, enabled) => {
-    const prof = ensureLibraryProfile();
-    const bucket = (prof.importedSources || []).find(b => b.sourceId === sourceId);
-    if (!bucket) return;
-    bucket.enabled = Boolean(enabled);
-    bucket.updatedAt = Date.now();
-    bucket.rev = CC.newRev();
-    await commitLibraryProfileMutation();
+    const sid = String(sourceId || '');
+    if (!sid) return;
+    const updRes = await CC.updateMusicProfile((prof, { now }) => {
+      const bucket = (prof.importedSources || []).find(b => b.sourceId === sid);
+      if (!bucket) return false;
+      bucket.enabled = Boolean(enabled);
+      bucket.updatedAt = now;
+      bucket.rev = CC.newRev();
+      prof.libraryUpdatedAt = now;
+      prof.syncedAt = now;
+      return prof;
+    }, { rebuildLibrary: true, markLibraryPending: true });
+    if (updRes.mutated) await finalizeMusicProfileMutation(updRes);
   };
 
   window.deleteMusicBucket = async (sourceId) => {
-    const prof = ensureLibraryProfile();
-    const idx = (prof.importedSources || []).findIndex(b => b.sourceId === sourceId);
-    if (idx === -1) return;
-    const removed = prof.importedSources[idx];
-    prof.importedSources.splice(idx, 1);
-    prof.deletedSourceIds[sourceId] = { ts: Date.now(), rev: CC.newRev() };
-    await commitLibraryProfileMutation();
-    toast(`Removed "${removed.name}"`);
+    const sid = String(sourceId || '');
+    if (!sid) return;
+    let removedName = '';
+    const updRes = await CC.updateMusicProfile((prof, { now }) => {
+      const idx = (prof.importedSources || []).findIndex(b => b.sourceId === sid);
+      if (idx === -1) return false;
+      const removed = prof.importedSources[idx];
+      removedName = removed.name || 'Playlist';
+      prof.importedSources.splice(idx, 1);
+      prof.deletedSourceIds[sid] = { ts: now, rev: CC.newRev() };
+      // If that was the last bucket for this service, also collapse its empty card cleanly
+      const remainingForSvc = prof.importedSources.some(b => b.serviceId === removed.serviceId);
+      if (!remainingForSvc && prof.serviceSettings[removed.serviceId]) {
+        prof.serviceSettings[removed.serviceId] = { enabled: true, added: false, updatedAt: now, rev: CC.newRev() };
+      }
+      prof.libraryUpdatedAt = now;
+      prof.syncedAt = now;
+      return prof;
+    }, { rebuildLibrary: true, markLibraryPending: true });
+    if (updRes.mutated) {
+      await finalizeMusicProfileMutation(updRes);
+      toast(`Removed "${removedName}"`);
+    }
   };
 
   window.deleteMusicService = async (serviceId) => {
-    const prof = ensureLibraryProfile();
-    const meta = CC.getMusicServiceMeta(serviceId);
-    const matching = (prof.importedSources || []).filter(b => b.serviceId === serviceId);
+    const svcId = String(serviceId || '').trim().toLowerCase();
+    if (!svcId) return;
+    const profNow = ensureLibraryProfile();
+    const meta = CC.getMusicServiceMeta(svcId);
+    const matching = (profNow.importedSources || []).filter(b => b.serviceId === svcId);
     if (matching.length > 0) {
       if (!confirm(`Delete all ${matching.length} imported playlist(s) from ${meta.name}? Your written Taste Profile and other services stay untouched.`)) return;
     }
-    const now = Date.now();
-    matching.forEach(b => {
-      prof.deletedSourceIds[b.sourceId] = { ts: now, rev: CC.newRev() };
-    });
-    prof.importedSources = (prof.importedSources || []).filter(b => b.serviceId !== serviceId);
-    if (!meta.top && prof.serviceSettings[serviceId]) {
-      prof.serviceSettings[serviceId] = { enabled: true, added: false, updatedAt: now, rev: CC.newRev() };
-    }
-    await commitLibraryProfileMutation();
-    toast(`🗑️ Cleared ${meta.name}`);
+    expandedMusicServiceIds.delete(svcId);
+    const updRes = await CC.updateMusicProfile((prof, { now }) => {
+      (prof.importedSources || []).forEach(b => {
+        if (b.serviceId === svcId) {
+          prof.deletedSourceIds[b.sourceId] = { ts: now, rev: CC.newRev() };
+        }
+      });
+      prof.importedSources = (prof.importedSources || []).filter(b => b.serviceId !== svcId);
+      prof.serviceSettings[svcId] = { enabled: true, added: false, updatedAt: now, rev: CC.newRev() };
+      prof.libraryUpdatedAt = now;
+      prof.syncedAt = now;
+      return prof;
+    }, { rebuildLibrary: true, markLibraryPending: true });
+    await finalizeMusicProfileMutation(updRes);
+    toast(`🗑️ Removed ${meta.name}`);
   };
 
   window.triggerServiceFileUpload = (serviceId, mode = 'add') => {
-    pendingSvcUpload = { serviceId: serviceId || 'spotify', mode: mode === 'replace' ? 'replace' : 'add' };
+    pendingSvcUpload = { serviceId: serviceId || 'auto', mode: mode === 'replace' ? 'replace' : 'add' };
     const inp = document.getElementById('svcFileImportInput');
     if (inp) {
       inp.value = '';
@@ -12526,22 +12627,34 @@ Return ONLY valid JSON:
     }
   };
 
+  window.handleUnifiedMusicUploadChange = async (inputEl) => {
+    const files = Array.from(inputEl?.files || []);
+    if (inputEl) inputEl.value = '';
+    if (!files.length) return;
+    await importMusicFilesUnified(files, { mode: 'add', forcedServiceId: 'auto', fallbackServiceId: activeMusicGuideServiceId || 'spotify' });
+  };
+
   window.handleServiceFileImportChange = async (inputEl) => {
     const files = Array.from(inputEl?.files || []);
     if (inputEl) inputEl.value = '';
     if (!files.length) return;
-    await importMusicFilesForService(pendingSvcUpload.serviceId, files, { mode: pendingSvcUpload.mode });
+    await importMusicFilesUnified(files, {
+      mode: pendingSvcUpload.mode,
+      forcedServiceId: pendingSvcUpload.serviceId || 'auto',
+      fallbackServiceId: pendingSvcUpload.serviceId || 'spotify'
+    });
   };
 
-  async function importMusicFilesForService(serviceId, fileList, opts = {}) {
-    const { mode = 'add', statusElId = '' } = opts || {};
+  async function importMusicFilesUnified(fileList, opts = {}) {
+    const { mode = 'add', forcedServiceId = 'auto', fallbackServiceId = 'spotify', statusElId = '' } = opts || {};
     const files = Array.isArray(fileList) ? fileList : Array.from(fileList || []);
     if (!files.length) return { ok: false, importedBuckets: 0 };
 
-    const svcMeta = CC.getMusicServiceMeta(serviceId);
+    const isAuto = !forcedServiceId || forcedServiceId === 'auto';
+    const targetSvcLabel = isAuto ? 'music library' : CC.getMusicServiceMeta(forcedServiceId).name;
     const stEl = statusElId ? document.getElementById(statusElId) : null;
-    if (stEl) { stEl.style.color = 'var(--muted)'; stEl.textContent = `Parsing ${files.length} file(s) for ${svcMeta.name}...`; }
-    setStatus(`📂 Importing ${svcMeta.name} (${files.length} file${files.length === 1 ? '' : 's'})...`, true);
+    if (stEl) { stEl.style.color = 'var(--muted)'; stEl.textContent = `Parsing ${files.length} file(s)...`; }
+    setStatus(`📂 Importing ${targetSvcLabel} (${files.length} file${files.length === 1 ? '' : 's'})...`, true);
 
     const parsedBuckets = [];
     const skippedFiles = [];
@@ -12559,13 +12672,19 @@ Return ONLY valid JSON:
             continue;
           }
           for (const zf of zRes.files) {
-            const p = CC.parseMusicFileToBuckets(zf.text, zf.baseName, svcMeta.id);
+            const p = CC.parseMusicFileToBuckets(zf.text, zf.baseName, isAuto ? 'auto' : forcedServiceId, {
+              fromZip: true,
+              fallbackServiceId
+            });
             if (p.ok && p.buckets.length) parsedBuckets.push(...p.buckets);
             else skippedFiles.push(`${zf.baseName} (${p.error || '0 rows'})`);
           }
         } else {
           const text = await f.text();
-          const p = CC.parseMusicFileToBuckets(text, f.name, svcMeta.id);
+          const p = CC.parseMusicFileToBuckets(text, f.name, isAuto ? 'auto' : forcedServiceId, {
+            fromZip: false,
+            fallbackServiceId
+          });
           if (p.ok && p.buckets.length) parsedBuckets.push(...p.buckets);
           else skippedFiles.push(`${f.name} (${p.error || '0 rows'})`);
         }
@@ -12576,6 +12695,14 @@ Return ONLY valid JSON:
 
     setStatus('', false);
 
+    // C07: Abort Replace mode cleanly if ANY file failed to parse so existing buckets are NEVER wiped on partial failure!
+    if (mode === 'replace' && skippedFiles.length > 0) {
+      const msg = `Replace aborted (existing playlists kept): ${skippedFiles[0]}`;
+      if (stEl) { stEl.style.color = 'var(--red)'; stEl.textContent = '❌ ' + msg; }
+      toast(msg, 5200);
+      return { ok: false, importedBuckets: 0, abortedReplace: true };
+    }
+
     if (!parsedBuckets.length) {
       const msg = skippedFiles.length ? `Could not import: ${skippedFiles[0]}` : 'No valid .zip / .csv music files found';
       if (stEl) { stEl.style.color = 'var(--red)'; stEl.textContent = '❌ ' + msg; }
@@ -12583,91 +12710,110 @@ Return ONLY valid JSON:
       return { ok: false, importedBuckets: 0 };
     }
 
-    const prof = ensureLibraryProfile();
-    const now = Date.now();
-    prof.serviceSettings[svcMeta.id] = {
-      enabled: true,
-      added: true,
-      updatedAt: now,
-      rev: CC.newRev()
-    };
+    const touchedServiceIds = Array.from(new Set(parsedBuckets.map(b => b.serviceId).filter(Boolean)));
 
-    if (mode === 'replace') {
-      (prof.importedSources || []).forEach(b => {
-        if (b.serviceId === svcMeta.id) {
-          prof.deletedSourceIds[b.sourceId] = { ts: now - 1, rev: CC.newRev() };
+    const updRes = await CC.updateMusicProfile((prof, { now }) => {
+      for (const sid of touchedServiceIds) {
+        prof.serviceSettings[sid] = {
+          enabled: true,
+          added: true,
+          updatedAt: now,
+          rev: CC.newRev()
+        };
+      }
+
+      if (mode === 'replace' && !isAuto) {
+        (prof.importedSources || []).forEach(b => {
+          if (b.serviceId === forcedServiceId) {
+            prof.deletedSourceIds[b.sourceId] = { ts: now - 1, rev: CC.newRev() };
+          }
+        });
+        prof.importedSources = (prof.importedSources || []).filter(b => b.serviceId !== forcedServiceId);
+      }
+
+      const bySourceId = new Map();
+      (prof.importedSources || []).forEach(b => bySourceId.set(b.sourceId, b));
+      for (const nb of parsedBuckets) {
+        const existing = bySourceId.get(nb.sourceId);
+        const nextBucket = {
+          ...nb,
+          enabled: existing ? existing.enabled !== false : true,
+          updatedAt: now,
+          rev: CC.newRev()
+        };
+        bySourceId.set(nb.sourceId, nextBucket);
+        if (prof.deletedSourceIds[nb.sourceId]) {
+          delete prof.deletedSourceIds[nb.sourceId];
         }
-      });
-      prof.importedSources = (prof.importedSources || []).filter(b => b.serviceId !== svcMeta.id);
-    }
+      }
+      prof.importedSources = Array.from(bySourceId.values());
+      prof.libraryUpdatedAt = now;
+      prof.syncedAt = now;
+      return prof;
+    }, { rebuildLibrary: true, markLibraryPending: true });
 
-    const bySourceId = new Map();
-    (prof.importedSources || []).forEach(b => bySourceId.set(b.sourceId, b));
-    for (const nb of parsedBuckets) {
-      const existing = bySourceId.get(nb.sourceId);
-      const nextBucket = {
-        ...nb,
-        enabled: existing ? existing.enabled !== false : true,
-        updatedAt: now,
-        rev: CC.newRev()
-      };
-      bySourceId.set(nb.sourceId, nextBucket);
-      if (prof.deletedSourceIds[nb.sourceId]) {
-        delete prof.deletedSourceIds[nb.sourceId];
+    // Auto-enable matching Mini-Player Open-In links for every imported service
+    const openInElMap = {
+      showSpotify: 'cfgShowSpotify',
+      showApple: 'cfgShowApple',
+      showTidal: 'cfgShowTidal',
+      showYoutubeMusic: 'cfgShowYoutubeMusic',
+      showAmazonMusic: 'cfgShowAmazonMusic',
+      showDeezer: 'cfgShowDeezer',
+      showSoundCloud: 'cfgShowSoundCloud',
+      showQobuz: 'cfgShowQobuz',
+      showPandora: 'cfgShowPandora',
+      showLastFm: 'cfgShowLastFm',
+      showYoutube: 'cfgShowYoutube'
+    };
+    let openInChanged = false;
+    for (const sid of touchedServiceIds) {
+      const meta = CC.getMusicServiceMeta(sid);
+      if (meta.openInKey && !cfg[meta.openInKey]) {
+        cfg[meta.openInKey] = true;
+        const chkEl = document.getElementById(openInElMap[meta.openInKey] || '');
+        if (chkEl) chkEl.checked = true;
+        openInChanged = true;
       }
     }
-    prof.importedSources = Array.from(bySourceId.values());
-
-    // Auto-enable matching Mini-Player Open-In link when importing that service (e.g. Tidal, YouTube Music, etc.)
-    if (svcMeta.openInKey && !cfg[svcMeta.openInKey]) {
-      cfg[svcMeta.openInKey] = true;
-      const openInElMap = {
-        showSpotify: 'cfgShowSpotify',
-        showApple: 'cfgShowApple',
-        showTidal: 'cfgShowTidal',
-        showYoutubeMusic: 'cfgShowYoutubeMusic',
-        showAmazonMusic: 'cfgShowAmazonMusic',
-        showDeezer: 'cfgShowDeezer',
-        showSoundCloud: 'cfgShowSoundCloud',
-        showQobuz: 'cfgShowQobuz',
-        showPandora: 'cfgShowPandora',
-        showLastFm: 'cfgShowLastFm',
-        showYoutube: 'cfgShowYoutube'
-      };
-      const chkEl = document.getElementById(openInElMap[svcMeta.openInKey] || '');
-      if (chkEl) chkEl.checked = true;
+    if (openInChanged) {
       CC.persistCfg(true);
       const outPrefs = { cfgUpdatedAt: Number(cfg.cfgUpdatedAt || Date.now()) };
       (CC.PREF_KEYS || []).forEach(k => { outPrefs[k] = cfg[k]; });
       await CC.commitLocalMutation({ extraOps: [{ type: 'prefs', prefs: outPrefs }], queueOutbox: true }).catch(() => {});
     }
 
-    await commitLibraryProfileMutation();
+    await finalizeMusicProfileMutation(updRes);
 
+    const svcNames = touchedServiceIds.map(id => CC.getMusicServiceMeta(id).name).join(', ');
     const dedupeNote = zipDedupedCount ? ` · deduped ${zipDedupedCount} duplicate CSV${zipDedupedCount === 1 ? '' : 's'}` : '';
     const skipNote = skippedFiles.length ? ` · skipped ${skippedFiles.length}` : '';
-    const summaryText = `✅ ${svcMeta.name}: imported ${parsedBuckets.length} bucket${parsedBuckets.length === 1 ? '' : 's'}${dedupeNote}${skipNote} · Total active: ${Number(spotifyProfile.totalTracks || 0).toLocaleString()} tracks & ${Number(spotifyProfile.totalArtists || 0).toLocaleString()} artists`;
+    const summaryText = `✅ ${svcNames}: imported ${parsedBuckets.length} bucket${parsedBuckets.length === 1 ? '' : 's'}${dedupeNote}${skipNote} · Active: ${Number(spotifyProfile.totalTracks || 0).toLocaleString()} tracks & ${Number(spotifyProfile.totalArtists || 0).toLocaleString()} artists`;
     if (stEl) { stEl.style.color = 'var(--green-text)'; stEl.textContent = summaryText; }
     toast(summaryText, 4400);
-    return { ok: true, importedBuckets: parsedBuckets.length, summaryText };
+    return { ok: true, importedBuckets: parsedBuckets.length, touchedServiceIds, summaryText };
   }
 
   window.clearMusicLibraryUI = async () => {
-    const prof = ensureLibraryProfile();
-    const hasLib = Boolean((prof.importedSources && prof.importedSources.length > 0) || prof.totalTracks > 0 || prof.totalArtists > 0);
+    const profNow = ensureLibraryProfile();
+    const hasLib = Boolean((profNow.importedSources && profNow.importedSources.length > 0) || profNow.totalTracks > 0 || profNow.totalArtists > 0);
     if (!hasLib) { toast('Music library is already empty'); return; }
     if (!confirm('Clear all imported music libraries across every service? Your written Taste Profile will be kept.')) return;
 
-    const now = Date.now();
-    (prof.importedSources || []).forEach(b => {
-      prof.deletedSourceIds[b.sourceId] = { ts: now, rev: CC.newRev() };
-    });
-    prof.importedSources = [];
-    Object.keys(prof.serviceSettings || {}).forEach(svcId => {
-      const meta = CC.getMusicServiceMeta(svcId);
-      if (!meta.top) prof.serviceSettings[svcId] = { enabled: true, added: false, updatedAt: now, rev: CC.newRev() };
-    });
-    await commitLibraryProfileMutation();
+    expandedMusicServiceIds.clear();
+    const updRes = await CC.updateMusicProfile((prof, { now }) => {
+      (prof.importedSources || []).forEach(b => {
+        prof.deletedSourceIds[b.sourceId] = { ts: now, rev: CC.newRev() };
+      });
+      prof.importedSources = [];
+      Object.keys(prof.serviceSettings || {}).forEach(svcId => {
+        prof.serviceSettings[svcId] = { enabled: true, added: false, updatedAt: now, rev: CC.newRev() };
+      });
+      prof.libraryUpdatedAt = now;
+      prof.syncedAt = now;
+      return prof;
+    }, { rebuildLibrary: true, markLibraryPending: true });
+    await finalizeMusicProfileMutation(updRes);
     toast('🗑️ All music libraries cleared (Taste Profile kept)');
   };
 
@@ -12710,7 +12856,7 @@ Return ONLY valid JSON:
         sum.textContent = 'Imported libraries are currently toggled OFF — toggle ON below to match & draft.';
       } else {
         sum.style.color = 'var(--muted)';
-        sum.textContent = 'No music libraries imported yet — upload a .zip or .csv from any service below.';
+        sum.textContent = 'No music libraries imported yet — upload any .zip or .csv below.';
       }
     }
 
@@ -12733,7 +12879,7 @@ Return ONLY valid JSON:
     if (btnClear) btnClear.disabled = !hasAnyBuckets;
 
     if (btnDraft) {
-      btnDraft.disabled = Boolean(rebuildWorkflowActive || !canDraft);
+      btnDraft.disabled = !canDraft;
     }
     if (btnDraftSub) {
       btnDraftSub.textContent = canDraft
@@ -13050,40 +13196,21 @@ Return ONLY valid JSON:
     }
     const stepsEl = document.getElementById('obSvcStepsBox');
     if (stepsEl) {
-      if (meta.id === 'spotify') {
-        stepsEl.innerHTML = `
-          <strong>Spotify (Exportify — Recommended):</strong>
-          <ol style="margin-top:4px;">
-            <li>Sign in with Spotify on Exportify and click <strong>Export All</strong> (downloads a single <code>.zip</code>) or export individual playlists (<code>.csv</code>).</li>
-            <li>Upload the <code>.zip</code> or <code>.csv</code> file(s) below — includes genres, release dates, popularity &amp; audio features!</li>
-            <li><a href="https://exportify.net" target="_blank" rel="noopener">Open Exportify ↗</a></li>
-          </ol>`;
-      } else if (meta.id === 'lastfm') {
-        stepsEl.innerHTML = `
-          <strong>Last.fm Export:</strong>
-          <ol style="margin-top:4px;">
-            <li>Export your scrobbles with free no-login <strong>lastfm-to-csv</strong> or via <strong>TuneMyMusic</strong> (no account needed → Export to file → CSV).</li>
-            <li>Upload your <code>.csv</code> file(s) below.</li>
-            <li><a href="https://benjaminbenben.com/lastfm-to-csv/" target="_blank" rel="noopener">Open lastfm-to-csv ↗</a> · <a href="https://www.tunemymusic.com/transfer" target="_blank" rel="noopener">Open TuneMyMusic ↗</a></li>
-          </ol>`;
-      } else {
-        stepsEl.innerHTML = `
-          <strong>${esc(meta.name)} (TuneMyMusic CSV):</strong>
-          <ol style="margin-top:4px;">
-            <li>No account needed → pick <strong>${esc(meta.name)}</strong> → select playlists/favorites → <strong>Export to file</strong> → <strong>CSV</strong>.</li>
-            <li>Upload your <code>.csv</code> file(s) below — Soft Spot automatically splits Favorites, Playlists, Albums &amp; Artists!</li>
-            <li><a href="https://www.tunemymusic.com/transfer" target="_blank" rel="noopener">Open TuneMyMusic ↗</a></li>
-          </ol>`;
-      }
+      stepsEl.innerHTML = buildMusicExportGuideHtml(meta.id, false);
     }
     const upBtn = document.getElementById('obBtnUploadLib');
-    if (upBtn) upBtn.textContent = `📂 Upload ${meta.name} .zip / .csv`;
+    if (upBtn) upBtn.textContent = '📂 Upload Music Library (.zip or .csv)';
   };
 
   window.obImportMusicFiles = async (fileList) => {
     const files = Array.from(fileList || []);
     if (!files.length) return;
-    await importMusicFilesForService(obSelectedServiceId || 'spotify', files, { mode: 'add', statusElId: 'obCsvStatus' });
+    await importMusicFilesUnified(files, {
+      mode: 'add',
+      forcedServiceId: 'auto',
+      fallbackServiceId: obSelectedServiceId || 'spotify',
+      statusElId: 'obCsvStatus'
+    });
   };
 
   window.obAutoDraftTaste = async () => runButtonGuarded('obBtnAutoDraft', '⏳ Drafting...', async () => {
@@ -13124,7 +13251,6 @@ Return ONLY valid JSON:
   async function init() {
     CC.setStatusCallback(setStatus);
     CC.setRateCallback(updateRatePill);
-    CC.setGeminiUsageCallback(updateGeminiUsageUI);
     applyThemeToDom(cfg.theme || localStorage.getItem(THEME_KEY) || 'dark');
     await CC.openDB();
     // Automatically repair any verified duplicate Discogs copies, purge legacy false conflicts & compact outbox on startup (zero Discogs/Drive writes!)
@@ -13172,14 +13298,10 @@ Return ONLY valid JSON:
     const startupOutbox = await CC.getCloudOutbox();
     CC.setPendingCloudChanges(startupOutbox.length);
 
-    document.getElementById('googleOriginText').textContent = location.origin;
-    document.getElementById('cfgGoogleClientId').value = cfg.googleClientId || '';
     document.getElementById('cfgGoogleAutoSync').checked = cfg.googleAutoSync !== false;
     document.getElementById('cfgGoogleSyncSecrets').checked = cfg.googleSyncSecrets !== false;
     document.getElementById('cfgGeminiKey').value = cfg.geminiKey || '';
     document.getElementById('cfgGeminiModel').value = cfg.geminiModel || 'gemini-3.5-flash-lite';
-    const tierEl = document.getElementById('cfgGeminiTier');
-    if (tierEl) tierEl.value = cfg.geminiTier === 'paid' ? 'paid' : 'free';
     document.getElementById('cfgAutoPlay').checked = cfg.autoPlayHighlight !== false;
     document.getElementById('cfgAutoDetective').checked = cfg.autoDetective !== false;
     document.getElementById('cfgAutoGradeOnScan').checked = Boolean(cfg.autoGradeOnScan);
@@ -13236,14 +13358,17 @@ Return ONLY valid JSON:
     updateSpotifyUI();
     refreshNotice();
     updateStageUI();
-    updateRebuildWorkflowBtn();
 
     const stashSortSel = document.getElementById('stashSort');
     if (stashSortSel) stashSortSel.value = activeStashSort;
 
     // Quietly pull cloud updates on tab focus/visibility ONLY when already signed in (NEVER triggers unprompted Google popups!)
     const maybeQuietCloudPull = async () => {
-      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (document.visibilityState && document.visibilityState !== 'visible') {
+        // C08: Release active camera tracks immediately when tab goes backgrounded!
+        if (camStream) hideCameraUI();
+        return;
+      }
       if (!CC.isGoogleSignedIn() || cloudAccountMismatch || googleSyncInFlight) return;
       const now = Date.now();
       const lastCheck = Math.max(Number(cfg.googleLastLoadAt || 0), Number(cfg.googleLastSyncAt || 0), lastQuietFocusPullAt);
@@ -13252,6 +13377,7 @@ Return ONLY valid JSON:
       performSharedGooglePull({ quiet: true }).catch(() => {});
     };
     document.addEventListener('visibilitychange', maybeQuietCloudPull);
+    window.addEventListener('pagehide', () => { if (camStream) hideCameraUI(); });
     window.addEventListener('focus', maybeQuietCloudPull);
 
     document.getElementById('camStage').addEventListener('click', (e) => tapCameraToFocus(e));
@@ -13302,6 +13428,6 @@ Return ONLY valid JSON:
 
   init();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
   }
 })();
