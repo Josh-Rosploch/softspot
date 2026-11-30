@@ -170,8 +170,10 @@
   }
 
   CC.cfg = Object.assign({
+    theme: 'dark',
     geminiKey: '',
     geminiModel: 'gemini-3.5-flash-lite',
+    geminiTier: 'free',
     autoPlayHighlight: true,
     autoDetective: true,
     autoGradeOnScan: false,
@@ -412,8 +414,96 @@
 
   let statusCb = () => {};
   let rateCb = () => {};
+  let geminiUsageCb = () => {};
   CC.setStatusCallback = (fn) => { statusCb = fn; };
   CC.setRateCallback = (fn) => { rateCb = fn; };
+  CC.setGeminiUsageCallback = (fn) => { geminiUsageCb = typeof fn === 'function' ? fn : () => {}; };
+
+  // ==================== GEMINI DAILY USAGE & COST TRACKER (PACIFIC TIME RESET) ====================
+  const GEMINI_USAGE_KEY = 'cratecheck_gemini_usage_v1';
+
+  function getPacificDateKey() {
+    try {
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
+    } catch (_) {
+      return new Date().toISOString().slice(0, 10);
+    }
+  }
+
+  CC.getGeminiModelRates = (modelName = '') => {
+    const m = String(modelName || CC.cfg.geminiModel || '').toLowerCase();
+    if (m.includes('flash-lite') || m.includes('lite')) {
+      return { inPerM: 0.10, outPerM: 0.40, freeDailyLimit: 500 };
+    }
+    if (m.includes('pro') || m.includes('hydrogen')) {
+      return { inPerM: 1.25, outPerM: 10.00, freeDailyLimit: null };
+    }
+    if (m.includes('flash')) {
+      return { inPerM: 0.30, outPerM: 2.50, freeDailyLimit: null };
+    }
+    return { inPerM: 0.30, outPerM: 2.50, freeDailyLimit: null };
+  };
+
+  function emptyGeminiUsage(dateKey) {
+    return {
+      date: dateKey || getPacificDateKey(),
+      requests: 0,
+      inTokens: 0,
+      outTokens: 0,
+      totalTokens: 0,
+      estCostUsd: 0,
+      byModel: {}
+    };
+  }
+
+  CC.getGeminiUsageToday = () => {
+    const today = getPacificDateKey();
+    try {
+      const raw = JSON.parse(localStorage.getItem(GEMINI_USAGE_KEY) || 'null');
+      if (raw && raw.date === today) {
+        return {
+          date: today,
+          requests: Math.max(0, Number(raw.requests || 0) || 0),
+          inTokens: Math.max(0, Number(raw.inTokens || 0) || 0),
+          outTokens: Math.max(0, Number(raw.outTokens || 0) || 0),
+          totalTokens: Math.max(0, Number(raw.totalTokens || 0) || 0),
+          estCostUsd: Math.max(0, Number(raw.estCostUsd || 0) || 0),
+          byModel: (raw.byModel && typeof raw.byModel === 'object') ? raw.byModel : {}
+        };
+      }
+    } catch (_) {}
+    return emptyGeminiUsage(today);
+  };
+
+  CC.resetGeminiUsageToday = () => {
+    const fresh = emptyGeminiUsage(getPacificDateKey());
+    try { localStorage.setItem(GEMINI_USAGE_KEY, JSON.stringify(fresh)); } catch (_) {}
+    try { geminiUsageCb(fresh); } catch (_) {}
+    return fresh;
+  };
+
+  function recordGeminiUsage(modelName, usageMetadata) {
+    const cur = CC.getGeminiUsageToday();
+    const inTok = Math.max(0, Number(usageMetadata?.promptTokenCount || 0) || 0);
+    const candTok = Math.max(0, Number(usageMetadata?.candidatesTokenCount || 0) || 0);
+    const thoughtTok = Math.max(0, Number(usageMetadata?.thoughtsTokenCount || 0) || 0);
+    const outTok = candTok + thoughtTok;
+    const totTok = Math.max(inTok + outTok, Number(usageMetadata?.totalTokenCount || 0) || 0);
+    const rates = CC.getGeminiModelRates(modelName);
+    const deltaCost = (inTok / 1e6) * rates.inPerM + (outTok / 1e6) * rates.outPerM;
+
+    cur.requests += 1;
+    cur.inTokens += inTok;
+    cur.outTokens += outTok;
+    cur.totalTokens += totTok;
+    cur.estCostUsd = Number((cur.estCostUsd + deltaCost).toFixed(6));
+    const mKey = String(modelName || 'unknown');
+    cur.byModel[mKey] = (Number(cur.byModel[mKey] || 0) || 0) + 1;
+
+    try { localStorage.setItem(GEMINI_USAGE_KEY, JSON.stringify(cur)); } catch (_) {}
+    try { geminiUsageCb(cur); } catch (_) {}
+    return cur;
+  }
 
   // ==================== INDEXEDDB ====================
   let db = null;
@@ -2027,6 +2117,7 @@
         }
 
         const data = await res.json();
+        recordGeminiUsage(model, data?.usageMetadata);
         const raw = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
         if (!expectJSON) return raw.trim();
 
@@ -3425,7 +3516,27 @@
     return r.profile;
   };
 
-  CC.parseCSV = (text) => {
+  CC.parseDelimitedText = (rawText, forcedDelimiter = '') => {
+    const text = String(rawText || '').replace(/^\uFEFF/, '');
+    let delim = forcedDelimiter || '';
+    if (!delim) {
+      // Inspect first non-empty line outside quotes to detect TSV vs CSV vs semicolon-CSV
+      const lines = text.split(/\r?\n/);
+      const sample = lines.find(l => l.trim().length > 0) || '';
+      let tabs = 0, commas = 0, semis = 0, inQ = false;
+      for (let i = 0; i < sample.length; i++) {
+        const ch = sample[i];
+        if (ch === '"') inQ = !inQ;
+        else if (!inQ) {
+          if (ch === '\t') tabs++;
+          else if (ch === ',') commas++;
+          else if (ch === ';') semis++;
+        }
+      }
+      if (tabs > commas && tabs > 0) delim = '\t';
+      else if (commas === 0 && tabs === 0 && semis > 0) delim = ';';
+      else delim = ',';
+    }
     const out = [];
     let row = [], cur = '', inQ = false;
     for (let i = 0; i < text.length; i++) {
@@ -3436,7 +3547,7 @@
         else cur += c;
       } else {
         if (c === '"') inQ = true;
-        else if (c === ',') { row.push(cur); cur = ''; }
+        else if (c === delim) { row.push(cur); cur = ''; }
         else if (c === '\n' || c === '\r') {
           if (c === '\r' && next === '\n') i++;
           row.push(cur);
@@ -3446,8 +3557,10 @@
       }
     }
     if (cur || row.length) { row.push(cur); out.push(row); }
-    return out;
+    return { delimiter: delim, rows: out };
   };
+
+  CC.parseCSV = (text) => CC.parseDelimitedText(text, ',').rows;
 
   // ==================== GOOGLE DRIVE V2 IMMUTABLE-BATCH CLOUD SYNC ====================
   const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
@@ -3462,7 +3575,7 @@
   const SYNC_ID_ALIASES_KEY = 'sync_id_aliases_v1';
 
   const PREF_KEYS = [
-    'geminiModel', 'autoPlayHighlight', 'autoDetective', 'autoGradeOnScan',
+    'theme', 'geminiModel', 'geminiTier', 'autoPlayHighlight', 'autoDetective', 'autoGradeOnScan',
     'autoCropPhotos', 'photoQuality',
     'homeCountry', 'fetchVgSuggestions', 'threshold', 'voice',
     'showSpotify', 'showApple', 'showDeezer', 'showYoutube'
@@ -3492,7 +3605,6 @@
 
   let gToken = '';
   let gTokenExp = 0;
-  let gSilentRefreshPromise = null;
   try {
     const rawSess = localStorage.getItem(GDRIVE_SESSION_KEY) || sessionStorage.getItem(GDRIVE_SESSION_KEY) || 'null';
     const savedSess = JSON.parse(rawSess);
@@ -4109,38 +4221,6 @@
     }
   });
 
-  // Single-flight silent Google token refresh (8s timeout so it never hangs when third-party cookies are blocked)
-  CC.trySilentGoogleRefresh = async () => {
-    const hintEmail = CC.cfg.googleEmail || CC.cfg.googleBoundEmail || '';
-    if (!hintEmail) return false;
-    if (CC.isGoogleSignedIn() && !CC.isGoogleTokenExpiringSoon(5 * 60 * 1000)) return true;
-    if (gSilentRefreshPromise) return gSilentRefreshPromise;
-
-    gSilentRefreshPromise = (async () => {
-      // Wait briefly if GIS script is still loading right after boot
-      for (let i = 0; i < 10 && !window.google?.accounts?.oauth2?.initTokenClient; i++) {
-        await CC.sleep(200);
-      }
-      if (!window.google?.accounts?.oauth2?.initTokenClient) return false;
-      try {
-        let timer = null;
-        await Promise.race([
-          CC.requestGoogleAccessToken('none', hintEmail),
-          new Promise((_, rej) => {
-            timer = setTimeout(() => rej(new Error('Silent Google refresh timeout')), 8000);
-          })
-        ]).finally(() => { if (timer) clearTimeout(timer); });
-        return CC.isGoogleSignedIn();
-      } catch (_) {
-        return false;
-      }
-    })().finally(() => {
-      gSilentRefreshPromise = null;
-    });
-
-    return gSilentRefreshPromise;
-  };
-
   CC.signOutGoogle = () => {
     const tok = gToken;
     gToken = '';
@@ -4197,22 +4277,16 @@
 
   async function gdriveFetch(url, opts = {}) {
     if (!CC.isGoogleSignedIn()) {
-      const refreshed = await CC.trySilentGoogleRefresh();
-      if (!refreshed) {
-        const err = new Error('Google Drive session expired — tap Reconnect Google Drive');
-        err.code = 'GOOGLE_AUTH_EXPIRED';
-        throw err;
-      }
+      const err = new Error('Google Drive session expired — tap Reconnect Google Drive');
+      err.code = 'GOOGLE_AUTH_EXPIRED';
+      throw err;
     }
-    const { _retriedAuth = false, ...fetchOpts } = opts || {};
+    const fetchOpts = opts || {};
     const headers = Object.assign({}, fetchOpts.headers || {}, { Authorization: `Bearer ${gToken}` });
     const res = await fetch(url, { ...fetchOpts, headers });
     if (res.status === 401) {
       gToken = '';
       gTokenExp = 0;
-      if (!_retriedAuth && await CC.trySilentGoogleRefresh()) {
-        return gdriveFetch(url, { ...fetchOpts, _retriedAuth: true });
-      }
       try { localStorage.removeItem(GDRIVE_SESSION_KEY); } catch (_) {}
       try { sessionStorage.removeItem(GDRIVE_SESSION_KEY); } catch (_) {}
       const err = new Error('Google session expired — tap Reconnect Google Drive');
@@ -5968,19 +6042,16 @@
     if (nextPendingCount !== null) CC.setPendingCloudChanges(nextPendingCount);
   });
 
-  // Full Two-Way Sync: silent refresh -> pull -> merge/repair -> upload missing photos -> upload immutable v2 batches -> acknowledge ONLY uploaded batches -> auto-compact when >= 5 batches
+  // Full Two-Way Sync: require active session (prompt ONLY when interactive === true) -> pull -> merge/repair -> upload missing photos -> upload immutable v2 batches -> acknowledge ONLY uploaded batches -> auto-compact when >= 5 batches
   CC.syncNowWithGoogleDrive = async (opts = {}) => {
     const { interactive = false, quiet = false, publishInitialLocal = false } = opts || {};
     if (!CC.isGoogleSignedIn()) {
-      const refreshed = await CC.trySilentGoogleRefresh();
-      if (!refreshed) {
-        if (!interactive) {
-          const err = new Error('Google Drive session expired — tap Reconnect Google Drive');
-          err.code = 'GOOGLE_AUTH_EXPIRED';
-          throw err;
-        }
-        await CC.requestGoogleAccessToken('', CC.cfg.googleEmail || CC.cfg.googleBoundEmail || '');
+      if (!interactive) {
+        const err = new Error('Google Drive session expired — tap Reconnect Google Drive');
+        err.code = 'GOOGLE_AUTH_EXPIRED';
+        throw err;
       }
+      await CC.requestGoogleAccessToken('', CC.cfg.googleEmail || CC.cfg.googleBoundEmail || '');
     }
 
     const report = (msg) => { if (!quiet) statusCb(msg, true); };

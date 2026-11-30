@@ -1,4 +1,4 @@
-const SHELL_VERSION = '2.4.1';
+const SHELL_VERSION = '2.5.0';
 const SCOPE_PATH = new URL(self.registration.scope).pathname;
 
 function hashScopePath(str) {
@@ -24,14 +24,19 @@ const SHELL_ASSETS = [
   './index.html',
   './privacy.html',
   './terms.html',
-  './style.css?v=' + SHELL_VERSION,
-  './apis.js?v=' + SHELL_VERSION,
-  './app.js?v=' + SHELL_VERSION
+  './src/style.css?v=' + SHELL_VERSION,
+  './src/apis.js?v=' + SHELL_VERSION,
+  './src/app.js?v=' + SHELL_VERSION
 ];
 
 const OPTIONAL_LOGO_ASSETS = [
-  './logo-120x120.png',
-  './logo-350x350.png'
+  './logo/logo.svg',
+  './logo/favicon.svg',
+  './logo/favicon-32.png',
+  './logo/apple-touch-icon.png',
+  './logo/icon-192.png',
+  './logo/icon-512.png',
+  './logo/icon-512-maskable.png'
 ];
 
 self.addEventListener('install', (event) => {
@@ -57,6 +62,16 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+const LOGO_SUFFIXES = [
+  '/logo/logo.svg',
+  '/logo/favicon.svg',
+  '/logo/favicon-32.png',
+  '/logo/apple-touch-icon.png',
+  '/logo/icon-192.png',
+  '/logo/icon-512.png',
+  '/logo/icon-512-maskable.png'
+];
+
 function isShellRequest(request, url) {
   if (!url.pathname.startsWith(SCOPE_PATH)) return false;
   if (request.mode === 'navigate') return true;
@@ -65,19 +80,18 @@ function isShellRequest(request, url) {
     p.endsWith('/index.html') ||
     p.endsWith('/privacy.html') ||
     p.endsWith('/terms.html') ||
-    p.endsWith('/style.css') ||
-    p.endsWith('/apis.js') ||
-    p.endsWith('/app.js') ||
-    p.endsWith('/logo-120x120.png') ||
-    p.endsWith('/logo-350x350.png');
+    p.endsWith('/src/style.css') ||
+    p.endsWith('/src/apis.js') ||
+    p.endsWith('/src/app.js') ||
+    LOGO_SUFFIXES.some((suf) => p.endsWith(suf));
 }
 
 function isMatchingVersionedAsset(url) {
   const p = url.pathname || '';
-  if (p.endsWith('/style.css') || p.endsWith('/apis.js') || p.endsWith('/app.js')) {
+  if (p.endsWith('/src/style.css') || p.endsWith('/src/apis.js') || p.endsWith('/src/app.js')) {
     return url.searchParams.get('v') === SHELL_VERSION;
   }
-  if (p.endsWith('/logo-120x120.png') || p.endsWith('/logo-350x350.png')) {
+  if (LOGO_SUFFIXES.some((suf) => p.endsWith(suf))) {
     return true;
   }
   return false;
@@ -141,22 +155,22 @@ self.addEventListener('fetch', (event) => {
           const cacheCopy = networkRes.clone();
           if (isPrivacyNav) {
             textCopy.text().then((htmlText) => {
-              if (htmlText.includes('style.css?v=' + SHELL_VERSION)) {
+              if (htmlText.includes('src/style.css?v=' + SHELL_VERSION)) {
                 cache.put('./privacy.html', cacheCopy).catch(() => {});
               }
             }).catch(() => {});
           } else if (isTermsNav) {
             textCopy.text().then((htmlText) => {
-              if (htmlText.includes('style.css?v=' + SHELL_VERSION)) {
+              if (htmlText.includes('src/style.css?v=' + SHELL_VERSION)) {
                 cache.put('./terms.html', cacheCopy).catch(() => {});
               }
             }).catch(() => {});
           } else {
             textCopy.text().then((htmlText) => {
               if (
-                htmlText.includes('app.js?v=' + SHELL_VERSION) &&
-                htmlText.includes('apis.js?v=' + SHELL_VERSION) &&
-                htmlText.includes('style.css?v=' + SHELL_VERSION)
+                htmlText.includes('src/app.js?v=' + SHELL_VERSION) &&
+                htmlText.includes('src/apis.js?v=' + SHELL_VERSION) &&
+                htmlText.includes('src/style.css?v=' + SHELL_VERSION)
               ) {
                 cache.put('./index.html', cacheCopy).catch(() => {});
               }

@@ -3,11 +3,12 @@
   const CC = window.CC;
   const { cfg, esc, norm, normFull, similarity, formatMoney, formatMoneyWithUsd, toApproxUsd, MEDIA_GRADES, SLEEVE_GRADES } = CC;
 
-  // Dynamic PWA Manifest (PNG logo icons with inline SVG fallback)
+  // Dynamic PWA Manifest (official PNG icon suite with inline SVG fallback)
   (function injectManifest() {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect width="192" height="192" fill="#121212"/><rect x="26" y="48" width="140" height="96" fill="#f3f3f3"/><circle cx="68" cy="96" r="18" fill="#0a0a0a"/><circle cx="124" cy="96" r="18" fill="#0a0a0a"/><rect x="64" y="122" width="64" height="14" fill="#0a0a0a"/></svg>`;
-    const logo120 = new URL('logo-120x120.png', location.href).href;
-    const logo350 = new URL('logo-350x350.png', location.href).href;
+    const icon192 = new URL('logo/icon-192.png', location.href).href;
+    const icon512 = new URL('logo/icon-512.png', location.href).href;
+    const iconMaskable = new URL('logo/icon-512-maskable.png', location.href).href;
     const m = {
       name: 'Soft Spot — Media Scanner',
       short_name: 'Soft Spot',
@@ -16,9 +17,10 @@
       background_color: '#0a0a0a',
       theme_color: '#0a0a0a',
       icons: [
-        { src: logo120, sizes: '120x120', type: 'image/png' },
-        { src: logo350, sizes: '350x350', type: 'image/png' },
-        { src: 'data:image/svg+xml;base64,' + btoa(svg), sizes: '192x192', type: 'image/svg+xml' }
+        { src: icon192, sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: icon512, sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: iconMaskable, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        { src: 'data:image/svg+xml;base64,' + btoa(svg), sizes: '192x192', type: 'image/svg+xml', purpose: 'any' }
       ]
     };
     const link = document.createElement('link');
@@ -35,7 +37,8 @@
   const PENDING_DISCOGS_KEY = 'cratecheck_pending_discogs_v1';
   const STASH_SORT_KEY = 'cratecheck_stash_sort_v1';
   const ONBOARDING_DONE_KEY = 'cratecheck_onboarding_done_v1';
-  const TASTE_CACHE_VER = 'v241';
+  const THEME_KEY = 'cratecheck_theme_v1';
+  const TASTE_CACHE_VER = 'v250';
   const RAW_EXT_RX = /\.(arw|dng|cr2|cr3|nef|nrw|orf|raf|rw2|pef|srw|raw)$/i;
   const RAW_MIME_RX = /(raw|x-sony-arw|x-canon-cr2|x-nikon-nef|x-adobe-dng)/i;
 
@@ -414,8 +417,137 @@
     renderStash();
   };
 
+  function applyThemeToDom(mode = 'dark') {
+    const normalized = mode === 'light' ? 'light' : 'dark';
+    if (normalized === 'light') {
+      document.documentElement.setAttribute('data-theme', 'light');
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+    }
+    try { localStorage.setItem(THEME_KEY, normalized); } catch (_) {}
+    const mt = document.getElementById('metaThemeColor');
+    if (mt) mt.setAttribute('content', normalized === 'light' ? '#f5f5f5' : '#0a0a0a');
+    const qBtn = document.getElementById('themeQuickBtn');
+    if (qBtn) {
+      qBtn.textContent = normalized === 'light' ? '🌙' : '☀️';
+      qBtn.title = normalized === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode';
+    }
+    const bDark = document.getElementById('btnThemeDark');
+    const bLight = document.getElementById('btnThemeLight');
+    if (bDark) bDark.classList.toggle('active', normalized === 'dark');
+    if (bLight) bLight.classList.toggle('active', normalized === 'light');
+  }
+
+  window.setAppTheme = (mode) => {
+    const normalized = mode === 'light' ? 'light' : 'dark';
+    const changed = (cfg.theme || 'dark') !== normalized;
+    cfg.theme = normalized;
+    applyThemeToDom(normalized);
+    CC.persistCfg(changed);
+    if (changed) {
+      const prefKeys = CC.PREF_KEYS || ['theme'];
+      const outPrefs = { cfgUpdatedAt: Number(cfg.cfgUpdatedAt || Date.now()) };
+      prefKeys.forEach(k => { outPrefs[k] = cfg[k]; });
+      CC.commitLocalMutation({ extraOps: [{ type: 'prefs', prefs: outPrefs }], queueOutbox: true }).then(() => {
+        updateCloudUI();
+        scheduleGoogleAutoSync();
+      }).catch(() => {});
+    }
+  };
+
+  window.toggleAppTheme = () => {
+    const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+    setAppTheme(cur === 'light' ? 'dark' : 'light');
+  };
+
+  function formatCompactTokens(n) {
+    const val = Math.max(0, Number(n || 0) || 0);
+    if (val >= 1000000) return `${(val / 1000000).toFixed(2)}M`;
+    if (val >= 1000) return `${(val / 1000).toFixed(1)}k`;
+    return String(Math.round(val));
+  }
+
+  function updateGeminiUsageUI() {
+    const hAi = document.getElementById('aiPill');
+    const usage = CC.getGeminiUsageToday();
+    const tier = cfg.geminiTier === 'paid' ? 'paid' : 'free';
+    const rates = CC.getGeminiModelRates(cfg.geminiModel);
+    const aiOk = CC.isAiReady();
+
+    if (hAi) {
+      if (!aiOk) {
+        hAi.textContent = 'Gemini: Off';
+        hAi.className = 'pill warn';
+      } else if (tier === 'paid') {
+        const costStr = usage.estCostUsd > 0 && usage.estCostUsd < 0.01 ? '<$0.01' : `$${usage.estCostUsd.toFixed(2)}`;
+        hAi.textContent = `Gemini: ${usage.requests} · ~${costStr}`;
+        hAi.className = 'pill ok';
+      } else if (rates.freeDailyLimit) {
+        const pct = usage.requests / rates.freeDailyLimit;
+        hAi.textContent = `Gemini: ${usage.requests}/${rates.freeDailyLimit}`;
+        hAi.className = 'pill ' + (pct >= 0.95 ? 'err' : pct >= 0.80 ? 'warn' : 'ok');
+      } else {
+        hAi.textContent = `Gemini: ${usage.requests} today`;
+        hAi.className = 'pill ok';
+      }
+    }
+
+    const reqEl = document.getElementById('usageReqs');
+    const tokEl = document.getElementById('usageTokens');
+    const costEl = document.getElementById('usageCost');
+    if (reqEl) {
+      reqEl.textContent = (tier === 'free' && rates.freeDailyLimit)
+        ? `${usage.requests.toLocaleString()} / ${rates.freeDailyLimit}`
+        : usage.requests.toLocaleString();
+    }
+    if (tokEl) {
+      tokEl.textContent = `${formatCompactTokens(usage.inTokens)} / ${formatCompactTokens(usage.outTokens)}`;
+    }
+    if (costEl) {
+      costEl.textContent = usage.estCostUsd > 0 && usage.estCostUsd < 0.01 ? '<$0.01' : `$${usage.estCostUsd.toFixed(2)}`;
+    }
+  }
+
+  window.resetGeminiUsageUI = () => {
+    CC.resetGeminiUsageToday();
+    updateGeminiUsageUI();
+    toast('Gemini daily usage counter reset');
+  };
+
+  window.guideUserToSetting = (which = 'gemini') => {
+    const map = {
+      gemini: { accId: 'accAi', fieldId: 'cfgGeminiKey' },
+      discogs: { accId: 'accDiscogs', fieldId: 'cfgDiscogsToken' },
+      taste: { accId: 'accMusic', fieldId: 'cfgTasteDna' },
+      cloud: { accId: 'accCloud', fieldId: 'btnGoogleSignIn' }
+    };
+    const target = map[which] || map.gemini;
+    switchView('settings');
+    const acc = document.getElementById(target.accId);
+    if (acc) acc.open = true;
+    const field = document.getElementById(target.fieldId);
+    if (field) {
+      setTimeout(() => {
+        try { field.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
+        try { field.focus({ preventScroll: true }); } catch (_) {}
+        field.classList.remove('pulse-highlight');
+        void field.offsetWidth;
+        field.classList.add('pulse-highlight');
+        setTimeout(() => field.classList.remove('pulse-highlight'), 2600);
+      }, 60);
+    } else if (acc) {
+      try { acc.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) {}
+    }
+  };
+
   function updateRatePill(count = CC.getRateCount()) {
     const pill = document.getElementById('ratePill');
+    if (!pill) return;
+    if (!cfg.discogsToken?.trim()) {
+      pill.textContent = 'Discogs: Off';
+      pill.className = 'pill warn';
+      return;
+    }
     pill.textContent = `API ${count}/58`;
     pill.className = 'pill ' + (count >= 52 ? 'err' : count >= 40 ? 'warn' : 'ok');
   }
@@ -498,7 +630,7 @@
     const safe = esc(text || '');
     if (!clickable) return safe;
     return safe.replace(/\[r=?(\d+)\]/gi, (_, id) =>
-      `<button type="button" class="btn btn-secondary btn-sm" style="display:inline-flex; min-height:24px; padding:1px 8px; font-size:0.74rem; margin:1px 2px; vertical-align:baseline; color:#93c5fd;" onclick="loadReleaseById(${id})">🔗 #${id}</button>`
+      `<button type="button" class="btn btn-secondary btn-sm" style="display:inline-flex; min-height:24px; padding:1px 8px; font-size:0.74rem; margin:1px 2px; vertical-align:baseline; color:var(--accent-text);" onclick="loadReleaseById(${id})">🔗 #${id}</button>`
     );
   }
 
@@ -507,37 +639,44 @@
   }
 
   function updateSettingsPills() {
-    const hAi = document.getElementById('aiPill');
     const pAi = document.getElementById('pillAi');
     const pD = document.getElementById('pillDiscogs');
     const pM = document.getElementById('pillMusic');
     const pB = document.getElementById('pillData');
     updateCloudUI();
+    updateGeminiUsageUI();
+    updateRatePill();
 
     const aiOk = CC.isAiReady();
-    hAi.textContent = aiOk ? 'Gemini: On' : 'Gemini: Off';
-    hAi.className = 'pill ' + (aiOk ? 'ok' : 'warn');
-    pAi.textContent = aiOk ? 'Gemini' : 'Setup';
-    pAi.className = 'pill ' + (aiOk ? 'ok' : 'warn');
-
-    if (cfg.discogsToken && cfg.discogsUser) { pD.textContent = `@${cfg.discogsUser}`; pD.className = 'pill ok'; }
-    else if (cfg.discogsToken) { pD.textContent = 'Verify'; pD.className = 'pill warn'; }
-    else { pD.textContent = 'Setup'; pD.className = 'pill warn'; }
-
-    const hasProfile = Boolean(spotifyProfile?.tasteDna || spotifyProfile?.softSpots);
-    if (spotifyProfile?.totalArtists) {
-      pM.textContent = hasProfile ? 'Ready' : `${spotifyProfile.totalArtists} art`;
-      pM.className = 'pill ok';
-    } else if (hasProfile) {
-      pM.textContent = 'Profile Ready';
-      pM.className = 'pill ok';
-    } else {
-      pM.textContent = 'Off';
-      pM.className = 'pill';
+    if (pAi) {
+      pAi.textContent = aiOk ? 'Gemini' : 'Setup';
+      pAi.className = 'pill ' + (aiOk ? 'ok' : 'warn');
     }
 
-    pB.textContent = `${stashCache.length} items`;
-    pB.className = 'pill';
+    if (pD) {
+      if (cfg.discogsToken && cfg.discogsUser) { pD.textContent = `@${cfg.discogsUser}`; pD.className = 'pill ok'; }
+      else if (cfg.discogsToken) { pD.textContent = 'Verify'; pD.className = 'pill warn'; }
+      else { pD.textContent = 'Setup'; pD.className = 'pill warn'; }
+    }
+
+    const hasProfile = Boolean(String(spotifyProfile?.tasteDna || '').trim());
+    if (pM) {
+      if (spotifyProfile?.totalArtists) {
+        pM.textContent = hasProfile ? 'Ready' : `${spotifyProfile.totalArtists} art`;
+        pM.className = 'pill ok';
+      } else if (hasProfile) {
+        pM.textContent = 'Profile Ready';
+        pM.className = 'pill ok';
+      } else {
+        pM.textContent = 'Off';
+        pM.className = 'pill';
+      }
+    }
+
+    if (pB) {
+      pB.textContent = `${stashCache.length} items`;
+      pB.className = 'pill';
+    }
   }
 
   // ==================== NAVIGATION & ANDROID BACK GESTURE ====================
@@ -3709,7 +3848,7 @@ Return ONLY valid JSON:
     document.getElementById('candidatesCard').classList.add('hidden');
 
     if (stagedPhotos.length > 0) {
-      if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); switchView('settings'); return; }
+      if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); guideUserToSetting('gemini'); return; }
       const ok = await runVisionOCR(myRunId);
       if (!ok || myRunId !== scanRunId) return;
     }
@@ -4561,7 +4700,7 @@ Return ONLY valid JSON:
   }
 
   window.runDiscogsSearch = async (myRunId = scanRunId) => {
-    if (!cfg.discogsToken) { setStatus('', false); toast('Add your Discogs Token in Settings'); return; }
+    if (!cfg.discogsToken) { setStatus('', false); toast('Add your Discogs Token in Settings'); guideUserToSetting('discogs'); return; }
 
     const title = document.getElementById('fTitle').value.trim();
     const artist = document.getElementById('fArtist').value.trim();
@@ -6533,7 +6672,7 @@ Return ONLY valid JSON:
   window.gradeCurrentPhotosOnDemand = async () => {
     if (!currentInspected) return;
     if (!stagedPhotos.length) { toast('Stage photos first to AI grade'); return; }
-    if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); return; }
+    if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); guideUserToSetting('gemini'); return; }
 
     const btn = document.getElementById('btnAiGradeNow');
     const targetItem = currentInspected;
@@ -6639,35 +6778,45 @@ Return ONLY valid JSON:
     runTasteAnalysis(currentInspected, scanRunId, inspectSeq);
   };
 
+  // Zero-data-loss migration: folds any legacy softSpots text cleanly into unified tasteDna
+  function migrateLegacySoftSpots(profile) {
+    if (!profile || typeof profile !== 'object') return false;
+    const legacy = String(profile.softSpots || '').trim();
+    if (!legacy) return false;
+    const existing = String(profile.tasteDna || '').trim();
+    if (!existing) {
+      profile.tasteDna = `Niche Pockets & Soft Spots:\n${legacy}`;
+    } else if (!existing.toLowerCase().includes(legacy.toLowerCase())) {
+      profile.tasteDna = `${existing}\n\nNiche Pockets & Soft Spots:\n${legacy}`;
+    }
+    profile.softSpots = '';
+    profile.dnaUpdatedAt = Math.max(Number(profile.dnaUpdatedAt || 0), Date.now());
+    return true;
+  }
+  CC.migrateLegacySoftSpots = migrateLegacySoftSpots;
+
   // Shared DRY Taste prompt builder used by runTasteAnalysis, recalibrateSingleStashItem, and recalibrateStashBatch
   function hasTasteData() {
     return Boolean(
       (spotifyProfile?.totalTracks > 0) ||
       (spotifyProfile?.totalArtists > 0) ||
-      String(spotifyProfile?.tasteDna || '').trim() ||
-      String(spotifyProfile?.softSpots || '').trim()
+      String(spotifyProfile?.tasteDna || '').trim()
     );
   }
 
   window.openTasteSettings = () => {
-    switchView('settings');
-    const acc = document.getElementById('accMusic');
-    if (acc) {
-      acc.open = true;
-      acc.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+    guideUserToSetting('taste');
   };
 
   function buildTasteEvaluationPrompt(itemsOrSingle, opts = {}) {
     const isBatch = Array.isArray(itemsOrSingle);
-    const dna = spotifyProfile?.tasteDna || 'No written Taste Profile yet.';
-    const softSpots = spotifyProfile?.softSpots || 'None specified yet.';
+    const dna = String(spotifyProfile?.tasteDna || '').trim() || 'No written Taste Profile yet.';
     const hardRules = `HARD RULES:
 0. PRIORITY #1 — ON-RELEASE LIKED SONGS: If 1 or more of the user's exact/remaster Liked Songs (or Top Tracks) is literally on this physical release's tracklist, treat that as the #1 highest-priority KEEP signal (strong 9–10 KEEP when it aligns with their taste/favorite artists, or solid 7–8+ KEEP even on compilations) and explicitly name the matched on-release Liked Song(s) in "summary"! (Note: alt-version matches like live/acoustic/remix are a helpful positive signal, slightly softer than exact studio matches.)
 1. PROVENANCE WEIGHTING (LIKED SONGS > SAVED ALBUMS > PLAYLIST-ONLY):
    - Liked Songs, Top Tracks, Top Artists, and Saved Albums are STRONG personal favorites — boost the score and NEVER dismiss them as outside the user's taste!
    - Playlist-Only matches (0 Liked Songs / 0 Top / 0 Saved Albums) indicate CASUAL familiarity, NOT a core obsession. State this honestly in "summary" and judge the album fairly against the Taste Profile instead of inflating it to an automatic 9–10.
-2. SOFT SPOTS EQUAL WEIGHT: If this release fits ANY genre, style, era, or mood listed in "Soft Spots & Niche Pockets", score it enthusiastically as a genuine match on par with Core Obsessions.
+2. NICHE POCKETS & GUILTY PLEASURES EQUAL WEIGHT: Treat ANY secondary genre, guilty pleasure, soundtrack, or niche pocket mentioned anywhere in the user's Taste Profile with EQUAL first-class weight to their main genres so smaller favorite pockets are NEVER averaged out.
 3. LIVE-ALBUM ACCURACY: Whenever "is_live_album" is true, NEVER refer to tracks on this live album as "studio cuts" or "studio recordings" — describe them accurately as live performances.
 Verdict rules: "KEEP" if score >= 7, "LISTEN" if 5-6, "SELL / SKIP" if <= 4.`;
 
@@ -6683,18 +6832,15 @@ Verdict rules: "KEEP" if score >= 7, "LISTEN" if 5-6, "SELL / SKIP" if <= 4.`;
         sample_tracks: (it.tracklist || []).slice(0, 24).map(t => t.artist ? `${t.artist} - ${t.title}` : t.title),
         liked_songs_literally_on_this_release: (lm.albumTrackHits || []).filter(h => (h.liked || h.top) && h.matchQuality !== 'alt_version').map(h => h.artist ? `${h.artist} - ${h.title}` : h.title),
         alt_version_liked_songs_on_release: (lm.albumTrackHits || []).filter(h => (h.liked || h.top) && h.matchQuality === 'alt_version').map(h => h.artist ? `${h.artist} - ${h.title}` : h.title),
-        liked_artists_in_spotify: lm.hasProvenance ? lm.likedArtistDetails : (lm.details !== 'None' ? [lm.details] : []),
-        liked_tracks_in_spotify: lm.hasProvenance ? lm.likedTrackMatches : lm.matchedTracks,
+        liked_artists_in_library: lm.hasProvenance ? lm.likedArtistDetails : (lm.details !== 'None' ? [lm.details] : []),
+        liked_tracks_in_library: lm.hasProvenance ? lm.likedTrackMatches : lm.matchedTracks,
         playlist_only_artists: lm.hasProvenance ? lm.playlistOnlyArtistDetails : [],
         playlist_only_tracks: lm.hasProvenance ? lm.playlistOnlyTrackMatches : []
       }));
-      return `Batch-recalibrate personal taste scores for these ${payload.length} saved music releases based on the user's Taste Profile, explicit Soft Spots, and exact local Spotify matches. Speak directly to "you".
+      return `Batch-recalibrate personal taste scores for these ${payload.length} saved music releases based on the user's Taste Profile and exact local music library matches. Speak directly to "you".
 
 User's Taste Profile:
 ${dna}
-
-User's Explicit Soft Spots & Niche Pockets (FIRST-CLASS WEIGHT — treat these with EQUAL importance to Core Obsessions):
-${softSpots}
 
 ${hardRules}
 4. Evaluate BOTH the specific album/release (era, genre, studio vs live album vs compilation) AND the artist.
@@ -6742,14 +6888,11 @@ Return ONLY valid JSON:
 
 Release: "${item.artist} - ${item.title}" (${item.year || '?'}, ${item.format}, is_live_album: ${isLiveAlbum}, Genres: ${(item.genres || []).join(', ') || 'unknown'}).
 Full Tracklist: ${tracksStr || 'Unknown'}.
-Exact Local Matches Across ALL ${spotifyProfile?.totalTracks || 0} Spotify Tracks / ${spotifyProfile?.totalArtists || 0} Artists:
+Exact Local Matches Across ALL ${spotifyProfile?.totalTracks || 0} Library Tracks / ${spotifyProfile?.totalArtists || 0} Artists:
 ${spEvidenceBlock}
 
 User's Taste Profile:
 ${dna}
-
-User's Explicit Soft Spots & Niche Pockets (FIRST-CLASS WEIGHT — treat these with EQUAL importance to Core Obsessions so smaller 5–15 song favorite pockets are NEVER averaged out of a large library):
-${softSpots}
 
 ${hardRules}
 
@@ -6757,7 +6900,7 @@ Return ONLY valid JSON:
 {
   "score": 1 to 10 integer,
   "verdict": "KEEP" | "LISTEN" | "SELL / SKIP",
-  "summary": "1-2 punchy sentences speaking directly to 'you' explaining why you will or won't enjoy this, referencing specific on-release Liked Songs, library hits, Soft Spots, or Taste Profile traits.",
+  "summary": "1-2 punchy sentences speaking directly to 'you' explaining why you will or won't enjoy this, referencing specific on-release Liked Songs, library hits, or Taste Profile traits.",
   "context_note": "1-2 neutral sentences of useful context (plain description, no hype). Empty string if obscure/unremarkable.",
   "litmus_track": "exact song title from Full Tracklist (WITHOUT artist prefix) of the single best/most representative track to preview",
   "litmus_artist": "performing artist of litmus_track",
@@ -6875,17 +7018,17 @@ Include up to 6 genuinely recognizable songs in notable_songs (or empty array if
       if (myRunId !== scanRunId || myInspectSeq !== inspectSeq || currentInspected !== item) return;
       document.getElementById('tasteScore').textContent = '⚠️';
       document.getElementById('tasteBody').innerHTML = `
-        <div style="margin-bottom:8px; color:#fde68a;">${esc(err.name === 'AbortError' ? 'Cancelled.' : err.message)}</div>
+        <div style="margin-bottom:8px; color:var(--yellow-text);">${esc(err.name === 'AbortError' ? 'Cancelled.' : err.message)}</div>
         <button type="button" class="btn btn-secondary btn-sm" onclick="retryCurrentTaste()">🔄 Retry Taste Check</button>
       `;
     }
   }
 
-  // ==================== OPTIONAL SPOTIFY -> TASTE PROFILE AUTO-DRAFTER ====================
+  // ==================== MUSIC LIBRARY -> TASTE PROFILE AUTO-DRAFTER & AI EXPANDER ====================
   window.analyzeFullSpotifyDNA = async (opts = {}) => {
     const { suppressAutoSync = false } = (opts && typeof opts === 'object') ? opts : {};
-    if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); return false; }
-    if (!spotifyProfile || !spotifyProfile.totalArtists) { toast('Sync your Spotify library first'); return false; }
+    if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); guideUserToSetting('gemini'); return false; }
+    if (!spotifyProfile || !spotifyProfile.totalArtists) { toast('Sync Spotify or import a music CSV first'); return false; }
 
     const btn = document.getElementById('btnAnalyzeDna');
     if (btn) btn.disabled = true;
@@ -6894,7 +7037,6 @@ Include up to 6 genuinely recognizable songs in notable_songs (or empty array if
       const artistsList = Object.values(spotifyProfile.allArtists || {}).sort((a, b) => (b.count || 0) - (a.count || 0));
       const playlistsText = (spotifyProfile.playlistSummaries || []).map(p => `${p.name} (${p.count})`).join(', ') || 'None';
       const decadesText = Object.entries(spotifyProfile.decades || {}).sort((a, b) => b[1] - a[1]).map(([d, c]) => `${d}: ${c}`).join(', ') || 'N/A';
-      const userSoftSpots = (document.getElementById('cfgSoftSpots')?.value || spotifyProfile.softSpots || '').trim();
 
       const lines = artistsList.map(a => {
         const tracks = Array.isArray(a.tracks) && a.tracks.length ? `: ${a.tracks.join(' | ')}` : '';
@@ -6916,47 +7058,50 @@ Include up to 6 genuinely recognizable songs in notable_songs (or empty array if
       let finalDna = '';
       if (chunks.length === 1) {
         setStatus(`🧠 Drafting Taste Profile from ${spotifyProfile.totalArtists} artists & ${spotifyProfile.totalTracks} tracks...`, true, { cancellable: true });
-        const prompt = `You are a musicologist building a permanent, hyper-accurate "Taste Profile" for a physical media collector from 100% of their Spotify library (EVERY artist, EVERY song, and EVERY playlist — nothing skipped).
+        const prompt = `You are a musicologist building a permanent, hyper-accurate "Taste Profile" for a physical media collector from 100% of their music library (EVERY artist, EVERY song, and EVERY playlist — nothing skipped).
 
 LIBRARY STATS: ${spotifyProfile.totalArtists} unique artists · ${spotifyProfile.totalTracks} tracks · ${spotifyProfile.totalPlaylists || 0} playlists.
 DECADES: ${decadesText}
 ALL PLAYLISTS: ${playlistsText}
-USER'S EXPLICIT SOFT SPOTS / NICHE POCKETS: ${userSoftSpots || 'None specified'}
 
 COMPLETE ARTIST & TRACK LIBRARY:
 ${chunks[0]}
 
 Write a dense, super-specific ~450-word Taste Profile dossier with these exact sections (plain text, no markdown bloat):
 1. CORE OBSESSIONS: Primary genres, sub-genres, bands, and exact sonic traits (guitar tone, synths, vocals, rhythm).
-2. SECONDARY & NICHE POCKETS: Smaller but real pockets across the full library (e.g. Italo Disco, Euro-dance, synthwave, movie/game soundtracks, funk, comedy/novelty, specific deep-cut eras) so we NEVER underrate a release that fits a smaller playlist or 1-song artist.
+2. SECONDARY & NICHE POCKETS: Smaller but real pockets & guilty pleasures across the full library (e.g. Italo Disco, Euro-dance, synthwave, movie/game soundtracks, funk, comedy/novelty, specific deep-cut eras) so we NEVER underrate a release that fits a smaller playlist or 1-song artist.
 3. ERA & PRODUCTION SWEET SPOTS: Favorite decades and production aesthetics.
-4. CLEAR BLIND SPOTS / LIKELY SKIPS: Genres/styles noticeably absent or rare in the library (NEVER list anything present in their library or explicit Soft Spots as a blind spot).`;
+4. CLEAR BLIND SPOTS / LIKELY SKIPS: Genres/styles noticeably absent or rare in the library (NEVER list anything present in their library as a blind spot).`;
 
         finalDna = await CC.callAI([{ text: prompt }], 'MEDIUM', { expectJSON: false, retryLabel: 'Taste Profile Draft' });
       } else {
         const partials = [];
         for (let i = 0; i < chunks.length; i++) {
           setStatus(`🧠 Analyzing library chunk ${i + 1}/${chunks.length}...`, true, { cancellable: true });
-          const p = `Analyze chunk ${i + 1} of ${chunks.length} of a user's complete Spotify library. List EVERY distinct genre, sub-genre, era, sonic trait, and notable artist pocket present in this chunk (250 words max).\n\n${chunks[i]}`;
+          const p = `Analyze chunk ${i + 1} of ${chunks.length} of a user's complete music library. List EVERY distinct genre, sub-genre, era, sonic trait, and notable artist pocket present in this chunk (250 words max).\n\n${chunks[i]}`;
           partials.push(await CC.callAI([{ text: p }], 'MEDIUM', { expectJSON: false, retryLabel: `Taste Draft (${i + 1}/${chunks.length})` }));
           if (i < chunks.length - 1) await CC.sleep(4000);
         }
         setStatus(`🧠 Merging ${partials.length} chunks into master Taste Profile...`, true, { cancellable: true });
-        const mergeP = `Merge these ${partials.length} library chunk analyses + playlists (${playlistsText}) + decades (${decadesText}) + explicit Soft Spots (${userSoftSpots || 'None'}) into one cohesive ~450-word Taste Profile dossier covering: 1. CORE OBSESSIONS, 2. SECONDARY & NICHE POCKETS, 3. ERA & PRODUCTION SWEET SPOTS, 4. CLEAR BLIND SPOTS / LIKELY SKIPS.\n\n${partials.join('\n\n---\n\n')}`;
+        const mergeP = `Merge these ${partials.length} library chunk analyses + playlists (${playlistsText}) + decades (${decadesText}) into one cohesive ~450-word Taste Profile dossier covering: 1. CORE OBSESSIONS, 2. SECONDARY & NICHE POCKETS (guilty pleasures & smaller scenes), 3. ERA & PRODUCTION SWEET SPOTS, 4. CLEAR BLIND SPOTS / LIKELY SKIPS.\n\n${partials.join('\n\n---\n\n')}`;
         finalDna = await CC.callAI([{ text: mergeP }], 'MEDIUM', { expectJSON: false, retryLabel: 'Taste Draft Merge' });
       }
 
       spotifyProfile.tasteDna = finalDna;
-      spotifyProfile.softSpots = userSoftSpots;
+      spotifyProfile.softSpots = '';
       spotifyProfile.dnaUpdatedAt = Date.now();
       await CC.commitLocalMutation({
         metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
-        extraOps: [{ type: 'taste_profile', tasteDna: finalDna, softSpots: userSoftSpots, dnaUpdatedAt: spotifyProfile.dnaUpdatedAt }],
+        extraOps: [{ type: 'taste_profile', tasteDna: finalDna, softSpots: '', dnaUpdatedAt: spotifyProfile.dnaUpdatedAt }],
         queueOutbox: true
       });
       tasteCache.clear();
-      document.getElementById('cfgTasteDna').value = finalDna;
+      const cfgDna = document.getElementById('cfgTasteDna');
+      if (cfgDna) cfgDna.value = finalDna;
+      const obDna = document.getElementById('obTasteDna');
+      if (obDna) obDna.value = finalDna;
       updateSpotifyUI();
+      updateSettingsDirtyButtons();
       setStatus('', false);
       updateCloudUI();
       if (!suppressAutoSync) scheduleGoogleAutoSync();
@@ -6971,16 +7116,69 @@ Write a dense, super-specific ~450-word Taste Profile dossier with these exact s
     }
   };
 
+  window.expandTasteProfileWithAI = async (source = 'settings') => {
+    const isOnboarding = source === 'onboarding';
+    const btnId = isOnboarding ? 'obBtnExpandTaste' : 'btnExpandTaste';
+    const srcEl = document.getElementById(isOnboarding ? 'obTasteDna' : 'cfgTasteDna');
+    const stEl = isOnboarding ? document.getElementById('obManualStatus') : null;
+
+    return runButtonGuarded(btnId, '⏳ Expanding...', async () => {
+      if (!CC.isAiReady()) {
+        toast('Add your Gemini API Key in Settings first');
+        if (!isOnboarding) guideUserToSetting('gemini');
+        return false;
+      }
+      const rawInput = (srcEl?.value || '').trim();
+      if (!rawInput) {
+        if (stEl) { stEl.style.color = 'var(--red)'; stEl.textContent = '❌ Type a few favorite bands, genres, or vibes first.'; }
+        toast('Type a few favorite bands, genres, or vibes first');
+        return false;
+      }
+      if (stEl) { stEl.style.color = 'var(--muted)'; stEl.textContent = 'Expanding your Taste Profile with Gemini...'; }
+      setStatus('✨ Expanding Taste Profile with Gemini...', true, { cancellable: true });
+      try {
+        const prompt = `You are a sharp musicologist helping a physical media collector turn brief, casual taste notes into a crisp, high-signal Taste Profile (~220–280 words, plain text, no markdown asterisks or bold formatting).
+
+USER'S NOTES:
+${rawInput}
+
+Expand this cleanly into these exact 4 numbered sections while staying 100% faithful to what the user actually enjoys (preserve every band, genre, niche pocket, guilty pleasure, and dislike they mentioned, and infer closely adjacent sonic traits/eras without inventing unrelated genres):
+1. CORE OBSESSIONS: Main genres, artists, and sonic traits they love.
+2. SECONDARY & NICHE POCKETS: Smaller favorite scenes, guilty pleasures, soundtracks, or adjacent vibes worth equal excitement.
+3. ERA & SOUND SWEET SPOTS: Favorite decades, production textures, and instrumentation.
+4. LIKELY SKIPS: Explicit dislikes or styles clearly outside their lane.`;
+
+        const expanded = (await CC.callAI([{ text: prompt }], null, { expectJSON: false, retryLabel: 'Expand Taste Profile' })).trim();
+        if (!expanded) throw new Error('Empty response from Gemini');
+
+        const cfgDna = document.getElementById('cfgTasteDna');
+        const obDna = document.getElementById('obTasteDna');
+        if (cfgDna) cfgDna.value = expanded;
+        if (obDna) obDna.value = expanded;
+        await saveTasteDnaManual(true);
+        setStatus('', false);
+        if (stEl) { stEl.style.color = 'var(--green-text)'; stEl.textContent = `✅ Expanded & saved (${expanded.length} chars)! Edit anytime.`; }
+        toast('✨ Taste Profile expanded & saved!', 3200);
+        return true;
+      } catch (err) {
+        setStatus('', false);
+        if (stEl) { stEl.style.color = 'var(--red)'; stEl.textContent = '❌ ' + (err?.message || 'Expand failed'); }
+        if (err.name !== 'AbortError') toast('Expand failed: ' + err.message, 4200);
+        return false;
+      }
+    });
+  };
+
   window.saveTasteDnaManual = async (silent = false) => {
     if (!spotifyProfile) {
-      spotifyProfile = { syncedAt: 0, userDisplayName: 'Manual Profile', topArtists: [], allArtists: {}, trackPairs: [], trackTitles: [], playlistSummaries: [], decades: {}, totalTracks: 0, totalArtists: 0, totalPlaylists: 0, tasteDna: '', softSpots: '' };
+      spotifyProfile = { syncedAt: 0, userDisplayName: 'Manual Profile', topArtists: [], allArtists: {}, trackPairs: [], trackTitles: [], playlistSummaries: [], decades: {}, importedSources: [], totalTracks: 0, totalArtists: 0, totalPlaylists: 0, tasteDna: '', softSpots: '' };
     }
-    spotifyProfile.tasteDna = document.getElementById('cfgTasteDna').value.trim();
-    spotifyProfile.softSpots = document.getElementById('cfgSoftSpots').value.trim();
+    spotifyProfile.tasteDna = (document.getElementById('cfgTasteDna')?.value || '').trim();
+    spotifyProfile.softSpots = '';
     spotifyProfile.dnaUpdatedAt = Date.now();
     await CC.commitLocalMutation({
       metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
-      extraOps: [{ type: 'taste_profile', tasteDna: spotifyProfile.tasteDna, softSpots: spotifyProfile.softSpots, dnaUpdatedAt: spotifyProfile.dnaUpdatedAt }],
+      extraOps: [{ type: 'taste_profile', tasteDna: spotifyProfile.tasteDna, softSpots: '', dnaUpdatedAt: spotifyProfile.dnaUpdatedAt }],
       queueOutbox: true
     });
     tasteCache.clear();
@@ -6988,7 +7186,7 @@ Write a dense, super-specific ~450-word Taste Profile dossier with these exact s
     updateCloudUI();
     updateSettingsDirtyButtons();
     scheduleGoogleAutoSync();
-    if (!silent) toast('Taste Profile & Soft Spots saved!');
+    if (!silent) toast('Taste Profile saved!');
   };
 
   // ==================== PILE / SHELF ZOOM-PAN CONTROLLER (2-FINGER PINCH + PAN) ====================
@@ -7612,7 +7810,7 @@ Write a dense, super-specific ~450-word Taste Profile dossier with these exact s
     return `
       <div>
         <div style="font-weight:800; font-size:0.9rem; color:var(--text);">#${idx + 1}: ${esc(r.artist || '?')} — ${esc(r.title || '?')}</div>
-        <div style="font-size:0.78rem; color:#cccccc; margin-top:2px;">
+        <div style="font-size:0.78rem; color:var(--text-soft); margin-top:2px;">
           ${tasteSummary}${r.ownedMatch ? ` · 📀 Owned (${esc(r.ownedMatch)})` : ''}${priceSummary ? ` · ${esc(priceSummary)}` : ''}${r.taste_reason ? ` · ${esc(r.taste_reason)}` : ''}${(!r.point && !r.poly) ? ' · (position not detected)' : ''}
         </div>
       </div>
@@ -7649,7 +7847,7 @@ Write a dense, super-specific ~450-word Taste Profile dossier with these exact s
     const list = document.getElementById('pileResultsList');
     list.innerHTML = pileResults.map((r, i) => {
       const tasteBadge = r.tasteStatus === 'loading'
-        ? `<span class="badge badge-mono" style="color:#fde68a;">⏳ Scoring...</span>`
+        ? `<span class="badge badge-mono" style="color:var(--yellow-text);">⏳ Scoring...</span>`
         : r.tasteStatus === 'error'
           ? `<span class="badge badge-red">⚠️ Taste failed</span>`
           : `<span class="badge ${r.taste_score >= 7 ? 'badge-green' : r.taste_score >= 5 ? 'badge-blue' : 'badge-red'}">🎧 ${r.taste_score}/10</span>`;
@@ -7661,7 +7859,7 @@ Write a dense, super-specific ~450-word Taste Profile dossier with these exact s
         ? `<span class="badge ${r.highVal ? 'badge-yellow' : 'badge-purple'}">~VG+: ${esc(formatMoneyWithUsd(r.roughVgVal, r.roughVgCur))}</span>`
         : '';
       const statusBadge = r.priceStatus === 'loading'
-        ? `<span class="badge badge-mono" style="color:#fde68a;">⏳ Pricing...</span>`
+        ? `<span class="badge badge-mono" style="color:var(--yellow-text);">⏳ Pricing...</span>`
         : r.priceStatus === 'error'
           ? `<button type="button" class="badge badge-red" style="border:none; cursor:pointer;" onclick="retryPileItemPrice(${i}, event)">⚠️ Price unavailable · Tap to retry</button>`
           : (r.priceStatus === 'done' && r.roughAskVal === null && r.roughVgVal === null)
@@ -7681,10 +7879,10 @@ Write a dense, super-specific ~450-word Taste Profile dossier with these exact s
             <div>
               ${tasteBadge}
               ${ownedBadge}
-              ${r.localArtistHit ? `<span class="badge badge-green">In Spotify</span>` : ''}
+              ${r.localArtistHit ? `<span class="badge badge-green">In Library</span>` : ''}
               ${askBadge}${vgBadge}${statusBadge}${histLink}
               ${(r.roughWant > r.roughHave && r.roughWant >= 15) ? `<span class="badge badge-purple">💎 High Want (${r.roughWant})</span>` : ''}
-              ${pilePhotos.length > 1 ? `<span class="badge badge-mono" style="color:#d8b4fe;">📷 #${(r.photoIdx ?? 0) + 1}</span>` : ''}
+              ${pilePhotos.length > 1 ? `<span class="badge badge-mono" style="color:var(--purple-text);">📷 #${(r.photoIdx ?? 0) + 1}</span>` : ''}
               ${(r.point || r.poly) ? `<span class="badge badge-mono" style="color:var(--accent);">📍 #${i + 1}</span>` : ''}
             </div>
           </div>
@@ -7700,30 +7898,26 @@ Write a dense, super-specific ~450-word Taste Profile dossier with these exact s
     pileResults.forEach(r => { r.tasteStatus = 'loading'; });
     renderPileUI();
 
-    const dna = spotifyProfile?.tasteDna || 'No written Taste Profile yet.';
-    const softSpots = spotifyProfile?.softSpots || 'None specified';
+    const dna = String(spotifyProfile?.tasteDna || '').trim() || 'No written Taste Profile yet.';
 
     const enrichedForPrompt = pileResults.map((x, i) => ({
       idx: i,
       artist: x.artist,
       title: x.title,
       format: x.format,
-      artist_in_spotify_library: Boolean(x.localArtistHit),
+      artist_in_music_library: Boolean(x.localArtistHit),
       owned_in_collection: Boolean(x.ownedMatch)
     }));
 
-    const tastePrompt = `Batch-score these ${pileResults.length} music releases for a collector based on their Taste Profile and explicit Soft Spots.
+    const tastePrompt = `Batch-score these ${pileResults.length} music releases for a collector based on their Taste Profile and local music library.
 
 User's Taste Profile:
 ${dna}
 
-User's Explicit Soft Spots & Niche Pockets (FIRST-CLASS WEIGHT — treat these with EQUAL importance to Core Obsessions so smaller 5–15 song favorite pockets are NEVER averaged out):
-${softSpots}
-
 CRITICAL SCORING RULES:
-1. EVALUATE BOTH THE SPECIFIC ALBUM/RELEASE AND THE ARTIST: Do NOT lazily give an automatic 8–10 just because an artist appears once in Spotify! Consider the specific album's era, genre/sound, whether it is an essential studio album vs a weak late-era album, budget compilation, greatest hits, holiday, or novelty release, and how closely THAT specific release matches the user's Taste Profile and Soft Spots.
-2. Still fairly credit genuine Spotify library matches ("artist_in_spotify_library": true) and NEVER dismiss a library artist as "outside your taste" — just distinguish classic/prime releases (8–10) from weaker/mismatching releases by that artist (5–7).
-3. Treat Soft Spots & Niche Pockets as equal-weight favorites.
+1. EVALUATE BOTH THE SPECIFIC ALBUM/RELEASE AND THE ARTIST: Do NOT lazily give an automatic 8–10 just because an artist appears once in their library! Consider the specific album's era, genre/sound, whether it is an essential studio album vs a weak late-era album, budget compilation, greatest hits, holiday, or novelty release, and how closely THAT specific release matches the user's Taste Profile.
+2. Still fairly credit genuine library matches ("artist_in_music_library": true) and NEVER dismiss a library artist as "outside your taste" — just distinguish classic/prime releases (8–10) from weaker/mismatching releases by that artist (5–7).
+3. Treat ANY niche pocket, secondary genre, or guilty pleasure mentioned in the Taste Profile with equal first-class weight.
 
 Items:
 ${JSON.stringify(enrichedForPrompt)}
@@ -7791,7 +7985,7 @@ Return ONLY valid JSON:
 
   window.runPileScan = async () => runButtonGuarded('btnRunPileScan', '⏳ Analyzing...', async () => {
     if (!pilePhotos.length) return;
-    if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); switchView('settings'); return; }
+    if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); guideUserToSetting('gemini'); return; }
 
     pileRunId++;
     const myPileRunId = pileRunId;
@@ -9160,7 +9354,7 @@ Return ONLY valid JSON:
   window.recalibrateSingleStashItem = async (id) => runButtonGuarded('sdBtnRescore', '⏳ Re-Scoring...', async () => {
     const it = stashCache.find(x => x.id === id);
     if (!it) return;
-    if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); return; }
+    if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); guideUserToSetting('gemini'); return; }
     if (rescoringStashItemId === id) return;
 
     rescoringStashItemId = id;
@@ -9237,7 +9431,7 @@ Return ONLY valid JSON:
   window.recalibrateStashBatch = async (opts = {}) => runButtonGuarded('btnRecalibrateStash', '⏳ Recalibrating...', async () => {
     const { silentConfirm = false, skipConfirm = false, scope = null, suppressAutoSync = false } = (opts && typeof opts === 'object') ? opts : {};
     const noPrompt = Boolean(silentConfirm || skipConfirm);
-    if (!CC.isAiReady()) { if (!noPrompt) toast('Add your Gemini API Key in Settings first'); return { updated: 0, failed: 0, skipped: true }; }
+    if (!CC.isAiReady()) { if (!noPrompt) { toast('Add your Gemini API Key in Settings first'); guideUserToSetting('gemini'); } return { updated: 0, failed: 0, skipped: true }; }
     if (!stashCache.length) { if (!noPrompt) toast('Your Stash is empty'); return { updated: 0, failed: 0, skipped: true }; }
     if (recalibratingStash) { if (!noPrompt) toast('Recalibration already running'); return { updated: 0, failed: 0, skipped: true }; }
 
@@ -9245,12 +9439,12 @@ Return ONLY valid JSON:
     let targets = scope === 'all' ? stashCache.slice() : (scope === 'stale' ? staleItems : staleItems);
     if (!noPrompt) {
       if (staleItems.length > 0 && staleItems.length < stashCache.length) {
-        if (!confirm(`Recalibrate ${staleItems.length} stale Stash item(s) whose Taste Profile / Spotify library changed?`)) return { updated: 0, failed: 0, cancelled: true };
+        if (!confirm(`Recalibrate ${staleItems.length} stale Stash item(s) whose Taste Profile / music library changed?`)) return { updated: 0, failed: 0, cancelled: true };
       } else if (staleItems.length === 0) {
         if (!confirm(`All ${stashCache.length} Stash items are up to date. Re-score ALL ${stashCache.length} items anyway?`)) return { updated: 0, failed: 0, cancelled: true };
         targets = stashCache.slice();
       } else {
-        if (!confirm(`Recalibrate all ${targets.length} Stash item(s) against your latest Taste Profile & Soft Spots?`)) return { updated: 0, failed: 0, cancelled: true };
+        if (!confirm(`Recalibrate all ${targets.length} Stash item(s) against your latest Taste Profile?`)) return { updated: 0, failed: 0, cancelled: true };
       }
     }
     if (!targets.length) return { updated: 0, failed: 0, skipped: true };
@@ -10306,9 +10500,9 @@ Return ONLY valid JSON:
           </div>
         </div>
         <div style="margin-bottom:6px;">${localBadges}</div>
-        <div style="font-size:0.87rem; color:#d4d4d4;">${esc(it.taste_summary || 'No taste summary saved.')}</div>
+        <div style="font-size:0.87rem; color:var(--text-body);">${esc(it.taste_summary || 'No taste summary saved.')}</div>
         ${contextTxt ? `<div class="context-box"><strong>📖 Context:</strong> ${esc(contextTxt)}</div>` : ''}
-        <div style="margin-top:10px; font-size:0.84rem; color:#cccccc;">${buildNotableHitsHtml(it, 'stash')}</div>
+        <div style="margin-top:10px; font-size:0.84rem; color:var(--text-soft);">${buildNotableHitsHtml(it, 'stash')}</div>
       </div>
 
       <div class="section-block">
@@ -10350,7 +10544,7 @@ Return ONLY valid JSON:
         </div>
         ${needsStashTiebreakConfirm ? `
           <div class="confirm-tiebreak-box" style="margin-bottom:10px;">
-            <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; font-size:0.84rem; color:#fde68a;">
+            <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; font-size:0.84rem; color:var(--yellow-text);">
               <input id="sdChkConfirmTiebreak" type="checkbox" style="width:20px; height:20px; margin-top:2px; flex:0 0 auto;" onchange="updateStashPushBtnState()" />
               <span>Confirm pushing as most common pressing <strong>#${it.discogs_id}</strong> (${it.have ?? 0} have) — case/insert details were absent or uncheckable.</span>
             </label>
@@ -10840,10 +11034,15 @@ Return ONLY valid JSON:
       const res = await CC.importJsonBackupAtomic(data);
       if (res.spotifyProfile) {
         spotifyProfile = res.spotifyProfile;
+        if (migrateLegacySoftSpots(spotifyProfile)) {
+          await CC.commitLocalMutation({
+            metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
+            extraOps: [{ type: 'taste_profile', tasteDna: spotifyProfile.tasteDna, softSpots: '', dnaUpdatedAt: spotifyProfile.dnaUpdatedAt }],
+            queueOutbox: true
+          });
+        }
         const dnaEl = document.getElementById('cfgTasteDna');
-        const ssEl = document.getElementById('cfgSoftSpots');
         if (dnaEl) dnaEl.value = spotifyProfile.tasteDna || '';
-        if (ssEl) ssEl.value = spotifyProfile.softSpots || '';
         updateSpotifyUI();
       }
       await loadStashCache();
@@ -10987,8 +11186,11 @@ Return ONLY valid JSON:
   }
 
   function applySyncedSettingsToUI() {
+    applyThemeToDom(cfg.theme || 'dark');
     document.getElementById('cfgGeminiKey').value = cfg.geminiKey || '';
     document.getElementById('cfgGeminiModel').value = cfg.geminiModel || 'gemini-3.5-flash-lite';
+    const tierEl = document.getElementById('cfgGeminiTier');
+    if (tierEl) tierEl.value = cfg.geminiTier === 'paid' ? 'paid' : 'free';
     document.getElementById('cfgAutoPlay').checked = cfg.autoPlayHighlight !== false;
     document.getElementById('cfgAutoDetective').checked = cfg.autoDetective !== false;
     document.getElementById('cfgAutoGradeOnScan').checked = Boolean(cfg.autoGradeOnScan);
@@ -11008,7 +11210,6 @@ Return ONLY valid JSON:
     document.getElementById('cfgShowDeezer').checked = cfg.showDeezer !== false;
     document.getElementById('cfgShowYoutube').checked = cfg.showYoutube !== false;
     document.getElementById('cfgTasteDna').value = spotifyProfile?.tasteDna || '';
-    document.getElementById('cfgSoftSpots').value = spotifyProfile?.softSpots || '';
     populateFolders();
     updateDiscogsCollectionUI();
     updateSpotifyUI();
@@ -11069,6 +11270,13 @@ Return ONLY valid JSON:
     else {
       const spRec = await CC.idbGet('meta', 'spotify_profile');
       if (spRec?.value) spotifyProfile = spRec.value;
+    }
+    if (spotifyProfile && migrateLegacySoftSpots(spotifyProfile)) {
+      await CC.commitLocalMutation({
+        metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
+        extraOps: [{ type: 'taste_profile', tasteDna: spotifyProfile.tasteDna, softSpots: '', dnaUpdatedAt: spotifyProfile.dnaUpdatedAt }],
+        queueOutbox: true
+      }).catch(() => {});
     }
     if (res?.discogsCollectionIndex) discogsCollectionIndex = res.discogsCollectionIndex;
     else {
@@ -11319,7 +11527,24 @@ Return ONLY valid JSON:
 
   // ==================== SETTINGS, DISCOGS COLLECTION SYNC & RESUMABLE SPOTIFY ====================
   function refreshNotice() {
-    document.getElementById('setupNotice').classList.toggle('hidden', Boolean(CC.isAiReady() && cfg.discogsToken));
+    const needAi = !CC.isAiReady();
+    const needDiscogs = !String(cfg.discogsToken || '').trim();
+    const allReady = !needAi && !needDiscogs;
+
+    const scanNotice = document.getElementById('setupNotice');
+    if (scanNotice) scanNotice.classList.toggle('hidden', allReady);
+
+    const setBanner = document.getElementById('settingsSetupBanner');
+    if (setBanner) setBanner.classList.toggle('hidden', allReady);
+
+    const missingEl = document.getElementById('settingsSetupMissing');
+    if (missingEl && !allReady) {
+      const missing = [];
+      if (needAi) missing.push('Gemini API Key');
+      if (needDiscogs) missing.push('Discogs Token');
+      missingEl.textContent = `Missing: ${missing.join(' & ')} — tap below to finish setup in a few minutes.`;
+    }
+
     updateSettingsPills();
   }
 
@@ -11489,10 +11714,7 @@ Return ONLY valid JSON:
     if (btnSpCid) btnSpCid.disabled = !spCidDirty;
 
     const tDna = (document.getElementById('cfgTasteDna')?.value || '').trim();
-    const tSoft = (document.getElementById('cfgSoftSpots')?.value || '').trim();
-    const tasteDirty =
-      tDna !== String(spotifyProfile?.tasteDna || '').trim() ||
-      tSoft !== String(spotifyProfile?.softSpots || '').trim();
+    const tasteDirty = tDna !== String(spotifyProfile?.tasteDna || '').trim();
     const btnT = document.getElementById('btnSaveTaste');
     if (btnT) btnT.disabled = !tasteDirty;
   };
@@ -11665,14 +11887,13 @@ Return ONLY valid JSON:
                 toast(`🔑 ${stepNote}`, 4800);
               } else {
                 const prevDna = spotifyProfile?.tasteDna || document.getElementById('cfgTasteDna')?.value.trim() || '';
-                const prevSoft = spotifyProfile?.softSpots || document.getElementById('cfgSoftSpots')?.value.trim() || '';
                 const useResume = Boolean(hasActiveSpotifyCheckpoint() && spotifyCheckpoint.mode === spMode);
                 if (abortIfCancelled()) return;
                 const spRes = await CC.syncSpotifyResumable({
                   mode: useResume ? 'resume' : spMode,
                   resume: useResume,
                   existingDna: prevDna,
-                  existingSoftSpots: prevSoft,
+                  existingSoftSpots: '',
                   autoCommitProfile: true
                 });
                 if (abortIfCancelled()) return;
@@ -11832,7 +12053,7 @@ Return ONLY valid JSON:
     // Snapshot prior values of all synced preferences & secrets BEFORE mutating cfg so
     // clicking Sync or saving unchanged settings NEVER advances cfgUpdatedAt and overwrites newer cloud prefs!
     const prefKeys = CC.PREF_KEYS || [
-      'geminiModel', 'autoPlayHighlight', 'autoDetective', 'autoGradeOnScan',
+      'theme', 'geminiModel', 'geminiTier', 'autoPlayHighlight', 'autoDetective', 'autoGradeOnScan',
       'autoCropPhotos', 'photoQuality', 'homeCountry', 'fetchVgSuggestions',
       'threshold', 'voice', 'showSpotify', 'showApple', 'showDeezer', 'showYoutube'
     ];
@@ -11853,6 +12074,8 @@ Return ONLY valid JSON:
     if (sc === 'all' || sc === 'gemini') {
       cfg.geminiKey = document.getElementById('cfgGeminiKey').value.trim();
       cfg.geminiModel = document.getElementById('cfgGeminiModel').value;
+      const tierEl = document.getElementById('cfgGeminiTier');
+      if (tierEl) cfg.geminiTier = tierEl.value === 'paid' ? 'paid' : 'free';
       cfg.autoPlayHighlight = document.getElementById('cfgAutoPlay').checked;
       cfg.autoDetective = document.getElementById('cfgAutoDetective').checked;
       cfg.autoGradeOnScan = Boolean(document.getElementById('cfgAutoGradeOnScan')?.checked);
@@ -12080,12 +12303,11 @@ Return ONLY valid JSON:
     updateSpotifyUI();
     try {
       const prevDna = spotifyProfile?.tasteDna || document.getElementById('cfgTasteDna').value.trim();
-      const prevSoftSpots = spotifyProfile?.softSpots || document.getElementById('cfgSoftSpots').value.trim();
       const res = await CC.syncSpotifyResumable({
         mode,
         resume,
         existingDna: prevDna,
-        existingSoftSpots: prevSoftSpots,
+        existingSoftSpots: '',
         autoCommitProfile: true
       });
 
@@ -12094,7 +12316,6 @@ Return ONLY valid JSON:
         spotifyCheckpoint = null;
         tasteCache.clear();
         document.getElementById('cfgTasteDna').value = spotifyProfile.tasteDna || '';
-        document.getElementById('cfgSoftSpots').value = spotifyProfile.softSpots || '';
         setStatus('', false);
         updateCloudUI();
         scheduleGoogleAutoSync();
@@ -12132,54 +12353,257 @@ Return ONLY valid JSON:
     }
   }
 
-  window.importExportifyCSV = async (file) => {
-    if (!file) return;
-    const rows = CC.parseCSV(await file.text());
-    if (rows.length < 2) { toast('CSV is empty'); return; }
-    const h = rows[0].map(x => x.toLowerCase());
-    const tIdx = h.findIndex(x => x.includes('track name'));
-    const aIdx = h.findIndex(x => x.includes('artist'));
-    if (tIdx === -1 || aIdx === -1) { toast('Missing Track Name / Artist columns'); return; }
+  // ==================== UNIVERSAL MULTI-SERVICE MUSIC CSV / TSV IMPORTER & MERGER ====================
+  function splitArtistCell(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return [];
+    // Strip YouTube Music " - Topic" auto-channel suffix
+    const cleaned = s.replace(/\s*-\s*topic\s*$/i, '').trim();
+    if (!cleaned) return [];
+    // Prefer semicolon or pipe splitting when present (Exportify / TuneMyMusic / Soundiiz)
+    if (/[;|]/.test(cleaned)) {
+      return cleaned.split(/\s*[;|]\s*/).map(x => x.trim()).filter(Boolean);
+    }
+    // Avoid splitting common band names with commas like "Tyler, The Creator" or "Earth, Wind & Fire"
+    if (/,\s*(?:the|inc|ltd|jr|sr|ii|iii)\b/i.test(cleaned)) {
+      return [cleaned];
+    }
+    if (cleaned.includes(',')) {
+      return cleaned.split(/\s*,\s*/).map(x => x.trim()).filter(Boolean);
+    }
+    return [cleaned];
+  }
 
-    const allArtists = Object.assign({}, spotifyProfile?.allArtists || {});
-    const trackPairs = new Set(spotifyProfile?.trackPairs || []);
-    const trackTitles = new Set(spotifyProfile?.trackTitles || []);
+  function parseUniversalMusicCSV(rawText, fileName = '') {
+    const { delimiter, rows } = CC.parseDelimitedText(rawText);
+    if (!rows || rows.length < 2) {
+      return { ok: false, error: 'File is empty or has no data rows', entries: [] };
+    }
+    const headers = rows[0].map(x => String(x || '').replace(/^\uFEFF/, '').trim().toLowerCase());
+    const findCol = (patterns) => {
+      for (const rx of patterns) {
+        const idx = headers.findIndex(h => rx.test(h));
+        if (idx !== -1) return idx;
+      }
+      return -1;
+    };
+
+    const trackIdx = findCol([
+      /^track\s*name$/, /^track\s*title$/, /^song\s*name$/, /^song\s*title$/,
+      /^video\s*title$/, /^track$/, /^song$/, /^title$/, /^name$/,
+      /track\s*name|song\s*name|track\s*title|song\s*title/
+    ]);
+    const artistIdx = findCol([
+      /^artist\s*name\(s\)$/, /^artist\s*name$/, /^artist\(s\)$/, /^artists?$/,
+      /^album\s*artist$/, /^channel\s*title$/, /^channel$/, /^performer$/, /^creator$/,
+      /artist|channel\s*title|performer/
+    ]);
+    const albumIdx = findCol([/^album\s*name$/, /^album\s*title$/, /^album$/, /album/]);
+    const dateIdx = findCol([/^album\s*release\s*date$/, /^release\s*date$/, /^release\s*year$/, /^year$/, /^date$/, /^added\s*at$/, /release.*date|year/]);
+    const playlistIdx = findCol([/^playlist\s*name$/, /^playlist$/, /^source$/, /^collection$/, /^folder$/, /playlist/]);
+
+    if (trackIdx === -1 && artistIdx === -1) {
+      return { ok: false, error: 'Missing Track / Artist header columns', entries: [] };
+    }
+
+    const defaultSource = String(fileName || 'Imported CSV').replace(/\.(csv|tsv|txt)$/i, '').trim() || 'Imported CSV';
+    const entries = [];
 
     for (let i = 1; i < rows.length; i++) {
-      const tr = (rows[i][tIdx] || '').trim();
-      const ar = (rows[i][aIdx] || '').trim();
-      if (tr) trackTitles.add(norm(tr));
-      if (ar) ar.split(/;|,/).forEach(name => {
-        const clean = name.trim(), n = norm(clean);
-        if (!n) return;
-        if (!allArtists[n]) allArtists[n] = { name: clean, count: 0, tracks: [], playlists: [] };
-        allArtists[n].count = (allArtists[n].count || 0) + 1;
-        if (!Array.isArray(allArtists[n].tracks)) allArtists[n].tracks = [];
-        if (tr && !allArtists[n].tracks.includes(tr)) allArtists[n].tracks.push(tr);
-        if (tr) trackPairs.add(`${n}|${norm(tr)}`);
-      });
+      const row = rows[i];
+      if (!row || !row.length) continue;
+      let track = trackIdx !== -1 ? String(row[trackIdx] || '').trim() : '';
+      let artistRaw = artistIdx !== -1 ? String(row[artistIdx] || '').trim() : '';
+      const album = albumIdx !== -1 ? String(row[albumIdx] || '').trim() : '';
+      const dateRaw = dateIdx !== -1 ? String(row[dateIdx] || '').trim() : '';
+      const source = (playlistIdx !== -1 ? String(row[playlistIdx] || '').trim() : '') || defaultSource;
+
+      // YouTube / Takeout smart split: "Artist - Track" when Artist column is missing or generic
+      const isGenericChannel = !artistRaw || /^(various artists|unknown|youtube|music|auto-generated)$/i.test(artistRaw);
+      if (isGenericChannel && track) {
+        const dashMatch = track.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+        if (dashMatch && dashMatch[1].trim().length >= 2 && dashMatch[2].trim().length >= 1) {
+          artistRaw = dashMatch[1].trim();
+          track = dashMatch[2].trim();
+        }
+      }
+
+      const artists = splitArtistCell(artistRaw);
+      if (!track && !artists.length) continue;
+
+      const yrMatch = dateRaw.match(/\b(19\d{2}|20\d{2})\b/);
+      const year = yrMatch ? yrMatch[1] : '';
+      entries.push({ track, artists, album, year, source });
+    }
+
+    return { ok: true, delimiter, fileLabel: defaultSource, rowCount: entries.length, entries };
+  }
+  CC.parseUniversalMusicCSV = parseUniversalMusicCSV;
+
+  window.importMusicLibraryCSVs = async (fileList, statusElId = 'csvImportStatus') => {
+    const files = Array.isArray(fileList) ? fileList : Array.from(fileList || []);
+    if (!files.length) return;
+    const stEl = statusElId ? document.getElementById(statusElId) : null;
+    if (stEl) { stEl.style.color = 'var(--muted)'; stEl.textContent = `Importing ${files.length} file(s)...`; }
+
+    const allArtists = {};
+    for (const [k, v] of Object.entries(spotifyProfile?.allArtists || {})) {
+      allArtists[k] = {
+        ...v,
+        tracks: Array.isArray(v?.tracks) ? v.tracks.slice() : [],
+        playlists: Array.isArray(v?.playlists) ? v.playlists.slice() : []
+      };
+    }
+    const trackPairs = new Set(spotifyProfile?.trackPairs || []);
+    const trackTitles = new Set(spotifyProfile?.trackTitles || []);
+    const trackSources = Object.assign({}, spotifyProfile?.trackSources || {});
+    const decades = Object.assign({}, spotifyProfile?.decades || {});
+    const playlistCounts = new Map();
+    (spotifyProfile?.playlistSummaries || []).forEach(p => {
+      if (p?.name) playlistCounts.set(p.name, Number(p.count || 0));
+    });
+    const importedSources = new Set(Array.isArray(spotifyProfile?.importedSources) ? spotifyProfile.importedSources : []);
+
+    const beforeTracks = trackPairs.size || trackTitles.size;
+    let parsedFiles = 0;
+    let skippedFiles = [];
+    let rowsImported = 0;
+
+    for (const f of files) {
+      try {
+        const text = await f.text();
+        const parsed = parseUniversalMusicCSV(text, f.name);
+        if (!parsed.ok || !parsed.entries.length) {
+          skippedFiles.push(`${f.name} (${parsed.error || '0 rows'})`);
+          continue;
+        }
+        parsedFiles++;
+        importedSources.add(parsed.fileLabel);
+        for (const entry of parsed.entries) {
+          rowsImported++;
+          const tr = entry.track;
+          const src = entry.source || parsed.fileLabel;
+          playlistCounts.set(src, (playlistCounts.get(src) || 0) + 1);
+          if (entry.year) {
+            const dec = `${entry.year.slice(0, 3)}0s`;
+            decades[dec] = (Number(decades[dec] || 0) || 0) + 1;
+          }
+          if (tr) trackTitles.add(norm(tr));
+          for (const cleanName of entry.artists) {
+            const n = norm(cleanName);
+            if (!n) continue;
+            if (!allArtists[n]) {
+              allArtists[n] = { name: cleanName, count: 0, tracks: [], playlists: [], likedCount: 0, savedAlbumCount: 0, playlistOnlyCount: 0 };
+            }
+            allArtists[n].count = (allArtists[n].count || 0) + 1;
+            allArtists[n].likedCount = (allArtists[n].likedCount || 0) + 1;
+            if (!Array.isArray(allArtists[n].tracks)) allArtists[n].tracks = [];
+            if (tr && !allArtists[n].tracks.includes(tr)) allArtists[n].tracks.push(tr);
+            if (!Array.isArray(allArtists[n].playlists)) allArtists[n].playlists = [];
+            if (src && !allArtists[n].playlists.includes(src)) allArtists[n].playlists.push(src);
+            if (tr) {
+              const pairKey = `${n}|${norm(tr)}`;
+              trackPairs.add(pairKey);
+              const prevSrc = trackSources[pairKey] || {};
+              trackSources[pairKey] = { ...prevSrc, liked: true, playlist: true };
+            }
+          }
+        }
+      } catch (err) {
+        skippedFiles.push(`${f.name} (${err?.message || 'Read error'})`);
+      }
+    }
+
+    if (parsedFiles === 0) {
+      const msg = skippedFiles.length ? `Could not import: ${skippedFiles.join('; ')}` : 'No valid CSV/TSV files selected';
+      if (stEl) { stEl.style.color = 'var(--red)'; stEl.textContent = '❌ ' + msg; }
+      toast(msg, 4500);
+      return;
     }
 
     const topArtists = Object.values(allArtists).sort((a, b) => (b.count || 0) - (a.count || 0)).map(x => x.name);
+    const playlistSummaries = Array.from(playlistCounts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count);
+    const totalTracks = trackPairs.size || trackTitles.size;
+    const addedTracks = Math.max(0, totalTracks - beforeTracks);
+
     spotifyProfile = Object.assign({}, spotifyProfile || {}, {
       syncedAt: Date.now(),
-      userDisplayName: spotifyProfile?.userDisplayName || 'Exportify CSV',
-      topArtists, allArtists,
+      userDisplayName: (spotifyProfile?.userDisplayName && spotifyProfile.userDisplayName !== 'Manual Profile' && spotifyProfile.userDisplayName !== 'Exportify CSV')
+        ? spotifyProfile.userDisplayName
+        : 'Music Library (CSV)',
+      syncMode: spotifyProfile?.syncMode || 'csv',
+      topArtists,
+      allArtists,
       trackPairs: Array.from(trackPairs),
       trackTitles: Array.from(trackTitles),
-      totalTracks: trackPairs.size || trackTitles.size,
+      trackSources,
+      playlistSummaries,
+      decades,
+      importedSources: Array.from(importedSources),
+      totalTracks,
       totalArtists: Object.keys(allArtists).length,
-      softSpots: spotifyProfile?.softSpots || document.getElementById('cfgSoftSpots')?.value.trim() || ''
+      totalPlaylists: playlistSummaries.length,
+      tasteDna: spotifyProfile?.tasteDna || (document.getElementById('cfgTasteDna')?.value || '').trim(),
+      softSpots: ''
     });
+
     await CC.commitLocalMutation({
       metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
       extraOps: [{ type: 'spotify_profile', profile: spotifyProfile }],
       queueOutbox: true
     });
-    tasteCache.clear(); updateSpotifyUI();
+    tasteCache.clear();
+    updateSpotifyUI();
     updateCloudUI();
     scheduleGoogleAutoSync();
-    toast(`Merged! Total: ${spotifyProfile.totalTracks} tracks & ${spotifyProfile.totalArtists} artists.`);
+
+    const skipNote = skippedFiles.length ? ` (skipped ${skippedFiles.length}: ${skippedFiles[0]})` : '';
+    const summaryText = `✅ Merged ${parsedFiles} file(s) (+${addedTracks.toLocaleString()} new) · Total: ${totalTracks.toLocaleString()} tracks & ${spotifyProfile.totalArtists.toLocaleString()} artists${skipNote}`;
+    if (stEl) { stEl.style.color = 'var(--green-text)'; stEl.textContent = summaryText; }
+    toast(summaryText, 4200);
+  };
+
+  window.importExportifyCSV = (file) => importMusicLibraryCSVs(file ? [file] : [], 'csvImportStatus');
+
+  window.clearMusicLibraryUI = async () => {
+    const hasLib = Boolean(spotifyProfile && (spotifyProfile.totalTracks > 0 || spotifyProfile.totalArtists > 0));
+    if (!hasLib) { toast('Music library is already empty'); return; }
+    if (!confirm('Clear all imported / synced music tracks and artists? Your written Taste Profile will be kept.')) return;
+
+    const keptDna = spotifyProfile?.tasteDna || (document.getElementById('cfgTasteDna')?.value || '').trim();
+    const keptDnaTs = Number(spotifyProfile?.dnaUpdatedAt || 0);
+    spotifyProfile = {
+      syncedAt: 0,
+      userDisplayName: keptDna ? 'Manual Profile' : '',
+      topArtists: [],
+      allArtists: {},
+      trackPairs: [],
+      trackTitles: [],
+      trackSources: {},
+      playlistSummaries: [],
+      decades: {},
+      importedSources: [],
+      totalTracks: 0,
+      totalArtists: 0,
+      totalPlaylists: 0,
+      tasteDna: keptDna,
+      softSpots: '',
+      dnaUpdatedAt: keptDnaTs
+    };
+    await CC.commitLocalMutation({
+      metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
+      extraOps: [{ type: 'spotify_profile', profile: spotifyProfile }],
+      queueOutbox: true
+    });
+    tasteCache.clear();
+    const csvSt = document.getElementById('csvImportStatus');
+    if (csvSt) { csvSt.style.color = 'var(--muted)'; csvSt.textContent = 'Library cleared (Taste Profile preserved).'; }
+    updateSpotifyUI();
+    updateCloudUI();
+    scheduleGoogleAutoSync();
+    toast('🗑️ Music library cleared (Taste Profile kept)');
   };
 
   function updateSpotifyUI() {
@@ -12191,21 +12615,42 @@ Return ONLY valid JSON:
     const resHint = document.getElementById('spotifyResumeHint');
     const btnLiked = document.getElementById('btnSyncSpotifyLiked');
     const btnFull = document.getElementById('btnSyncSpotifyFull');
+    const btnClear = document.getElementById('btnClearMusicLib');
+
+    const hasWrittenDna = Boolean(String(spotifyProfile?.tasteDna || '').trim());
+    const srcCount = Array.isArray(spotifyProfile?.importedSources) ? spotifyProfile.importedSources.length : 0;
 
     // 1. Active completed profile (always labeled separately from any in-progress/paused sync!)
     if (spotifyProfile && spotifyProfile.totalArtists > 0) {
-      pill.textContent = `Spotify: ${spotifyProfile.totalArtists} art`;
-      pill.className = 'pill ok';
+      if (pill) {
+        pill.textContent = `Library: ${spotifyProfile.totalArtists} art`;
+        pill.className = 'pill ok';
+      }
       const pl = spotifyProfile.totalPlaylists ? ` · ${spotifyProfile.totalPlaylists} playlists` : '';
-      const modeTag = spotifyProfile.syncMode === 'liked' ? 'Liked Songs' : (spotifyProfile.syncMode === 'full' ? 'Full Library' : 'Library');
+      const modeTag = spotifyProfile.syncMode === 'liked'
+        ? 'Liked Songs'
+        : spotifyProfile.syncMode === 'full'
+          ? 'Full Library'
+          : srcCount > 0 ? `${srcCount} CSV source${srcCount === 1 ? '' : 's'}` : 'Library';
       const skipped = Array.isArray(spotifyProfile.skippedPlaylists) && spotifyProfile.skippedPlaylists.length
         ? ` · ${spotifyProfile.skippedPlaylists.length} skipped (${spotifyProfile.skippedPlaylists.map(s => s.name).join(', ')})`
         : '';
-      sum.textContent = `Active profile (${spotifyProfile.userDisplayName} · ${modeTag}): ${Number(spotifyProfile.totalTracks || 0).toLocaleString()} tracks · ${Number(spotifyProfile.totalArtists || 0).toLocaleString()} artists${pl}${skipped}`;
+      if (sum) sum.textContent = `Active profile (${spotifyProfile.userDisplayName || 'Library'} · ${modeTag}): ${Number(spotifyProfile.totalTracks || 0).toLocaleString()} tracks · ${Number(spotifyProfile.totalArtists || 0).toLocaleString()} artists${pl}${skipped}`;
+      if (btnClear) btnClear.disabled = false;
+    } else if (hasWrittenDna) {
+      if (pill) {
+        pill.textContent = 'Taste: Ready';
+        pill.className = 'pill ok';
+      }
+      if (sum) sum.textContent = 'Active profile: Written Taste Profile active (no local track library imported yet).';
+      if (btnClear) btnClear.disabled = true;
     } else {
-      pill.textContent = 'Spotify: Off';
-      pill.className = 'pill';
-      sum.textContent = 'Active profile: Not synced yet (local exact matching disabled).';
+      if (pill) {
+        pill.textContent = 'Taste: Off';
+        pill.className = 'pill';
+      }
+      if (sum) sum.textContent = 'Active profile: Not synced yet (local exact matching disabled).';
+      if (btnClear) btnClear.disabled = true;
     }
 
     // 2. Current / paused sync status & button states (no checkpoint, running, cooldown, ready to resume, completed)
@@ -12282,10 +12727,11 @@ Return ONLY valid JSON:
       }
     }
 
-    const ssTag = spotifyProfile?.softSpots ? ' · Soft Spots active' : '';
-    dnaSum.textContent = spotifyProfile?.tasteDna
-      ? `✅ Taste Profile active (${spotifyProfile.tasteDna.length} chars)${ssTag}`
-      : `Write your Taste Profile above, or tap 🧠 Auto-Draft Profile after syncing Spotify.${ssTag}`;
+    if (dnaSum) {
+      dnaSum.textContent = hasWrittenDna
+        ? `✅ Taste Profile active (${spotifyProfile.tasteDna.length} chars)`
+        : 'Write your Taste Profile above (or tap ✨ Expand with AI), or tap 🧠 Auto-Draft Profile after syncing/importing music.';
+    }
     updateSettingsPills();
   }
 
@@ -12335,8 +12781,9 @@ Return ONLY valid JSON:
     const modal = document.getElementById('onboardingModal');
     if (!modal) return;
     obCurrentStep = Math.max(0, Math.min(4, Number(startStep) || 0));
-    obGeminiVerified = false;
-    obDiscogsVerified = false;
+    // Re-run gate fix: pre-verify steps whose keys are already configured & verified so Next -> is NOT locked
+    obGeminiVerified = Boolean(CC.isAiReady());
+    obDiscogsVerified = Boolean(String(cfg.discogsToken || '').trim() && String(cfg.discogsUser || '').trim());
 
     const gInput = document.getElementById('obGeminiKey');
     if (gInput) gInput.value = cfg.geminiKey || '';
@@ -12348,25 +12795,31 @@ Return ONLY valid JSON:
     if (redirEl) redirEl.textContent = CC.REDIRECT_URI;
     const dnaEl = document.getElementById('obTasteDna');
     if (dnaEl) dnaEl.value = spotifyProfile?.tasteDna || '';
-    const ssEl = document.getElementById('obSoftSpots');
-    if (ssEl) ssEl.value = spotifyProfile?.softSpots || '';
 
     const driveSt = document.getElementById('obDriveStatus');
     if (driveSt) {
-      driveSt.style.color = CC.isGoogleSignedIn() ? 'var(--green)' : 'var(--muted)';
+      driveSt.style.color = CC.isGoogleSignedIn() ? 'var(--green-text)' : 'var(--muted)';
       driveSt.textContent = CC.isGoogleSignedIn() ? `✅ Connected as ${cfg.googleEmail || cfg.googleBoundEmail || 'Google'}` : '';
     }
     const secBox = document.getElementById('obRemoteSecretsBox');
     if (secBox) secBox.classList.toggle('hidden', !(CC.isGoogleSignedIn() && hasRemoteCloudSecrets));
 
     const gSt = document.getElementById('obGeminiStatus');
-    if (gSt) { gSt.textContent = ''; gSt.style.color = 'var(--muted)'; }
+    if (gSt) {
+      gSt.style.color = obGeminiVerified ? 'var(--green-text)' : 'var(--muted)';
+      gSt.textContent = obGeminiVerified ? `✅ Gemini key already configured (${cfg.geminiModel}) — tap Next → or edit to re-test.` : '';
+    }
     const dSt = document.getElementById('obDiscogsStatus');
-    if (dSt) { dSt.textContent = ''; dSt.style.color = 'var(--muted)'; }
+    if (dSt) {
+      dSt.style.color = obDiscogsVerified ? 'var(--green-text)' : 'var(--muted)';
+      dSt.textContent = obDiscogsVerified ? `✅ Already verified as @${cfg.discogsUser} — tap Next → or edit to re-verify.` : '';
+    }
     const pSt = document.getElementById('obPremiumStatus');
     if (pSt) { pSt.textContent = ''; pSt.style.color = 'var(--muted)'; }
-    const fSt = document.getElementById('obFreeStatus');
-    if (fSt) { fSt.textContent = ''; fSt.style.color = 'var(--muted)'; }
+    const csvSt = document.getElementById('obCsvStatus');
+    if (csvSt) { csvSt.textContent = ''; csvSt.style.color = 'var(--muted)'; }
+    const manSt = document.getElementById('obManualStatus');
+    if (manSt) { manSt.textContent = ''; manSt.style.color = 'var(--muted)'; }
 
     obResetTasteBranch();
     updateOnboardingNavState();
@@ -12397,16 +12850,18 @@ Return ONLY valid JSON:
       updateCloudUI();
       const res = await performSharedGooglePull({ quiet: false });
       if (st) {
-        st.style.color = 'var(--green)';
+        st.style.color = 'var(--green-text)';
         st.textContent = `✅ Connected as ${res?.email || cfg.googleEmail || 'Google'}${res?.stashCount ? ` · Loaded ${res.stashCount} item(s)` : ''}`;
       }
       const remoteSecFound = Boolean(res?.hasRemoteSecrets || hasRemoteCloudSecrets);
       if (secBox) secBox.classList.toggle('hidden', !remoteSecFound);
-      // Sync any already-loaded keys into wizard inputs
+      // Sync any already-loaded keys into wizard inputs & update pre-verified state
       const gInput = document.getElementById('obGeminiKey');
       if (gInput && cfg.geminiKey) gInput.value = cfg.geminiKey;
       const dInput = document.getElementById('obDiscogsToken');
       if (dInput && cfg.discogsToken) dInput.value = cfg.discogsToken;
+      if (CC.isAiReady()) obGeminiVerified = true;
+      if (String(cfg.discogsToken || '').trim() && String(cfg.discogsUser || '').trim()) obDiscogsVerified = true;
       updateOnboardingNavState();
     } catch (err) {
       if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ ' + (err?.message || 'Sign-in cancelled'); }
@@ -12442,9 +12897,9 @@ Return ONLY valid JSON:
     try {
       await CC.callAI([{ text: 'Return ONLY valid JSON: {"ok": true}' }], null, { retryLabel: 'Gemini Test' });
       obGeminiVerified = true;
-      if (st) { st.style.color = 'var(--green)'; st.textContent = `✅ Gemini verified (${cfg.geminiModel})! Tap Next →`; }
+      if (st) { st.style.color = 'var(--green-text)'; st.textContent = `✅ Gemini verified (${cfg.geminiModel})! Tap Next →`; }
       const badge = document.getElementById('aiStatusBadge');
-      if (badge) { badge.style.color = 'var(--green)'; badge.textContent = `✅ Connected (${cfg.geminiModel})`; }
+      if (badge) { badge.style.color = 'var(--green-text)'; badge.textContent = `✅ Connected (${cfg.geminiModel})`; }
       updateOnboardingNavState();
     } catch (err) {
       obGeminiVerified = false;
@@ -12474,7 +12929,7 @@ Return ONLY valid JSON:
     const ok = await verifyDiscogsAccount();
     if (ok) {
       obDiscogsVerified = true;
-      if (st) { st.style.color = 'var(--green)'; st.textContent = `✅ Verified @${cfg.discogsUser} (${getDiscogsFoldersList().length} folder(s))! Tap Next →`; }
+      if (st) { st.style.color = 'var(--green-text)'; st.textContent = `✅ Verified @${cfg.discogsUser} (${getDiscogsFoldersList().length} folder(s))! Tap Next →`; }
     } else {
       obDiscogsVerified = false;
       if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ Discogs verification failed — double-check your token.'; }
@@ -12483,35 +12938,25 @@ Return ONLY valid JSON:
   });
 
   window.obResetTasteBranch = () => {
-    ['obSpotifyQ2', 'obBranchPremium', 'obBranchFree', 'obBranchNoSpotify', 'obSwitchBranchRow'].forEach(id => {
+    ['obBranchPremium', 'obBranchUniversalCsv', 'obBranchManualTaste', 'obSwitchBranchRow'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.classList.add('hidden');
     });
-    const q1 = document.getElementById('obSpotifyQ1');
-    if (q1) q1.classList.remove('hidden');
+    const choice = document.getElementById('obTasteChoice');
+    if (choice) choice.classList.remove('hidden');
   };
 
-  window.obChooseHasSpotify = (hasSpotify) => {
-    const q1 = document.getElementById('obSpotifyQ1');
-    if (q1) q1.classList.add('hidden');
-    const sw = document.getElementById('obSwitchBranchRow');
-    if (sw) sw.classList.remove('hidden');
-    if (hasSpotify) {
-      document.getElementById('obSpotifyQ2')?.classList.remove('hidden');
-    } else {
-      document.getElementById('obBranchNoSpotify')?.classList.remove('hidden');
-    }
-  };
-
-  window.obChooseSpotifyPremium = (isPremium) => {
-    document.getElementById('obSpotifyQ2')?.classList.add('hidden');
+  window.obChooseTasteOption = (opt) => {
+    document.getElementById('obTasteChoice')?.classList.add('hidden');
     document.getElementById('obSwitchBranchRow')?.classList.remove('hidden');
-    if (isPremium) {
+    if (opt === 'premium') {
       document.getElementById('obBranchPremium')?.classList.remove('hidden');
       const rEl = document.getElementById('obRedirectUriText');
       if (rEl) rEl.textContent = CC.REDIRECT_URI;
+    } else if (opt === 'csv') {
+      document.getElementById('obBranchUniversalCsv')?.classList.remove('hidden');
     } else {
-      document.getElementById('obBranchFree')?.classList.remove('hidden');
+      document.getElementById('obBranchManualTaste')?.classList.remove('hidden');
     }
   };
 
@@ -12522,7 +12967,7 @@ Return ONLY valid JSON:
     if (cfgInput) cfgInput.value = val;
     saveSettings(true, 'music');
     if (st) {
-      st.style.color = val ? 'var(--green)' : 'var(--red)';
+      st.style.color = val ? 'var(--green-text)' : 'var(--red)';
       st.textContent = val ? '✅ Spotify Client ID saved!' : '❌ Paste your 32-character Client ID first.';
     }
   };
@@ -12535,42 +12980,34 @@ Return ONLY valid JSON:
     await startSpotifyAuth('liked');
   };
 
-  window.obImportExportifyCsv = async (file) => {
-    if (!file) return;
-    const st = document.getElementById('obFreeStatus');
-    if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Importing CSV...'; }
-    await importExportifyCSV(file);
-    if (st && spotifyProfile?.totalTracks) {
-      st.style.color = 'var(--green)';
-      st.textContent = `✅ Imported ${spotifyProfile.totalTracks.toLocaleString()} tracks & ${spotifyProfile.totalArtists.toLocaleString()} artists! Tap 🧠 Auto-Draft Profile.`;
-    }
+  window.obImportMusicCsvs = async (fileList) => {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    await importMusicLibraryCSVs(files, 'obCsvStatus');
   };
 
   window.obAutoDraftTaste = async () => runButtonGuarded('obBtnAutoDraft', '⏳ Drafting...', async () => {
-    const st = document.getElementById('obFreeStatus');
+    const st = document.getElementById('obCsvStatus');
     if (!spotifyProfile?.totalArtists) {
-      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ Import an Exportify .csv file first.'; }
+      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ Import one or more .csv / .tsv files first.'; }
       return;
     }
-    if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Drafting Taste Profile from your CSV...'; }
+    if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Drafting Taste Profile from your music library...'; }
     await analyzeFullSpotifyDNA();
     if (st && spotifyProfile?.tasteDna) {
-      st.style.color = 'var(--green)';
+      st.style.color = 'var(--green-text)';
       st.textContent = `✅ Taste Profile drafted (${spotifyProfile.tasteDna.length} chars)! Ready to finish.`;
     }
   });
 
   window.finishOnboardingWizard = async (skipped = false) => {
     if (!skipped) {
-      const noSpBranch = document.getElementById('obBranchNoSpotify');
-      if (noSpBranch && !noSpBranch.classList.contains('hidden')) {
+      const manualBranch = document.getElementById('obBranchManualTaste');
+      if (manualBranch && !manualBranch.classList.contains('hidden')) {
         const dna = (document.getElementById('obTasteDna')?.value || '').trim();
-        const ss = (document.getElementById('obSoftSpots')?.value || '').trim();
-        if (dna || ss) {
+        if (dna) {
           const cfgDna = document.getElementById('cfgTasteDna');
-          const cfgSs = document.getElementById('cfgSoftSpots');
           if (cfgDna) cfgDna.value = dna;
-          if (cfgSs) cfgSs.value = ss;
           await saveTasteDnaManual(true);
         }
       }
@@ -12587,6 +13024,8 @@ Return ONLY valid JSON:
   async function init() {
     CC.setStatusCallback(setStatus);
     CC.setRateCallback(updateRatePill);
+    CC.setGeminiUsageCallback(updateGeminiUsageUI);
+    applyThemeToDom(cfg.theme || localStorage.getItem(THEME_KEY) || 'dark');
     await CC.openDB();
     // Automatically repair any verified duplicate Discogs copies, purge legacy false conflicts & compact outbox on startup (zero Discogs/Drive writes!)
     const startupRepair = await CC.repairLocalDiscogsDuplicates().catch(() => null);
@@ -12599,6 +13038,13 @@ Return ONLY valid JSON:
 
     const spRec = await CC.idbGet('meta', 'spotify_profile');
     if (spRec?.value) spotifyProfile = spRec.value;
+    if (spotifyProfile && migrateLegacySoftSpots(spotifyProfile)) {
+      await CC.commitLocalMutation({
+        metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
+        extraOps: [{ type: 'taste_profile', tasteDna: spotifyProfile.tasteDna, softSpots: '', dnaUpdatedAt: spotifyProfile.dnaUpdatedAt }],
+        queueOutbox: true
+      }).catch(() => {});
+    }
     spotifyCheckpoint = await CC.getSpotifyCheckpoint();
     if (CC.getSpotifyCooldownRemainingSec() > 0) ensureSpotifyCooldownTicker();
 
@@ -12615,6 +13061,8 @@ Return ONLY valid JSON:
     document.getElementById('cfgGoogleSyncSecrets').checked = Boolean(cfg.googleSyncSecrets);
     document.getElementById('cfgGeminiKey').value = cfg.geminiKey || '';
     document.getElementById('cfgGeminiModel').value = cfg.geminiModel || 'gemini-3.5-flash-lite';
+    const tierEl = document.getElementById('cfgGeminiTier');
+    if (tierEl) tierEl.value = cfg.geminiTier === 'paid' ? 'paid' : 'free';
     document.getElementById('cfgAutoPlay').checked = cfg.autoPlayHighlight !== false;
     document.getElementById('cfgAutoDetective').checked = cfg.autoDetective !== false;
     document.getElementById('cfgAutoGradeOnScan').checked = Boolean(cfg.autoGradeOnScan);
@@ -12634,7 +13082,6 @@ Return ONLY valid JSON:
     document.getElementById('cfgShowDeezer').checked = cfg.showDeezer !== false;
     document.getElementById('cfgShowYoutube').checked = cfg.showYoutube !== false;
     document.getElementById('cfgTasteDna').value = spotifyProfile?.tasteDna || '';
-    document.getElementById('cfgSoftSpots').value = spotifyProfile?.softSpots || '';
     document.getElementById('redirectUriText').textContent = CC.REDIRECT_URI;
 
     document.getElementById('gMediaCond').innerHTML = gradeOptionsHtml(MEDIA_GRADES, 'Not Graded');
@@ -12662,21 +13109,9 @@ Return ONLY valid JSON:
     const stashSortSel = document.getElementById('stashSort');
     if (stashSortSel) stashSortSel.value = activeStashSort;
 
-    // Silent Google Drive token refresh on boot if previously signed in and token is expired or within 5 min of expiry
-    const hasKnownGoogleAccount = Boolean(cfg.googleBoundEmail || cfg.googleEmail);
-    if (hasKnownGoogleAccount && CC.isGoogleTokenExpiringSoon(5 * 60 * 1000)) {
-      CC.trySilentGoogleRefresh().then((ok) => {
-        if (ok) updateCloudUI();
-      }).catch(() => {});
-    }
-
-    // Quietly refresh Google token & pull cloud updates on tab focus/visibility if stale > 2 min
+    // Quietly pull cloud updates on tab focus/visibility ONLY when already signed in (NEVER triggers unprompted Google popups!)
     const maybeQuietCloudPull = async () => {
       if (document.visibilityState && document.visibilityState !== 'visible') return;
-      if ((cfg.googleBoundEmail || cfg.googleEmail) && CC.isGoogleTokenExpiringSoon(5 * 60 * 1000)) {
-        const refreshed = await CC.trySilentGoogleRefresh().catch(() => false);
-        if (refreshed) updateCloudUI();
-      }
       if (!CC.isGoogleSignedIn() || cloudAccountMismatch || googleSyncInFlight) return;
       const now = Date.now();
       const lastCheck = Math.max(Number(cfg.googleLastLoadAt || 0), Number(cfg.googleLastSyncAt || 0), lastQuietFocusPullAt);

@@ -3,21 +3,23 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0a0a0a" />
+  <meta id="metaThemeColor" name="theme-color" content="#0a0a0a" />
+  <script>(function(){try{if(localStorage.getItem('cratecheck_theme_v1')==='light'){document.documentElement.dataset.theme='light';var m=document.getElementById('metaThemeColor');if(m)m.content='#f5f5f5';}}catch(e){}})();</script>
   <title>Privacy Policy — Soft Spot</title>
-  <link rel="icon" type="image/png" href="logo-120x120.png" />
-  <link rel="apple-touch-icon" href="logo-350x350.png" />
-  <link rel="stylesheet" href="style.css?v=2.4.1" />
+  <link rel="icon" type="image/svg+xml" href="logo/favicon.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="logo/favicon-32.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="logo/apple-touch-icon.png" />
+  <link rel="stylesheet" href="src/style.css?v=2.5.0" />
   <style>
     .legal-main { max-width: 720px; margin: 0 auto; padding: 18px 14px 48px; }
     .legal-card { background: var(--card); padding: 18px; margin-bottom: 12px; border-radius: 0px; }
-    .legal-card h1 { margin: 0 0 6px; font-size: 1.25rem; font-weight: 900; letter-spacing: 0.02em; text-transform: uppercase; }
-    .legal-card h2 { margin: 0 0 8px; font-size: 0.94rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--accent); }
-    .legal-card p, .legal-card li { color: #d4d4d4; font-size: 0.86rem; line-height: 1.56; }
+    .legal-card h1 { margin: 0 0 6px; font-size: 1.25rem; font-weight: 900; letter-spacing: 0.02em; text-transform: uppercase; color: var(--text); }
+    .legal-card h2 { margin: 0 0 8px; font-size: 0.94rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--accent-text); }
+    .legal-card p, .legal-card li { color: var(--text-body); font-size: 0.86rem; line-height: 1.56; }
     .legal-card ul, .legal-card ol { margin: 6px 0 0; padding-left: 18px; }
     .legal-card li { margin-bottom: 5px; }
-    .legal-card code { background: var(--card-2); color: var(--accent); padding: 2px 6px; font-size: 0.78rem; border-radius: 0px; }
-    .legal-card a { color: var(--accent); font-weight: 700; }
+    .legal-card code { background: var(--card-2); color: var(--accent-text); padding: 2px 6px; font-size: 0.78rem; border-radius: 0px; }
+    .legal-card a { color: var(--accent-text); font-weight: 700; }
     .legal-meta { font-size: 0.76rem; color: var(--muted); font-variant-numeric: tabular-nums; margin-bottom: 12px; }
     .legal-callout { background: var(--well); padding: 12px 14px; box-shadow: inset 3px 0 0 var(--green); margin-top: 10px; font-size: 0.84rem; color: var(--text); }
     .legal-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; padding: 14px; background: var(--card); font-size: 0.8rem; color: var(--muted); }
@@ -26,7 +28,7 @@
 <body>
 
 <header>
-  <div class="brand"><img class="brand-logo" src="logo-120x120.png" alt="Soft Spot" onerror="this.style.display='none'" /> Soft Spot <span class="ver-tag">v2.4.1</span></div>
+  <div class="brand"><img class="brand-logo" src="logo/logo.svg" alt="Soft Spot" /> <span class="ver-tag">v2.5.0</span></div>
   <div class="status-pills">
     <a class="pill" href="./index.html" style="text-decoration:none;">← Back to App</a>
     <a class="pill" href="./terms.html" style="text-decoration:none;">Terms</a>
@@ -36,20 +38,21 @@
 <main class="legal-main">
   <div class="legal-card">
     <h1>Privacy Policy</h1>
-    <div class="legal-meta">Effective Date: 2026-11-29 · softspot.k1s.co · Version 2.4.1</div>
+    <div class="legal-meta">Effective Date: 2026-11-29 · softspot.k1s.co · Version 2.5.0</div>
     <p>
       Soft Spot is a <strong>100% client-side, zero-backend Progressive Web App (PWA)</strong> for scanning, verifying, grading, pricing, and cataloging physical media. We operate no backend server, no cloud database, no user accounts, no advertising SDKs, and no behavioral analytics.
     </p>
     <div class="legal-callout">
-      <strong>Short version:</strong> Your photos, Stash, grades, Taste Profile, and API keys live strictly in your own browser storage and, if you choose to connect Google Drive, inside your own private Google Drive sandbox folder.
+      <strong>Short version:</strong> Your photos, Stash, grades, Taste Profile, imported music CSVs, and API keys live strictly in your own browser storage and, if you choose to connect Google Drive, inside your own private Google Drive sandbox folder.
     </div>
   </div>
 
   <div class="legal-card">
     <h2>1. Data Stored Locally on Your Device</h2>
     <ul>
-      <li><strong>IndexedDB (<code>CrateCheckDB</code>):</strong> Stores your Stash records, item photos and cropped spines, Taste Profile &amp; Soft Spots, Discogs collection mirror, Spotify local library index/checkpoints, and Drive sync outbox directly inside your browser.</li>
-      <li><strong>Local Storage (<code>cratecheck_*</code>):</strong> Stores your app preferences, Gemini API key, Discogs Personal Access Token, optional Spotify Client ID/PKCE tokens, and active Google Drive OAuth session token.</li>
+      <li><strong>IndexedDB (<code>CrateCheckDB</code>):</strong> Stores your Stash records, item photos and cropped spines, unified Taste Profile, Discogs collection mirror, local music library index (from optional Spotify sync or local CSV/TSV file imports), and Drive sync outbox directly inside your browser.</li>
+      <li><strong>Local Storage (<code>cratecheck_*</code>):</strong> Stores your app preferences (including Dark/Light theme), Gemini API key &amp; daily usage counter, Discogs Personal Access Token, optional Spotify Client ID/PKCE tokens, and active Google Drive OAuth session token.</li>
+      <li><strong>Universal CSV / TSV Imports:</strong> When you import playlists or library exports from Tidal, Apple Music, YouTube Music, Deezer, or Spotify (Exportify, TuneMyMusic, Soundiiz, or Google Takeout), files are parsed <strong>100% locally in your browser</strong> and never uploaded to any Soft Spot server.</li>
     </ul>
   </div>
 
@@ -69,7 +72,7 @@
     <h2>3. Third-Party APIs You Connect Directly</h2>
     <p>Because Soft Spot runs entirely in your browser, all external API requests travel directly from your device to the services you configure:</p>
     <ul>
-      <li><strong>Google Gemini API:</strong> Receives photos and metadata prompts you scan/grade using your own Gemini API key.</li>
+      <li><strong>Google Gemini API:</strong> Receives photos and metadata prompts you scan/grade/expand using your own Gemini API key.</li>
       <li><strong>Discogs API:</strong> Receives search queries, catalog lookups, and collection updates you trigger using your own Personal Access Token.</li>
       <li><strong>Spotify Web API (Optional):</strong> Contacted <strong>only</strong> when you explicitly tap Sync Liked Songs, Sync Full Library, or Resume in Settings using your own Spotify Client ID (PKCE OAuth). Normal scanning, inspecting, and audio previews never contact the Spotify API.</li>
       <li><strong>iTunes Search API &amp; Deezer JSONP:</strong> Used keyless to look up 30-second audio highlight clips and platform links.</li>
@@ -94,9 +97,9 @@
   </div>
 
   <div class="legal-footer">
-    <span>Soft Spot v2.4.1 · Zero-Backend PWA</span>
+    <span>Soft Spot v2.5.0 · Zero-Backend PWA</span>
     <div class="inline-actions" style="gap:10px;">
-      <a href="./terms.html" style="color:var(--accent); font-weight:700; text-decoration:none;">Terms of Service</a>
+      <a href="./terms.html" style="color:var(--accent-text); font-weight:700; text-decoration:none;">Terms of Service</a>
       <a href="./index.html" style="color:var(--text); font-weight:800; text-decoration:none;">← Return to Soft Spot</a>
     </div>
   </div>

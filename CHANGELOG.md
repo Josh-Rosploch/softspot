@@ -1,23 +1,24 @@
-# Changelog — Soft Spot v2.4.1
+# Soft Spot — Changelog
 
-## v2.4.1 (2026-11-29)
+## v2.5.0 (2026-11-29)
 
-### 1. Legal Contact & Domain Metadata (`privacy.html`, `terms.html`)
-- Replaced `YOUR_CONTACT_EMAIL` placeholders in [`privacy.html`](./privacy.html) and [`terms.html`](./terms.html) with clickable [`josh.rosploch@gmail.com`](mailto:josh.rosploch@gmail.com) mailto links.
-- Added `softspot.k1s.co` and `Version 2.4.1` to the `.legal-meta` subtitle line of both legal pages.
+### Folder Structure & Official Branding
+- **Clean Root & `src/` + `logo/` Layout:** Moved `style.css`, `apis.js`, and `app.js` into `./src/`, synced all 8 official logo assets into `./logo/`, and removed legacy mock `logo-120x120.png` / `logo-350x350.png` files while keeping `index.html`, `sw.js`, `privacy.html`, `terms.html`, `DESIGN.md`, `README.md`, and `CHANGELOG.md` at root.
+- **Logo-Only Header & Adaptive Favicon:** Replaced the duplicate header brand text across `index.html`, `privacy.html`, and `terms.html` with `logo/logo.svg` + `v2.5.0` badge (CSS-inverted in Dark Mode, native black in Light Mode). Injected `prefers-color-scheme: dark` SVG styling into `logo/favicon.svg` and registered official PNG icons (`icon-192.png`, `icon-512.png`, `icon-512-maskable.png`) in the PWA manifest and Service Worker.
 
-### 2. Soft Spot Logo Wiring (`index.html`, `privacy.html`, `terms.html`, `style.css`, `app.js`, `sw.js`)
-- Wired `logo-120x120.png` (favicon + `28x28` sharp header `.brand-logo`) and `logo-350x350.png` (`apple-touch-icon` + `88x88` centered Welcome hero `.ob-hero-logo`) across all pages with graceful `onerror` hiding if absent.
-- Updated `injectManifest()` in `app.js` to register absolute PNG URLs for `logo-120x120.png` (`120x120`) and `logo-350x350.png` (`350x350`) as primary PWA icons while keeping the inline SVG as a fallback.
-- Updated `sw.js` (`SHELL_VERSION = '2.4.1'`) to handle `/logo-120x120.png` and `/logo-350x350.png` in `isShellRequest` and cache them individually with `.catch(() => {})` on install so missing assets never fail installation.
+### Monochrome Light Mode
+- **Pure Achromatic Light Palette:** Added a Dark / Light Mode switch in Settings (`Appearance`) plus a subtle header quick-toggle (`☀️`/`🌙`), backed by `cratecheck_theme_v1` and synced via `CC.cfg.theme`.
+- **Anti-Flash Boot & Contrast Tokens:** Added an inline anti-flash `<script>` in `<head>` across all HTML pages, WCAG-AA semantic text tokens (`--text-body`, `--accent-text`, `--green-text`, `--yellow-text`, `--purple-text`, etc.), and kept camera viewfinder, lightbox, and crop overlays dark in both themes.
 
-### 3. Settings #4 Reordered for Zero-Scroll Credential Setup (`index.html`)
-- Reordered **Settings → 4. Music Services & Taste Profile** (`#accMusic`) to match Settings #2 and #3: **Spotify Connection & Client ID** `.sub-panel` at the top (with `#cfgSpotifyClientId` + **`Save Client ID`** immediately above Redirect URI and Sync controls), **Taste Profile & Soft Spots** in the middle, and **Mini-Player "Open In" Platforms** at the bottom.
+### Zero Unprompted Google Popups
+- **Strict User-Triggered OAuth Only:** Removed all automatic background `trySilentGoogleRefresh()` calls on boot, tab focus/visibility, and inside non-interactive `gdriveFetch` / `syncNowWithGoogleDrive`. Active sessions still persist across reloads in `localStorage`; when expired, the header `☁️ Reconnect` pill waits cleanly for a manual click.
 
-### 4. Bug Fixes (`apis.js`, `app.js`, `sw.js`)
-- **`CC.isLiveRelease` Studio-Album False Positives (`apis.js`):** Replaced the overly broad `/\bLive\b/` notes match (which falsely flagged studio albums mentioning `"Live Wire"`, `"Live Nation"`, or `"Live Oak Studios"`) with targeted `/^Format:[^\n]*\bLive\b/mi` and explicit live-recording phrase checks while keeping album-title, format-description, and `>= 50%` `(Live)` tracklist checks intact.
-- **Offline Service Worker Routing for Legal Pages (`sw.js`):** Matched `req`, `./privacy.html`, and `./terms.html` before falling back to `./index.html` during offline/5xx navigations, and cached online `privacy.html` / `terms.html` responses under their own keys instead of overwriting `./index.html`.
-- **Multi-Copy Durable Discogs `ledgerKey` Idempotency (`app.js`):** Stamped a stable per-inspect `_saveAttemptId` in `inspectCandidate` / `inspectUnlistedItem` and used `rel:<id>:attempt:<attemptId>` in `saveCurrentItem` so retrying after an IndexedDB failure reuses the exact same durable ledger entry without creating duplicate Discogs copies, while each new scan still creates Copy #2/#3 cleanly.
-- **CRDT Extra-Photo Key Parity (`apis.js`):** Kept `extra_added` and `extra_tombstones` keys consistently normalized to deterministic `fp_<16hex>` fingerprints during `dehydrateRecord` (retaining backward-compatible `gdrive:` -> `fp_` translation in `hydrateExtraMetaMapFromCache` for `v2.4.0` Drive batches).
-- **Safe Button-State Restoration (`app.js`):** Added optional `onDone` callback to `runButtonGuarded()` and wired `updateStageUI` (`runFullScan`) and `updateCloudUI` (`googleConnectAndLoad`, `syncGoogleDriveNow`) so buttons always reflect live state instead of restoring stale `prevDisabled`.
-- **Verified `cfg.secretsDirty` Coverage (`app.js`):** Confirmed `saveSettings` sets `cfg.secretsDirty = true` whenever `#cfgGoogleSyncSecrets` is toggled ON or any `SECRET_KEYS` credential changes.
+### Guided Setup & Smarter Header Status Pills
+- **Top-of-Settings Setup Banner & Field Guidance:** Added `#settingsSetupBanner` while Gemini or Discogs setup is incomplete, plus `guideUserToSetting('gemini' | 'discogs' | 'taste')` which auto-opens the right accordion, scrolls to and focuses the field, and plays a `.pulse-highlight` ring.
+- **Onboarding Wizard Fixes & Walkthroughs:** Fixed the re-run setup gate bug so already-configured Gemini and Discogs keys pre-verify cleanly unless edited; split Step 1 into scannable sub-cards; added exact click-by-click walkthroughs (external link last) for Google AI Studio (Step 2) and Discogs Developers (Step 3), mirrored concisely in Settings #2/#3.
+- **Gemini Daily Usage & Cost Tracker + Discogs Status Pill:** `#ratePill` now displays `Discogs: Off` (`warn`) when no token is saved and opens Discogs Settings on click. Added Pacific-time (`America/Los_Angeles`) daily tracking of Gemini requests, input/output/thought tokens, and per-model USD cost estimates (`cratecheck_gemini_usage_v1`), displayed live in `#aiPill` (`Gemini: X/500` in Free Tier or `Gemini: X · ~$0.02` in Paid Tier) and in Settings #2 with a `Reset Counter` button.
+
+### Unified Taste Profile & Universal Multi-Service CSV/TSV Importer
+- **Single Unified Taste Profile + Zero-Data-Loss Migration:** Removed the separate `#cfgSoftSpots` / `#obSoftSpots` boxes and unified everything into **Your Taste Profile**, with automatic `migrateLegacySoftSpots()` on boot, Drive pull, and JSON restore so existing notes are preserved.
+- **`✨ Expand with AI`:** Added one-tap AI Taste Profile expansion in Settings #4 and Onboarding Step 4 to turn brief casual notes into a structured ~250-word profile.
+- **Universal Multi-Service CSV / TSV Import & Merge:** Replaced the Spotify-only Exportify importer with `importMusicLibraryCSVs()` supporting multi-file `.csv` / `.tsv` / `.txt` additive merges from Tidal, Apple Music, YouTube Music, Deezer, and Spotify Free (TuneMyMusic, Soundiiz, Exportify, Google Takeout), smart header auto-detection, YouTube `"Artist - Track"` splitting, **`🗑️ Clear Library`** (preserving written Taste Profile), and an inclusive 3-choice Onboarding Step 4.
