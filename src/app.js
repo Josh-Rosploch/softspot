@@ -1,4 +1,4 @@
-/* softspot-shell: 2.6.0 */
+/* softspot-shell: 2.6.1 */
 (() => {
   'use strict';
   const CC = window.CC;
@@ -39,7 +39,7 @@
   const STASH_SORT_KEY = 'cratecheck_stash_sort_v1';
   const ONBOARDING_DONE_KEY = 'cratecheck_onboarding_done_v1';
   const THEME_KEY = 'cratecheck_theme_v1';
-  const TASTE_CACHE_VER = 'v260';
+  const TASTE_CACHE_VER = 'v261';
   const RAW_EXT_RX = /\.(arw|dng|cr2|cr3|nef|nrw|orf|raf|rw2|pef|srw|raw)$/i;
   const RAW_MIME_RX = /(raw|x-sony-arw|x-canon-cr2|x-nikon-nef|x-adobe-dng)/i;
   const MAX_PHOTO_BYTES = 24 * 1024 * 1024;
@@ -374,7 +374,7 @@
   function renderPhotoImgOrPlaceholder(src, cls = '', extraAttrs = '') {
     const s = String(src || '').trim();
     if (isUnresolvedDriveRef(s)) {
-      return `<div class="photo-unresolved-ph ${cls}" title="Photo stored on Google Drive — tap Sync with Cloud to download"><span>☁️</span><span>Sync Drive</span></div>`;
+      return `<div class="photo-unresolved-ph ${cls}" title="Photo stored in Google Cloud Sync — tap Sync with Cloud to download"><span>☁️</span><span>Sync Cloud</span></div>`;
     }
     return `<img ${cls ? `class="${cls}" ` : ''}src="${esc(s)}" ${extraAttrs} />`;
   }
@@ -472,14 +472,68 @@
     return String(Math.round(val));
   }
 
-  function updateAiPillUI() {
+  function updateAiPillUI(count = CC.getGeminiRateCount()) {
     const hAi = document.getElementById('aiPill');
     const aiOk = CC.isAiReady();
-    if (hAi) {
-      hAi.textContent = aiOk ? 'Gemini: On' : 'Gemini: Off';
-      hAi.className = 'pill ' + (aiOk ? 'ok' : 'warn');
+    if (!hAi) return;
+    if (!aiOk) {
+      hAi.textContent = 'Gemini API: Off';
+      hAi.className = 'pill warn';
+      hAi.title = 'Add your Gemini API Key in Settings #2';
+      return;
+    }
+    const n = Number(count) || 0;
+    if (cfg.geminiPaidTier) {
+      hAi.textContent = `Gemini API ${n}/m`;
+      hAi.className = 'pill ok';
+      hAi.title = `Gemini Paid Tier (${cfg.geminiModel}) · ${n} request(s) in the last 60s`;
+    } else {
+      hAi.textContent = `Gemini API ${n}/15`;
+      hAi.className = 'pill ' + (n >= 14 ? 'err' : n >= 11 ? 'warn' : 'ok');
+      hAi.title = `Gemini Free Tier (${cfg.geminiModel}) · ${n}/15 requests in the last 60s`;
     }
   }
+
+  window.pasteIntoField = async (inputId, onAfterPaste) => {
+    const el = document.getElementById(inputId);
+    if (!el) return;
+    try {
+      if (!navigator.clipboard?.readText) throw new Error('Clipboard API unavailable');
+      const txt = (await navigator.clipboard.readText() || '').trim();
+      if (!txt) {
+        toast('Clipboard is empty', 2200);
+        return;
+      }
+      el.value = txt;
+      try { el.focus({ preventScroll: true }); } catch (_) {}
+      if (typeof onAfterPaste === 'function') onAfterPaste();
+      toast('📋 Pasted!', 1600);
+    } catch (_) {
+      try { el.focus({ preventScroll: true }); } catch (__) {}
+      toast('Clipboard blocked — long-press or Ctrl+V to paste', 3200);
+    }
+  };
+
+  function updateThresholdCurrencyLabel() {
+    const code = CC.getDisplayCurrency();
+    const sym = CC.getCurrencySymbol(code);
+    const lbl = document.getElementById('cfgThresholdLabel');
+    if (lbl) lbl.textContent = `High-Value Alert (${code} ${sym})`;
+  }
+
+  window.onDisplayCurrencyChange = (code) => {
+    cfg.displayCurrency = CC.CURRENCY_SYMBOLS[String(code || '').toUpperCase()] ? String(code).toUpperCase() : 'USD';
+    updateThresholdCurrencyLabel();
+    saveSettings(true, 'discogs');
+    if (currentView === 'stash') renderStash();
+    if (activeStashItem?.id && !document.getElementById('stashDetailModal')?.classList.contains('hidden')) {
+      openStashDetail(activeStashItem.id, true);
+    }
+    if (currentInspected && !document.getElementById('inspectorCard')?.classList.contains('hidden')) {
+      renderInspector();
+    }
+    toast(`Currency set to ${cfg.displayCurrency} (${CC.getCurrencySymbol(cfg.displayCurrency)})`, 1800);
+  };
 
   window.guideUserToSetting = (which = 'gemini') => {
     const map = {
@@ -511,14 +565,16 @@
     const pill = document.getElementById('ratePill');
     if (!pill) return;
     if (!cfg.discogsToken?.trim()) {
-      pill.textContent = 'Discogs: Off';
+      pill.textContent = 'Discogs API: Off';
       pill.className = 'pill warn';
+      pill.title = 'Add your Discogs Personal Access Token in Settings #3';
       return;
     }
-    pill.textContent = `API ${count}/58`;
+    pill.textContent = `Discogs API ${count}/58`;
     pill.className = 'pill ' + (count >= 52 ? 'err' : count >= 40 ? 'warn' : 'ok');
+    pill.title = `Discogs API · ${count}/58 requests in the last 60s`;
   }
-  setInterval(() => updateRatePill(), 3000);
+  setInterval(() => { updateRatePill(); updateAiPillUI(); }, 3000);
 
   function playChime() {
     try {
@@ -756,8 +812,8 @@
     if (btn) { btn.disabled = true; btn.textContent = '🗑️ Delete Everything'; }
     if (scopeEl) {
       scopeEl.textContent = CC.isGoogleSignedIn()
-        ? `ALL private Soft Spot files in Google Drive appDataFolder (${cfg.googleEmail || cfg.googleBoundEmail || 'connected account'})`
-        : 'Google Drive sync data (not currently signed in — sign in first if you also want to erase cloud files)';
+        ? `ALL private Soft Spot files in Google Cloud Sync (private drive.appdata for ${cfg.googleEmail || cfg.googleBoundEmail || 'connected account'})`
+        : 'Google Cloud Sync data (not currently signed in — sign in first if you also want to erase cloud files)';
     }
     document.getElementById('wipeAllModal')?.classList.remove('hidden');
   };
@@ -2821,34 +2877,93 @@ Return ONLY valid JSON:
     let anyRoleDetected = false;
 
     try {
+      // Batch ALL uncropped photos into ONE single multi-image Gemini call (1 API call instead of N!)
+      setStatus(`✂️ Auto-identifying & framing ${targets.length} photo${targets.length === 1 ? '' : 's'}...`, true, { cancellable: true });
+      const prepared = [];
       for (let t = 0; t < targets.length; t++) {
         if (batchAutoCropCancelled || myStageSeq !== stageSeq) break;
         const entry = targets[t];
         const p = entry.photo;
-        if (!p || p.autoCropped) continue;
-        setStatus(`✂️ Auto-identifying & framing photo ${t + 1}/${targets.length}...`, true, { cancellable: true });
+        if (!p || p.autoCropped || !stagedPhotos.includes(p)) continue;
         const srcUrl = p.origDataUrl || (p.apiB64 ? `data:image/jpeg;base64,${p.apiB64}` : p.saveWebp);
-        const res = await autoCropImageWithGemini(srcUrl, 'auto');
-        if (batchAutoCropCancelled || myStageSeq !== stageSeq) break;
-        if (!stagedPhotos.includes(p)) continue;
+        const b64 = await renderDataUrlToCompactJpegB64(srcUrl, 1280, 0.84);
+        if (!b64) { errorCount++; continue; }
+        prepared.push({ entry, photo: p, srcUrl, b64 });
+      }
+      if (!prepared.length || batchAutoCropCancelled || myStageSeq !== stageSeq) return 0;
 
-        if (res.error) {
-          errorCount++;
-          continue;
+      const batchPrompt = `Inspect these ${prepared.length} photo(s) of physical music media (cassette, CD, vinyl, VHS, 8-track, etc.) labeled [Photo 0] through [Photo ${prepared.length - 1}].
+For EACH photo index 0..${prepared.length - 1}:
+1. Identify the photo's "role" from what is visually shown (do NOT assume any order):
+   - "front": front cover artwork, front of case/jacket, or Side A with front cover
+   - "back": back cover tracklist/barcode, back of case/jacket, or Side B
+   - "spine": close-up focused on the narrow side edge/spine ONLY
+   - "label_a": close-up of a Vinyl center label Side A / Side 1
+   - "label_b": close-up of a Vinyl center label Side B / Side 2
+   - "disc": close-up of a CD/DVD/MiniDisc disc face or bare cassette shell
+   - "extra": gatefold, inner sleeve, runout/matrix close-up, insert, lyric sheet, or defect detail
+2. ALWAYS return "box_2d": [ymin, xmin, ymax, xmax] on a 0-1000 scale tightly framing the physical media/case/sleeve/spine to remove dead table, background, and hand whitespace (even if already tightly framed — NEVER return null).
+3. If "role" is "spine", determine "spine_rotation" by checking which direction the TOPS of the printed letters face: top -> 0, bottom (upside-down) -> 180, left -> 90, right -> 270. Otherwise return 0.
+Return ONLY valid JSON:
+{
+  "items": [
+    { "index": 0, "role": "front" | "back" | "spine" | "label_a" | "label_b" | "disc" | "extra", "box_2d": [ymin, xmin, ymax, xmax], "spine_rotation": 0 | 90 | 180 | 270 }
+  ]
+}`;
+
+      const parts = [{ text: batchPrompt }];
+      prepared.forEach((item, idx) => {
+        parts.push({ text: `[Photo ${idx}]` });
+        parts.push({ inline_data: { mime_type: 'image/jpeg', data: item.b64 } });
+      });
+
+      const batchRes = await CC.callAI(parts, 'MEDIUM', { retryLabel: 'Batch Auto-Crop' });
+      if (batchAutoCropCancelled || myStageSeq !== stageSeq) return 0;
+
+      const allowedRoles = ['front', 'back', 'spine', 'label_a', 'label_b', 'disc', 'extra'];
+      const byIndex = new Map();
+      (Array.isArray(batchRes?.items) ? batchRes.items : []).forEach(it => {
+        const idx = Number(it?.index);
+        if (Number.isInteger(idx) && idx >= 0 && idx < prepared.length && !byIndex.has(idx)) {
+          byIndex.set(idx, it);
         }
+      });
 
-        if (res.role) {
-          p.detectedRole = res.role;
+      for (let idx = 0; idx < prepared.length; idx++) {
+        if (batchAutoCropCancelled || myStageSeq !== stageSeq) break;
+        const { entry, photo: p, srcUrl } = prepared[idx];
+        if (!stagedPhotos.includes(p) || p.autoCropped) continue;
+        const raw = byIndex.get(idx);
+        if (!raw) { errorCount++; continue; }
+
+        const rawRole = String(raw.role || '').trim().toLowerCase();
+        const detectedRole = allowedRoles.includes(rawRole) ? rawRole : null;
+        if (detectedRole) {
+          p.detectedRole = detectedRole;
           anyRoleDetected = true;
         }
-        const isSpine = (res.role || entry.slotKey) === 'spine';
-        const needsCrop = Boolean(res.box_2d && shouldApplyCropBox(res.box_2d));
+        const isSpine = (detectedRole || entry.slotKey) === 'spine';
+        const rawBox = Array.isArray(raw.box_2d) && raw.box_2d.length === 4 ? raw.box_2d.map(Number) : null;
+        const validBox = (rawBox && rawBox.every(Number.isFinite)) ? rawBox : null;
+        const minSpan = isSpine ? 25 : 120;
+        let cleanBox = null;
+        if (validBox) {
+          const isUnit = Math.max(...validBox) > 0 && Math.max(...validBox) <= 1.01;
+          let [y1, x1, y2, x2] = validBox.map(v => Math.max(0, Math.min(1000, isUnit ? v * 1000 : v)));
+          if (y1 > y2) [y1, y2] = [y2, y1];
+          if (x1 > x2) [x1, x2] = [x2, x1];
+          if ((x2 - x1) >= minSpan && (y2 - y1) >= minSpan) {
+            cleanBox = [Math.round(y1), Math.round(x1), Math.round(y2), Math.round(x2)];
+          }
+        }
+        const rotRaw = Number(raw.spine_rotation);
+        const rot = isSpine && [0, 90, 180, 270].includes(rotRaw) ? rotRaw : 0;
+        const needsCrop = Boolean(cleanBox && shouldApplyCropBox(cleanBox));
 
         if (isSpine) {
-          const rot = [0, 90, 180, 270].includes(Number(res.spine_rotation)) ? Number(res.spine_rotation) : 0;
           let thumbUrl = '';
-          if (res.box_2d && (needsCrop || rot !== 0)) {
-            thumbUrl = await cropImageByBox(srcUrl, res.box_2d, {
+          if (cleanBox && (needsCrop || rot !== 0)) {
+            thumbUrl = await cropImageByBox(srcUrl, cleanBox, {
               minBoxSpan: 25,
               padFrac: 0.025,
               maxLongEdge: spec.raw ? null : spec.spineMaxW,
@@ -2856,7 +2971,7 @@ Return ONLY valid JSON:
               rotationDeg: rot,
               quality: spec.quality
             }) || '';
-            p.cropBox = res.box_2d;
+            p.cropBox = cleanBox;
             p.rotationDeg = rot;
             p.spineRotation = rot;
           } else if (rot !== 0) {
@@ -2876,7 +2991,7 @@ Return ONLY valid JSON:
           p.spineCropped = true;
         } else {
           if (needsCrop) {
-            const cropped = await cropImageByBox(srcUrl, res.box_2d, {
+            const cropped = await cropImageByBox(srcUrl, cleanBox, {
               minBoxSpan: 120,
               padFrac: 0.025,
               maxLongEdge: spec.raw ? null : spec.maxEdge,
@@ -2887,7 +3002,7 @@ Return ONLY valid JSON:
             if (batchAutoCropCancelled || myStageSeq !== stageSeq) break;
             if (cropped) {
               p.saveWebp = cropped;
-              p.cropBox = res.box_2d;
+              p.cropBox = cleanBox;
               p.rotationDeg = 0;
               croppedCount++;
             }
@@ -2943,9 +3058,7 @@ Return ONLY valid JSON:
       try { history.replaceState({ view: currentView, modal: null }, ''); } catch (_) {}
     }
     if (modeNow === 'single' && hasSingleShots) {
-      if (cfg.autoCropPhotos && CC.isAiReady()) {
-        await autoCropStagedPhotosNow().catch(() => {});
-      }
+      // Zero double-pull: runFullScan() -> runVisionOCR() crops, rotates & assigns roles in the SAME single Gemini call!
       runFullScan();
     } else if (modeNow === 'pile' && hasPileShots) {
       applyLoadedPilePhotos(pilePhotos, true);
@@ -3697,7 +3810,7 @@ Return ONLY valid JSON:
     const platformDefs = [
       { cfgKey: 'showSpotify', key: 'spotify', icon: '🟢' },
       { cfgKey: 'showApple', key: 'apple', icon: '🍎' },
-      { cfgKey: 'showTidal', key: 'tidal', icon: '◼' },
+      { cfgKey: 'showTidal', key: 'tidal', icon: '🌊' },
       { cfgKey: 'showYoutubeMusic', key: 'youtubeMusic', icon: '🔴' },
       { cfgKey: 'showAmazonMusic', key: 'amazonMusic', icon: '🔷' },
       { cfgKey: 'showDeezer', key: 'deezer', icon: '💜' },
@@ -4899,6 +5012,13 @@ Return ONLY valid JSON:
 
     try {
       // Phase 1: Tight barcode & catalog # searches first (Smart Discogs Pool Narrowing)
+      const countFmtMatchesNow = () => {
+        if (!pool.size) return 0;
+        const scoredNow = filterAndSortSearchPool(pool, ctx);
+        return visualFmt
+          ? scoredNow.filter(it => candidateMatchesVisualFormat(it, visualFmt)).length
+          : scoredNow.length;
+      };
       if (barcode) {
         const bp = { type: 'release', barcode, per_page: 100 };
         if (format) bp.format = format;
@@ -4906,10 +5026,22 @@ Return ONLY valid JSON:
         if (pool.size === 0 && bp.format) add(await CC.discogsFetch('/database/search', { type: 'release', barcode, per_page: 100 }), 'barcode');
       }
       if (catno) {
+        const seenCatnos = new Set([norm(catno)]);
         add(await CC.discogsFetch('/database/search', { type: 'release', catno, format, per_page: 100 }), 'catno');
-        const variants = (currentExtracted?.cleaned_catalog_variants || []).filter(v => v && norm(v) !== norm(catno));
-        for (const v of variants) {
-          add(await CC.discogsFetch('/database/search', { type: 'release', catno: v, format, label, per_page: 100 }), 'variant');
+        // Skip variant sweeps whenever barcode or primary catno already returned >= 1 format-matching candidate; cap variants to 2
+        if (countFmtMatchesNow() === 0) {
+          const variants = [];
+          for (const v of (currentExtracted?.cleaned_catalog_variants || [])) {
+            const nv = norm(v);
+            if (!nv || seenCatnos.has(nv)) continue;
+            seenCatnos.add(nv);
+            variants.push(String(v).trim());
+            if (variants.length >= 2) break;
+          }
+          for (const v of variants) {
+            if (countFmtMatchesNow() >= 1) break;
+            add(await CC.discogsFetch('/database/search', { type: 'release', catno: v, format, label, per_page: 100 }), 'variant');
+          }
         }
       }
 
@@ -5763,9 +5895,15 @@ Return ONLY valid JSON:
       if (myRunId !== scanRunId || myInspectSeq !== inspectSeq) return;
 
       let suggestions = null;
-      if (cfg.fetchVgSuggestions) {
+      if (cfg.fetchVgSuggestions === true && !CC.isVgSuggestionsBlocked()) {
         try { suggestions = await CC.discogsFetch(`/marketplace/price_suggestions/${cand.id}`); }
-        catch (_) { suggestions = null; }
+        catch (vgErr) {
+          suggestions = null;
+          if ([401, 403, 404].includes(Number(vgErr?.status || 0))) {
+            CC.markVgSuggestionsBlocked();
+            toast('Discogs Seller Settings needed for VG+ suggestions — skipped for this session', 4200);
+          }
+        }
       }
 
       // Live Discogs Collection Duplicate Check (Exact pressing)
@@ -5802,8 +5940,8 @@ Return ONLY valid JSON:
       const have = release.community?.have ?? 0;
       const want = release.community?.want ?? 0;
 
-      // Currency-aware High-Value threshold (compares approximate USD value against USD threshold)
-      const isHighValue = estUsd !== null && estUsd >= Number(cfg.threshold || 20);
+      // Currency-aware High-Value threshold (compares in user's selected Display Currency)
+      const isHighValue = CC.isHighValueAmount(estPrice, estCurrency);
       const isScarce = statsOk && numForSale === 0 && (want >= 10 || (want > have && want >= 5));
 
       const otherPressingMatches = findOtherPressingMatches(release.id, masterId, artistName, albumTitle);
@@ -7920,69 +8058,134 @@ Expand this cleanly into these exact 4 numbered sections while staying 100% fait
     fetchPileItemPrice(r, pileRunId);
   };
 
+  const pilePriceInFlight = new Map();
+
+  function pileRowPriceKey(r) {
+    return `${norm(r?.artist || '')}|${norm(r?.title || '')}|${norm(r?.format || '')}`;
+  }
+
+  function copyPilePriceFields(src, dst) {
+    if (!src || !dst) return;
+    dst.roughId = src.roughId ?? null;
+    dst.roughHave = src.roughHave ?? 0;
+    dst.roughWant = src.roughWant ?? 0;
+    dst.roughForSale = src.roughForSale ?? null;
+    dst.roughAskVal = src.roughAskVal ?? null;
+    dst.roughAskCur = src.roughAskCur || 'USD';
+    dst.roughVgVal = src.roughVgVal ?? null;
+    dst.roughVgCur = src.roughVgCur || 'USD';
+    dst.roughVal = src.roughVal ?? null;
+    dst.roughCur = src.roughCur || 'USD';
+    dst.highVal = Boolean(src.highVal);
+    dst.priceStatus = src.priceStatus;
+  }
+
   async function fetchPileItemPrice(r, myPileRunId) {
     if (!r || !cfg.discogsToken) return;
     if (r.priceStatus === 'loading' || r.priceStatus === 'done' || r.priceStatus === 'none') return;
+
+    // Duplicate-row sharing: if an identical (artist, title, format) in this pile already fetched price, reuse it (0 API calls!)
+    const rowKey = pileRowPriceKey(r);
+    if (rowKey !== '||') {
+      const existingDone = pileResults.find(other =>
+        other !== r &&
+        (other.priceStatus === 'done' || other.priceStatus === 'none') &&
+        pileRowPriceKey(other) === rowKey
+      );
+      if (existingDone) {
+        copyPilePriceFields(existingDone, r);
+        renderPileUI();
+        updatePilePriceBtn();
+        return;
+      }
+      const inFlightKey = `${myPileRunId}:${rowKey}`;
+      if (pilePriceInFlight.has(inFlightKey)) {
+        r.priceStatus = 'loading';
+        renderPileUI();
+        updatePilePriceBtn();
+        const sharedSrc = await pilePriceInFlight.get(inFlightKey).catch(() => null);
+        if (myPileRunId !== pileRunId) return;
+        if (sharedSrc && (sharedSrc.priceStatus === 'done' || sharedSrc.priceStatus === 'none')) {
+          copyPilePriceFields(sharedSrc, r);
+        } else {
+          r.priceStatus = 'error';
+        }
+        renderPileUI();
+        updatePilePriceBtn();
+        return;
+      }
+    }
 
     r.priceStatus = 'loading';
     renderPileUI();
     updatePilePriceBtn();
 
-    try {
-      const q = `${r.artist || ''} ${r.title || ''}`.trim();
-      const searchParams = { type: 'release', q, per_page: 25 };
-      if (r.format) searchParams.format = r.format;
-      const sr = await CC.discogsFetch('/database/search', searchParams);
-      if (myPileRunId !== pileRunId) return;
+    const inFlightKey = rowKey !== '||' ? `${myPileRunId}:${rowKey}` : '';
+    const work = (async () => {
+      try {
+        const q = `${r.artist || ''} ${r.title || ''}`.trim();
+        const searchParams = { type: 'release', q, per_page: 25 };
+        if (r.format) searchParams.format = r.format;
+        const sr = await CC.discogsFetch('/database/search', searchParams);
+        if (myPileRunId !== pileRunId) return null;
 
-      const results = sr.results || [];
-      const prefCountry = norm(cfg.homeCountry || '');
-      const top = results.slice().sort((a, b) => {
-        const aHome = prefCountry && norm(a.country || '') === prefCountry ? 1 : 0;
-        const bHome = prefCountry && norm(b.country || '') === prefCountry ? 1 : 0;
-        if (bHome !== aHome) return bHome - aHome;
-        return (b.community?.have || 0) - (a.community?.have || 0);
-      })[0];
+        const results = sr.results || [];
+        const prefCountry = norm(cfg.homeCountry || '');
+        const top = results.slice().sort((a, b) => {
+          const aHome = prefCountry && norm(a.country || '') === prefCountry ? 1 : 0;
+          const bHome = prefCountry && norm(b.country || '') === prefCountry ? 1 : 0;
+          if (bHome !== aHome) return bHome - aHome;
+          return (b.community?.have || 0) - (a.community?.have || 0);
+        })[0];
 
-      if (!top) {
-        r.priceStatus = 'none';
-        renderPileUI();
-        updatePilePriceBtn();
-        return;
-      }
-
-      r.roughId = top.id;
-      r.roughHave = top.community?.have || 0;
-      r.roughWant = top.community?.want || 0;
-
-      // Do NOT swallow /marketplace/stats errors into {} — surface real network/HTTP failures honestly!
-      const st = await CC.discogsFetch(`/marketplace/stats/${top.id}`);
-      if (myPileRunId !== pileRunId) return;
-      r.roughForSale = st?.num_for_sale ?? 0;
-      r.roughAskVal = st?.lowest_price?.value ?? null;
-      r.roughAskCur = st?.lowest_price?.currency || 'USD';
-
-      if (cfg.fetchVgSuggestions) {
-        const sug = await CC.discogsFetch(`/marketplace/price_suggestions/${top.id}`).catch(() => null);
-        if (myPileRunId !== pileRunId) return;
-        const vg = sug?.['Very Good Plus (VG+)'];
-        if (vg && vg.value !== undefined && vg.value !== null) {
-          r.roughVgVal = vg.value;
-          r.roughVgCur = vg.currency || r.roughAskCur || 'USD';
+        if (!top) {
+          r.priceStatus = 'none';
+          return r;
         }
-      }
 
-      r.roughVal = r.roughVgVal ?? r.roughAskVal;
-      r.roughCur = r.roughVgVal !== null ? r.roughVgCur : r.roughAskCur;
-      const usdApprox = toApproxUsd(r.roughVal, r.roughCur);
-      r.highVal = usdApprox !== null && usdApprox >= Number(cfg.threshold || 20);
-      r.priceStatus = 'done';
-    } catch (_) {
-      if (myPileRunId !== pileRunId) return;
-      r.priceStatus = 'error';
+        r.roughId = top.id;
+        r.roughHave = top.community?.have || 0;
+        r.roughWant = top.community?.want || 0;
+
+        // Lean Pile Sweep: skip /marketplace/price_suggestions (cached /marketplace/stats only = 2 calls max per unique row!)
+        const st = await CC.discogsFetch(`/marketplace/stats/${top.id}`);
+        if (myPileRunId !== pileRunId) return null;
+        r.roughForSale = st?.num_for_sale ?? 0;
+        r.roughAskVal = st?.lowest_price?.value ?? null;
+        r.roughAskCur = st?.lowest_price?.currency || 'USD';
+        r.roughVgVal = null;
+        r.roughVgCur = r.roughAskCur;
+
+        r.roughVal = r.roughAskVal;
+        r.roughCur = r.roughAskCur;
+        r.highVal = CC.isHighValueAmount(r.roughVal, r.roughCur);
+        r.priceStatus = 'done';
+        return r;
+      } catch (_) {
+        if (myPileRunId !== pileRunId) return null;
+        r.priceStatus = 'error';
+        return r;
+      }
+    })();
+
+    if (inFlightKey) pilePriceInFlight.set(inFlightKey, work);
+    try {
+      await work;
+    } finally {
+      if (inFlightKey && pilePriceInFlight.get(inFlightKey) === work) {
+        pilePriceInFlight.delete(inFlightKey);
+      }
     }
 
     if (myPileRunId === pileRunId) {
+      // Also propagate to any duplicate idle rows with the same (artist, title, format) right away
+      if (rowKey !== '||' && (r.priceStatus === 'done' || r.priceStatus === 'none')) {
+        pileResults.forEach(other => {
+          if (other !== r && other.priceStatus === 'idle' && pileRowPriceKey(other) === rowKey) {
+            copyPilePriceFields(r, other);
+          }
+        });
+      }
       renderPileUI();
       updatePilePriceBtn();
     }
@@ -8570,10 +8773,12 @@ Return ONLY valid JSON:
         break;
       }
     }
+    let reusableRemote = null;
     if (postingMatch) {
       const existing = postingMatch.op;
       setStatus(`Checking Discogs to avoid duplicate copy of #${releaseId}...`, true);
       const remoteNow = await CC.findDiscogsInstances(releaseId, { throwOnError: true });
+      reusableRemote = remoteNow;
       const prevIds = new Set((existing.preExistingInstanceIds || []).map(Number));
       const allNew = remoteNow.filter(r => !prevIds.has(Number(r.instance_id)));
       const expectedFolder = String(existing.folderId || defaultFolderId || '1');
@@ -8598,8 +8803,8 @@ Return ONLY valid JSON:
       }
     }
 
-    // Case 3: Fresh durable POST — snapshot existing instances & persist intent BEFORE calling POST
-    const preRemote = await CC.findDiscogsInstances(releaseId, { throwOnError: true });
+    // Case 3: Fresh durable POST — reuse remoteNow if already fetched above (no back-to-back duplicate GET!)
+    const preRemote = reusableRemote || await CC.findDiscogsInstances(releaseId, { throwOnError: true });
     const preExistingInstanceIds = preRemote.map(r => Number(r.instance_id)).filter(Boolean);
     const folderId = defaultFolderId || '1';
     const op = {
@@ -8858,10 +9063,20 @@ Return ONLY valid JSON:
             synced = true;
             pendingDiscogsSync = false;
           } else {
+            // 0. If Auto-Match by Format is active and no matching folder exists yet, auto-create it on Discogs!
+            let targetFolderId = snap.defaultFolderId;
+            if (cfg.discogsFolderId === 'auto') {
+              const ensured = await CC.ensureDiscogsFormatFolder(snap.inspected.format || '');
+              targetFolderId = ensured.folderId || targetFolderId;
+              if (ensured.created) {
+                populateFolders();
+                toast(`📁 Created Discogs folder "${ensured.folderName}"`, 3000);
+              }
+            }
             // 1. Durable Add-First with unified cross-path ledger + folder-safe reconciliation
             // When adding a new copy (not editing), pass only ledgerKey so Copy #2/#3 always POSTs a brand new Discogs instance!
             const altLedgerKeys = isEditing && relKey ? [relKey] : [];
-            const added = await ensureDiscogsInstanceDurable(ledgerKey, snap.inspected.discogs_id, snap.defaultFolderId, altLedgerKeys);
+            const added = await ensureDiscogsInstanceDurable(ledgerKey, snap.inspected.discogs_id, targetFolderId, altLedgerKeys);
             folderId = added.folderId;
             instanceId = added.instanceId;
             verifiedOnDiscogsNow = true;
@@ -9529,7 +9744,10 @@ Return ONLY valid JSON:
       const u = getItemApproxUsd(it);
       return s + (u !== null ? u : 0);
     }, 0);
-    document.getElementById('stashStats').textContent = `${filtered.length} items · ~$${Math.round(totalValUsd)}`;
+    const dispCur = CC.getDisplayCurrency();
+    const dispTotal = CC.convertCurrency(totalValUsd, 'USD', dispCur);
+    const dispSym = CC.getCurrencySymbol(dispCur);
+    document.getElementById('stashStats').textContent = `${filtered.length} items · ~${dispSym}${Math.round(dispTotal ?? totalValUsd)}`;
 
     const list = document.getElementById('stashList');
     if (!filtered.length) {
@@ -9537,10 +9755,10 @@ Return ONLY valid JSON:
       const hasDriveCfg = Boolean(CC.isGoogleSignedIn() || cfg.googleBoundEmail || cfg.googleEmail || cfg.googleLastSyncAt || cfg.googleLastLoadAt);
       const emptyAction = hasDriveCfg
         ? `<button type="button" class="btn btn-green btn-sm" style="margin-top:8px;" onclick="syncStashWithCloudUI()">☁️ Sync with Cloud</button>`
-        : `<button type="button" class="btn btn-secondary btn-sm" style="margin-top:8px;" onclick="switchView('settings')">⚙️ Connect Google Drive or Discogs</button>`;
+        : `<button type="button" class="btn btn-secondary btn-sm" style="margin-top:8px;" onclick="switchView('settings')">⚙️ Connect Google Cloud or Discogs</button>`;
       const emptyMsg = activeDiscogsFolderFilter !== null
         ? `No copies in folder "${esc(getFolderNameById(activeDiscogsFolderFilter))}" yet.`
-        : (stashCache.length ? 'No matching items in this filter.' : 'Your Stash is empty. Scan an item, sync Google Drive, or pull your Discogs collection in Settings.');
+        : (stashCache.length ? 'No matching items in this filter.' : 'Your Stash is empty. Scan an item, connect Google Cloud Sync, or pull your Discogs collection in Settings.');
       list.innerHTML = `<div class="card"><p>${emptyMsg}</p>${!stashCache.length ? emptyAction : ''}</div>`;
       return;
     }
@@ -9882,39 +10100,98 @@ Return ONLY valid JSON:
           batchParseFailed = true;
         }
 
-        // Resilient 1-item-at-a-time fallback if the 5-item chunk still failed with AI_JSON_PARSE
+        // Resilient 6+6 split fallback first (saves up to 10 Gemini calls vs immediate 1-by-1!) before 1-by-1 fallback
         if (batchParseFailed) {
-          for (let i = 0; i < chunkWithMatches.length; i++) {
-            if (!recalibratingStash) break;
-            if (getLatestTasteProfileTime() !== startProfileTs) break;
-            const { it, lm, fp: capturedFp } = chunkWithMatches[i];
-            const itemNum = start + i + 1;
-            recalibrateProgressText = `⏳ Fallback ${itemNum}/${targets.length}...`;
-            updateRecalibrateStashBtn();
-            setStatus(`🔄 Recalibrating item ${itemNum}/${targets.length} (1-by-1 fallback)...`, true, { cancellable: true });
-            try {
-              const singlePrompt = buildTasteEvaluationPrompt(it, { localMatch: lm });
-              const singleRes = await CC.callAI([{ text: singlePrompt }], null, {
-                retryLabel: `Recalibrate ${itemNum}/${targets.length}`,
-                maxOutputTokens: 2048,
-                validate: (r) => Boolean(parseValidTasteResult(r))
-              });
-              if (!recalibratingStash) break;
-              const parsedSingle = parseValidTasteResult(singleRes);
-              if (!parsedSingle) { failedTotal++; continue; }
-              const nowSingle = Date.now();
-              chunkUpdates.push({
-                id: it.id,
-                sync_id: it.sync_id || null,
-                patchFn: (liveRow) => {
-                  if (getLatestTasteProfileTime() !== startProfileTs) return null;
-                  if (!pressingFingerprintsMatch(getPressingFingerprint(liveRow), capturedFp)) return null;
-                  return buildTastePatchForLive(liveRow, parsedSingle, nowSingle);
+          const mid = Math.ceil(chunkWithMatches.length / 2);
+          const subBatches = chunkWithMatches.length > 2
+            ? [
+                { items: chunkWithMatches.slice(0, mid), offset: 0 },
+                { items: chunkWithMatches.slice(mid), offset: mid }
+              ].filter(sb => sb.items.length > 0)
+            : [{ items: chunkWithMatches, offset: 0 }];
+
+          for (let sbIdx = 0; sbIdx < subBatches.length; sbIdx++) {
+            if (!recalibratingStash || getLatestTasteProfileTime() !== startProfileTs) break;
+            const { items: subItems, offset: subOff } = subBatches[sbIdx];
+            const subStartNum = start + subOff + 1;
+            const subEndNum = start + subOff + subItems.length;
+            let subFailed = subItems.length <= 1;
+
+            if (subItems.length > 1) {
+              recalibrateProgressText = `⏳ Split retry ${subStartNum}–${subEndNum} of ${targets.length}...`;
+              updateRecalibrateStashBtn();
+              setStatus(`🔄 Recalibrating ${subStartNum}–${subEndNum} of ${targets.length} (split batch)...`, true, { cancellable: true });
+              try {
+                const subPrompt = buildTasteEvaluationPrompt(subItems);
+                const subRes = await CC.callAI([{ text: subPrompt }], null, {
+                  retryLabel: `Recalibrate split ${subStartNum}-${subEndNum}`,
+                  maxOutputTokens: 6144,
+                  validate: (r) => Array.isArray(r?.scores) && r.scores.length > 0 &&
+                    r.scores.every(s => s && typeof s === 'object' && Number.isInteger(Number(s.idx)) && Boolean(parseValidTasteResult(s)))
+                });
+                if (!recalibratingStash) break;
+                const subEntries = (subRes?.scores || []).filter(s => s && typeof s === 'object' && Number.isInteger(Number(s.idx)));
+                const subMap = new Map(subEntries.map(s => [Number(s.idx), s]));
+                const nowSub = Date.now();
+                for (let j = 0; j < subItems.length; j++) {
+                  const sc = subMap.get(j);
+                  const parsedSub = parseValidTasteResult(sc);
+                  if (!parsedSub) { failedTotal++; continue; }
+                  const { it: targetItem, fp: capturedFp } = subItems[j];
+                  chunkUpdates.push({
+                    id: targetItem.id,
+                    sync_id: targetItem.sync_id || null,
+                    patchFn: (liveRow) => {
+                      if (getLatestTasteProfileTime() !== startProfileTs) return null;
+                      if (!pressingFingerprintsMatch(getPressingFingerprint(liveRow), capturedFp)) return null;
+                      return buildTastePatchForLive(liveRow, parsedSub, nowSub);
+                    }
+                  });
                 }
-              });
-            } catch (singleErr) {
-              if (singleErr?.name === 'AbortError' || !recalibratingStash) throw singleErr;
-              failedTotal++;
+              } catch (subErr) {
+                if (subErr?.name === 'AbortError' || !recalibratingStash) throw subErr;
+                if (subErr?.code !== 'AI_JSON_PARSE') throw subErr;
+                subFailed = true;
+              }
+            }
+
+            if (subFailed) {
+              for (let j = 0; j < subItems.length; j++) {
+                if (!recalibratingStash || getLatestTasteProfileTime() !== startProfileTs) break;
+                const { it, lm, fp: capturedFp } = subItems[j];
+                const itemNum = start + subOff + j + 1;
+                recalibrateProgressText = `⏳ Fallback ${itemNum}/${targets.length}...`;
+                updateRecalibrateStashBtn();
+                setStatus(`🔄 Recalibrating item ${itemNum}/${targets.length} (1-by-1 fallback)...`, true, { cancellable: true });
+                try {
+                  const singlePrompt = buildTasteEvaluationPrompt(it, { localMatch: lm });
+                  const singleRes = await CC.callAI([{ text: singlePrompt }], null, {
+                    retryLabel: `Recalibrate ${itemNum}/${targets.length}`,
+                    maxOutputTokens: 2048,
+                    validate: (r) => Boolean(parseValidTasteResult(r))
+                  });
+                  if (!recalibratingStash) break;
+                  const parsedSingle = parseValidTasteResult(singleRes);
+                  if (!parsedSingle) { failedTotal++; continue; }
+                  const nowSingle = Date.now();
+                  chunkUpdates.push({
+                    id: it.id,
+                    sync_id: it.sync_id || null,
+                    patchFn: (liveRow) => {
+                      if (getLatestTasteProfileTime() !== startProfileTs) return null;
+                      if (!pressingFingerprintsMatch(getPressingFingerprint(liveRow), capturedFp)) return null;
+                      return buildTastePatchForLive(liveRow, parsedSingle, nowSingle);
+                    }
+                  });
+                } catch (singleErr) {
+                  if (singleErr?.name === 'AbortError' || !recalibratingStash) throw singleErr;
+                  failedTotal++;
+                }
+              }
+            }
+
+            if (sbIdx + 1 < subBatches.length && recalibratingStash) {
+              await CC.sleep(1500);
             }
           }
         }
@@ -9984,7 +10261,7 @@ Return ONLY valid JSON:
     const photos = getStashCoverPhotos(activeStashItem);
     const target = photos[idx];
     if (isUnresolvedDriveRef(target)) {
-      toast('☁️ Photo is still on Google Drive — tap Sync with Cloud to download it first', 3600);
+      toast('☁️ Photo is still in Google Cloud — tap Sync with Cloud to download it first', 3600);
       return;
     }
     const resolved = photos.filter(p => p && !isUnresolvedDriveRef(p));
@@ -9996,7 +10273,7 @@ Return ONLY valid JSON:
   window.openStashSpineLightbox = () => {
     if (!activeStashItem?.spine_thumb_url) return;
     if (isUnresolvedDriveRef(activeStashItem.spine_thumb_url)) {
-      toast('☁️ Spine photo is still on Google Drive — tap Sync with Cloud to download it first', 3600);
+      toast('☁️ Spine photo is still in Google Cloud — tap Sync with Cloud to download it first', 3600);
       return;
     }
     openLightbox([activeStashItem.spine_thumb_url], 0);
@@ -10246,7 +10523,7 @@ Return ONLY valid JSON:
       const src = it.spine_source_url || it.spine_thumb_url || '';
       if (!src) return;
       if (isUnresolvedDriveRef(src)) {
-        toast('☁️ Spine photo is still on Google Drive — tap Sync with Cloud first', 3600);
+        toast('☁️ Spine photo is still in Google Cloud — tap Sync with Cloud first', 3600);
         return;
       }
       openCropModal({
@@ -10284,7 +10561,7 @@ Return ONLY valid JSON:
     else if (slotKey === 'extra') { src = (slots.extras || [])[extraIdx] || ''; slotTitle = extraIdx === 0 ? 'Extra' : `Extra ${extraIdx + 1}`; }
     if (!src) return;
     if (isUnresolvedDriveRef(src)) {
-      toast('☁️ Photo is still on Google Drive — tap Sync with Cloud first', 3600);
+      toast('☁️ Photo is still in Google Cloud — tap Sync with Cloud first', 3600);
       return;
     }
     openCropModal({
@@ -10380,7 +10657,7 @@ Return ONLY valid JSON:
     const it = stashCache.find(x => x.id === id);
     if (!it || !it.spine_thumb_url) return;
     if (isUnresolvedDriveRef(it.spine_thumb_url)) {
-      toast('☁️ Spine photo is still on Google Drive — tap Sync with Cloud first', 3600);
+      toast('☁️ Spine photo is still in Google Cloud — tap Sync with Cloud first', 3600);
       return;
     }
     const spec = getPhotoQualitySpec();
@@ -10966,7 +11243,8 @@ Return ONLY valid JSON:
       const res = await CC.enrichSyncedDiscogsStashItems({
         stashIds: [id],
         forceRefresh: !silent,
-        quiet: silent
+        quiet: silent,
+        bulkMode: false
       });
       didUpdate = Number(res.updatedRows || 0) > 0;
       await loadStashCache();
@@ -10975,7 +11253,9 @@ Return ONLY valid JSON:
       if (didUpdate) scheduleGoogleAutoSync();
       if (!silent) {
         setStatus('', false);
-        if (didUpdate && res.statsFailedReleases > 0) {
+        if (res.vgBlockedNotice) {
+          toast('Discogs Seller Settings needed for VG+ suggestions — skipped for this session', 4200);
+        } else if (didUpdate && res.statsFailedReleases > 0) {
           toast('⚠️ Updated details, but Discogs market prices were unavailable — kept last known price', 4600);
         } else if (didUpdate) {
           toast('✅ Updated tracklist & Discogs values!', 3200);
@@ -11187,9 +11467,17 @@ Return ONLY valid JSON:
       updated.sleeve_condition = document.getElementById('sdSleeveCond')?.value || updated.sleeve_condition;
       updated.condition_note = document.getElementById('sdNotes')?.value.trim() ?? updated.condition_note;
     }
-    const targetFolder = CC.resolveTargetDiscogsFolderId(updated.format, updated.intended_discogs_folder_id || null);
+    let targetFolder = CC.resolveTargetDiscogsFolderId(updated.format, updated.intended_discogs_folder_id || null);
 
     try {
+      if (cfg.discogsFolderId === 'auto' && !updated.intended_discogs_folder_id) {
+        const ensured = await CC.ensureDiscogsFormatFolder(updated.format, null);
+        targetFolder = ensured.folderId || targetFolder;
+        if (ensured.created) {
+          populateFolders();
+          toast(`📁 Created Discogs folder "${ensured.folderName}"`, 3000);
+        }
+      }
       const added = await ensureDiscogsInstanceDurable(ledgerKey, updated.discogs_id, targetFolder, [relKey]);
       const folderId = String(added.folderId || targetFolder);
       const newInstId = added.instanceId;
@@ -11354,7 +11642,7 @@ Return ONLY valid JSON:
     try {
       let unresolvedCount = countUnresolvedDrivePhotoRefs(stashCache);
       if (unresolvedCount > 0 && CC.isGoogleSignedIn()) {
-        setStatus(`☁️ Downloading ${unresolvedCount} Drive photo(s) for self-contained export...`, true);
+        setStatus(`☁️ Downloading ${unresolvedCount} Google Cloud photo(s) for self-contained export...`, true);
         try {
           await CC.pullFromGoogleDrive({ quiet: true });
           await loadStashCache();
@@ -11377,7 +11665,7 @@ Return ONLY valid JSON:
       };
       dl(JSON.stringify(payload), `softspot-backup-${new Date().toISOString().slice(0, 10)}.json`, 'application/json');
       if (unresolvedCount > 0) {
-        toast(`⚠️ JSON backup downloaded (${unresolvedCount} unresolved Drive photo ref${unresolvedCount === 1 ? '' : 's'} — sync Google Drive first for 100% offline photos)`, 5600);
+        toast(`⚠️ JSON backup downloaded (${unresolvedCount} unresolved cloud photo ref${unresolvedCount === 1 ? '' : 's'} — sync Google Cloud first for 100% offline photos)`, 5600);
       } else {
         toast('✅ Self-contained JSON backup downloaded!');
       }
@@ -11508,7 +11796,7 @@ Return ONLY valid JSON:
       if (hPill) {
         hPill.textContent = customLabel;
         hPill.className = 'pill warn pill-syncing';
-        hPill.title = 'Google Drive Sync in progress...';
+        hPill.title = 'Google Cloud Sync in progress...';
       }
       if (aPill) { aPill.textContent = 'Syncing'; aPill.className = 'pill warn'; }
       return;
@@ -11519,17 +11807,13 @@ Return ONLY valid JSON:
         if (hPill) { hPill.textContent = '☁️ Account Check'; hPill.className = 'pill warn'; hPill.title = 'Google account mismatch — open Settings #1'; }
         if (aPill) { aPill.textContent = 'Paused'; aPill.className = 'pill warn'; }
         if (sum) sum.textContent = `⚠️ Signed in as ${cfg.googleEmail || 'new account'} · Paused until you reconnect ${cloudAccountMismatch.previousEmail} or import your local profile.`;
-      } else if (cloudEmptyAwaitingPublish) {
-        if (hPill) { hPill.textContent = `☁️ Pending (${Math.max(1, pendingTotal)})`; hPill.className = 'pill warn'; hPill.title = 'Ready to publish local profile to Google Drive'; }
-        if (aPill) { aPill.textContent = 'Empty Cloud'; aPill.className = 'pill warn'; }
-        if (sum) sum.textContent = `✅ Connected as ${activeEmail} · No Soft Spot cloud profile found yet. Tap Force Resync when you're ready to publish your local profile (${stashCache.length} items).`;
       } else {
         if (hPill) {
           hPill.textContent = pendingTotal > 0 ? `☁️ Pending (${pendingTotal})` : '☁️ Synced';
           hPill.className = pendingTotal > 0 ? 'pill warn' : 'pill ok';
           hPill.title = pendingTotal > 0
-            ? `${pendingTotal} queued change(s) awaiting sync · Tap to Force Resync`
-            : `Google Drive Synced · Last synced: ${lastSyncStr} · Tap to Force Resync`;
+            ? `${pendingTotal} queued change(s) awaiting Google Cloud Sync · Tap to Force Resync`
+            : `Google Cloud Synced · Last synced: ${lastSyncStr} · Tap to Force Resync`;
         }
         if (aPill) {
           aPill.textContent = pendingTotal > 0 ? `${pendingTotal} pending` : 'Synced';
@@ -11549,7 +11833,7 @@ Return ONLY valid JSON:
     } else if (hasClient) {
       const wasConnected = Boolean(cfg.googleBoundEmail || cfg.googleLastSyncAt || cfg.googleLastLoadAt);
       if (btnIn) {
-        btnIn.textContent = wasConnected ? '🔄 Reconnect Google Drive' : '☁️ Connect Google Drive';
+        btnIn.textContent = wasConnected ? '🔄 Reconnect Google Cloud' : '☁️ Connect Google Cloud';
         btnIn.classList.remove('hidden');
       }
       if (signedInRow) signedInRow.classList.add('hidden');
@@ -11559,18 +11843,18 @@ Return ONLY valid JSON:
       if (pendingTotal > 0 && wasConnected) {
         if (hPill) { hPill.textContent = '☁️ Reconnect'; hPill.className = 'pill warn'; hPill.title = `Session expired · ${pendingTotal} local change(s) queued — tap to reconnect`; }
         if (aPill) { aPill.textContent = `Reconnect (${pendingTotal})`; aPill.className = 'pill warn'; }
-        if (sum) sum.textContent = `Session expired${activeEmail ? ` (${activeEmail})` : ''} · ${pendingTotal} local change(s) queued safely offline · Last sync: ${lastSyncStr}. Tap Reconnect Google Drive.`;
+        if (sum) sum.textContent = `Session expired${activeEmail ? ` (${activeEmail})` : ''} · ${pendingTotal} local change(s) queued safely offline · Last sync: ${lastSyncStr}. Tap Reconnect Google Cloud.`;
       } else if (wasConnected) {
         if (hPill) { hPill.textContent = '☁️ Reconnect'; hPill.className = 'pill warn'; hPill.title = 'Google token expired — tap to 1-tap refresh'; }
         if (aPill) { aPill.textContent = 'Reconnect'; aPill.className = 'pill warn'; }
-        if (sum) sum.textContent = `Session expired${activeEmail ? ` (${activeEmail})` : ''} · Last load: ${lastLoadStr} · Last sync: ${lastSyncStr}. Tap Reconnect Google Drive to resume.`;
+        if (sum) sum.textContent = `Session expired${activeEmail ? ` (${activeEmail})` : ''} · Last load: ${lastLoadStr} · Last sync: ${lastSyncStr}. Tap Reconnect Google Cloud to resume.`;
       } else {
-        if (hPill) { hPill.textContent = '☁️ Off'; hPill.className = 'pill'; hPill.title = 'Google Drive Cloud Sync not connected'; }
+        if (hPill) { hPill.textContent = '☁️ Off'; hPill.className = 'pill'; hPill.title = 'Google Cloud Sync not connected'; }
         if (aPill) { aPill.textContent = 'Connect'; aPill.className = 'pill'; }
-        if (sum) sum.textContent = 'Not connected. Tap Connect Google Drive to sign in and immediately load your cloud profile.';
+        if (sum) sum.textContent = 'Not connected. Tap Connect Google Cloud to sign in and immediately load your cloud profile.';
       }
     } else {
-      if (hPill) { hPill.textContent = '☁️ Off'; hPill.className = 'pill'; hPill.title = 'Google Drive Cloud Sync not connected'; }
+      if (hPill) { hPill.textContent = '☁️ Off'; hPill.className = 'pill'; hPill.title = 'Google Cloud Sync not connected'; }
       if (aPill) { aPill.textContent = 'Off'; aPill.className = 'pill'; }
       if (sum) sum.textContent = 'Not connected. Open Advanced below to set a Google OAuth Client ID.';
       if (btnIn) btnIn.classList.remove('hidden');
@@ -11586,6 +11870,8 @@ Return ONLY valid JSON:
     if (gSyncSecEl) gSyncSecEl.checked = cfg.googleSyncSecrets !== false;
     document.getElementById('cfgGeminiKey').value = cfg.geminiKey || '';
     document.getElementById('cfgGeminiModel').value = cfg.geminiModel || 'gemini-3.5-flash-lite';
+    const paidEl = document.getElementById('cfgGeminiPaidTier');
+    if (paidEl) paidEl.checked = Boolean(cfg.geminiPaidTier);
     document.getElementById('cfgAutoPlay').checked = cfg.autoPlayHighlight !== false;
     document.getElementById('cfgAutoDetective').checked = cfg.autoDetective !== false;
     document.getElementById('cfgAutoGradeOnScan').checked = Boolean(cfg.autoGradeOnScan);
@@ -11596,7 +11882,10 @@ Return ONLY valid JSON:
     if (pqEl) pqEl.value = cfg.photoQuality || 'medium';
     document.getElementById('cfgDiscogsToken').value = cfg.discogsToken || '';
     document.getElementById('cfgHomeCountry').value = cfg.homeCountry ?? 'US';
-    document.getElementById('cfgFetchVg').checked = cfg.fetchVgSuggestions !== false;
+    const curEl = document.getElementById('cfgDisplayCurrency');
+    if (curEl) curEl.value = CC.getDisplayCurrency();
+    updateThresholdCurrencyLabel();
+    document.getElementById('cfgFetchVg').checked = cfg.fetchVgSuggestions === true;
     document.getElementById('cfgThreshold').value = cfg.threshold ?? 20;
     document.getElementById('cfgVoice').checked = Boolean(cfg.voice);
     const openInMap = [
@@ -11623,6 +11912,8 @@ Return ONLY valid JSON:
     populateFolders();
     updateDiscogsCollectionUI();
     updateSpotifyUI();
+    updateAiPillUI();
+    updateRatePill();
     refreshNotice();
   }
 
@@ -11650,7 +11941,7 @@ Return ONLY valid JSON:
     if (driveConfigured && !cloudAccountMismatch) {
       await googleConnectAndLoad();
       // If reconnect succeeded cleanly and local pending changes are waiting, automatically finish pushing them in one tap!
-      if (CC.isGoogleSignedIn() && !cloudAccountMismatch && !cloudEmptyAwaitingPublish && CC.getPendingCloudChanges() > 0) {
+      if (CC.isGoogleSignedIn() && !cloudAccountMismatch && CC.getPendingCloudChanges() > 0) {
         await syncGoogleDriveNow();
       }
       return;
@@ -11660,11 +11951,11 @@ Return ONLY valid JSON:
     if (acc) acc.open = true;
     toast(cloudAccountMismatch
       ? 'Review your Google account mismatch in Settings before syncing.'
-      : 'Connect Google Drive in Settings to sync your Stash across devices.', 4200);
+      : 'Connect Google Cloud Sync in Settings to sync your Stash across devices.', 4200);
   };
 
   function setCloudButtonsDisabled(disabled) {
-    ['btnGoogleSignIn', 'btnGoogleSyncNow'].forEach(id => {
+    ['btnGoogleSignIn', 'btnGoogleSyncNow', 'btnGoogleSwitchAccount'].forEach(id => {
       const b = document.getElementById(id);
       if (b) b.disabled = disabled;
     });
@@ -11726,11 +12017,11 @@ Return ONLY valid JSON:
     }
   }
 
-  // Single shared pull helper used by BOTH "Connect Google Drive" and "Load from Google Drive" (ZERO Drive writes!)
+  // Single shared pull helper used by BOTH "Connect Google Cloud" and "Load from Cloud" (ZERO cloud writes!)
   async function performSharedGooglePull({ quiet = false } = {}) {
     return runCloudSerialized('☁️ Syncing...', async () => {
       try {
-        const res = await CC.pullFromGoogleDrive({ quiet, skipAccountBindOnEmpty: true });
+        const res = await CC.pullFromGoogleDrive({ quiet });
         if (res.status === 'account_mismatch') {
           cloudAccountMismatch = { previousEmail: res.previousEmail, currentEmail: res.currentEmail };
           cloudEmptyAwaitingPublish = false;
@@ -11742,20 +12033,17 @@ Return ONLY valid JSON:
         }
 
         cloudAccountMismatch = null;
+        cloudEmptyAwaitingPublish = false;
         hasRemoteCloudSecrets = Boolean(res.hasRemoteSecrets);
         if (res.emptyCloud) {
-          cloudEmptyAwaitingPublish = Boolean(res.hasLocalData && !cfg.googleBoundEmail);
           await refreshAllAfterCloudPull(res);
           if (!quiet) {
             setStatus('', false);
-            toast(res.hasLocalData
-              ? `☁️ Connected (${res.email}) — Drive is empty. Tap Sync Now when ready to publish your local profile.`
-              : `☁️ Connected (${res.email}) — No cloud profile yet. Scan or sync to get started.`, 4500);
+            toast(`☁️ Connected (${res.email}) — Google Cloud Sync ready.`, 3600);
           }
           return res;
         }
 
-        cloudEmptyAwaitingPublish = false;
         await refreshAllAfterCloudPull(res);
         if (!quiet) {
           setStatus('', false);
@@ -11772,16 +12060,16 @@ Return ONLY valid JSON:
       } catch (err) {
         if (!quiet) {
           setStatus('', false);
-          toast('Load from Google Drive failed: ' + (err?.message || 'Error'), 4800);
+          toast('Load from Google Cloud failed: ' + (err?.message || 'Error'), 4800);
         }
         return null;
       }
     });
   }
 
-  // One-tap load of saved API keys from Google Drive (guarded against spam & immediately hides banner once loaded)
+  // One-tap load of saved API keys from Google Cloud Sync (guarded against spam & immediately hides banner once loaded)
   window.loadRemoteSecretsFromUI = async (silentToast = false) => runButtonGuarded('btnLoadCloudSecrets', '⏳ Loading Keys...', async () => {
-    setStatus('🔑 Loading saved API keys from Google Drive...', true);
+    setStatus('🔑 Loading saved API keys from Google Cloud...', true);
     try {
       const res = await CC.loadRemoteSecretsNow();
       setStatus('', false);
@@ -11793,13 +12081,13 @@ Return ONLY valid JSON:
         if (secBanner) secBanner.classList.add('hidden');
         applySyncedSettingsToUI();
         updateCloudUI();
-        if (!silentToast) toast(`🔑 Loaded ${res.loadedKeys.length} saved credential(s) from Drive!`, 4200);
+        if (!silentToast) toast(`🔑 Loaded ${res.loadedKeys.length} saved credential(s) from Google Cloud!`, 4200);
         return res;
       }
       hasRemoteCloudSecrets = false;
       const secBanner = document.getElementById('googleRemoteSecretsBanner');
       if (secBanner) secBanner.classList.add('hidden');
-      if (!silentToast) toast('No saved API keys found in Drive', 3200);
+      if (!silentToast) toast('No saved API keys found in Google Cloud', 3200);
       return res || { ok: false, found: false, loadedKeys: [] };
     } catch (err) {
       setStatus('', false);
@@ -11808,7 +12096,7 @@ Return ONLY valid JSON:
     }
   });
 
-  // 1. Connect Google Drive: sign in (1-tap hint skips consent) -> identify account -> immediately await initial pull in ONE click
+  // 1. Connect Google Cloud: sign in (1-tap hint skips consent) -> identify account -> immediately await initial pull in ONE click
   window.googleConnectAndLoad = async () => runButtonGuarded('btnGoogleSignIn', '⏳ Connecting...', async () => {
     saveSettings(true, 'cloud');
     try {
@@ -11817,7 +12105,21 @@ Return ONLY valid JSON:
       updateCloudUI();
       return await performSharedGooglePull({ quiet: false });
     } catch (err) {
-      toast('Connect Google Drive: ' + (err?.message || 'Cancelled'), 4500);
+      toast('Connect Google Cloud: ' + (err?.message || 'Cancelled'), 4500);
+      updateCloudUI();
+      return null;
+    }
+  }, () => updateCloudUI());
+
+  // Switch Google Account (always forces Google account picker with NO email hint)
+  window.googleSwitchAccount = async () => runButtonGuarded('btnGoogleSwitchAccount', '⏳ Switching...', async () => {
+    saveSettings(true, 'cloud');
+    try {
+      await CC.requestGoogleAccessToken('select_account', '');
+      updateCloudUI();
+      return await performSharedGooglePull({ quiet: false });
+    } catch (err) {
+      toast('Switch Google Account: ' + (err?.message || 'Cancelled'), 4200);
       updateCloudUI();
       return null;
     }
@@ -11826,7 +12128,7 @@ Return ONLY valid JSON:
   // Alias for any legacy callers
   window.googleSignInAndSync = window.googleConnectAndLoad;
 
-  // 2. Load from Google Drive: read-only pull & merge (ZERO Drive writes!)
+  // 2. Load from Google Cloud: read-only pull & merge (ZERO cloud writes!)
   window.loadFromGoogleDriveUI = async () => {
     saveSettings(true, 'cloud');
     if (!CC.isGoogleSignedIn()) {
@@ -11846,14 +12148,6 @@ Return ONLY valid JSON:
           if (!quiet) {
             setStatus('', false);
             toast(`⚠️ Account mismatch: local profile belongs to ${res.previousEmail}.`, 5000);
-          }
-          return res;
-        }
-        if (res.awaitingExplicitPublish) {
-          cloudEmptyAwaitingPublish = true;
-          if (!quiet) {
-            setStatus('', false);
-            toast('Drive is empty — tap Sync Now to publish your local profile.', 4200);
           }
           return res;
         }
@@ -11882,7 +12176,7 @@ Return ONLY valid JSON:
       } catch (err) {
         if (!quiet) {
           setStatus('', false);
-          toast('Google Drive Sync: ' + (err?.message || 'Failed'), 4800);
+          toast('Google Cloud Sync: ' + (err?.message || 'Failed'), 4800);
         }
         return null;
       }
@@ -11921,7 +12215,7 @@ Return ONLY valid JSON:
     cloudAccountMismatch = null;
     cloudEmptyAwaitingPublish = false;
     updateCloudUI();
-    toast('Signed out of Google Drive');
+    toast('Signed out of Google Cloud Sync');
   };
 
   function scheduleGoogleAutoSync() {
@@ -11990,36 +12284,35 @@ Return ONLY valid JSON:
         return activeDiscogsRefreshPromise;
       }
 
-    // Drive-Before-Discogs Safety Gate (skipped when called inside Rebuild Workflow, where Drive runs explicitly in Steps 1 & 6):
-    // 1) If Google Drive is connected & signed in -> sync Drive FIRST so photos, spines & grades load before checking Discogs.
-    // 2) If Google Drive was previously configured but signed out/expired -> block Discogs sync with a clear prompt.
-    // 3) If Google Drive was never configured (local-only user) -> proceed normally.
+    // Cloud-Before-Discogs Safety Gate (skipped when called inside Rebuild Workflow, where Cloud runs explicitly):
+    // 1) If Google Cloud Sync is connected & signed in -> sync Cloud FIRST so photos, spines & grades load before checking Discogs.
+    // 2) If Google Cloud Sync was previously configured but signed out/expired -> block Discogs sync with a clear prompt.
+    // 3) If Google Cloud Sync was never configured (local-only user) -> proceed normally.
     if (!skipDriveGate) {
       const driveConfigured = Boolean(cfg.googleBoundEmail || cfg.googleEmail || cfg.googleLastSyncAt || cfg.googleLastLoadAt);
       if (CC.isGoogleSignedIn() && !cloudAccountMismatch) {
-        if (!quiet) setStatus('☁️ Syncing Google Drive before Discogs...', true);
+        if (!quiet) setStatus('☁️ Syncing Google Cloud before Discogs...', true);
         const driveRes = await runGoogleSyncFlow({ interactive: false, quiet: true, publishInitialLocal: false });
         const driveIncomplete = Boolean(
           !driveRes ||
           !driveRes.ok ||
           driveRes.status === 'account_mismatch' ||
           driveRes.status === 'partial' ||
-          (Array.isArray(driveRes.partialErrors) && driveRes.partialErrors.length > 0) ||
-          driveRes.awaitingExplicitPublish
+          (Array.isArray(driveRes.partialErrors) && driveRes.partialErrors.length > 0)
         );
         if (driveIncomplete) {
           if (!quiet) {
             setStatus('', false);
             toast(driveRes?.status === 'partial' || driveRes?.partialErrors?.length
-              ? '⚠️ Google Drive pull was incomplete (some cloud files failed to load) — Discogs sync cancelled to protect photos and grades.'
-              : '⚠️ Google Drive sync failed or needs attention — Discogs sync cancelled so photos and grades stay protected.', 5400);
+              ? '⚠️ Google Cloud pull was incomplete (some cloud files failed to load) — Discogs sync cancelled to protect photos and grades.'
+              : '⚠️ Google Cloud Sync failed or needs attention — Discogs sync cancelled so photos and grades stay protected.', 5400);
           }
           return null;
         }
       } else if (driveConfigured) {
         if (!quiet) {
           setStatus('', false);
-          toast('Sync Google Drive first so photos and grades load before checking Discogs.', 5200);
+          toast('Sync Google Cloud first so photos and grades load before checking Discogs.', 5200);
         }
         return null;
       }
@@ -12147,8 +12440,8 @@ Return ONLY valid JSON:
   window.saveSettings = (silent = false, scope = 'all') => {
     const sc = scope || 'all';
     const prefKeys = CC.PREF_KEYS || [
-      'theme', 'geminiModel', 'autoPlayHighlight', 'autoDetective', 'autoGradeOnScan',
-      'autoCropPhotos', 'photoQuality', 'homeCountry', 'fetchVgSuggestions',
+      'theme', 'geminiModel', 'geminiPaidTier', 'autoPlayHighlight', 'autoDetective', 'autoGradeOnScan',
+      'autoCropPhotos', 'photoQuality', 'homeCountry', 'displayCurrency', 'fetchVgSuggestions',
       'threshold', 'voice',
       'showSpotify', 'showApple', 'showTidal', 'showYoutubeMusic', 'showAmazonMusic',
       'showDeezer', 'showSoundCloud', 'showQobuz', 'showPandora', 'showLastFm', 'showYoutube'
@@ -12171,6 +12464,8 @@ Return ONLY valid JSON:
     if (sc === 'all' || sc === 'gemini') {
       cfg.geminiKey = (document.getElementById('cfgGeminiKey')?.value || '').trim();
       cfg.geminiModel = document.getElementById('cfgGeminiModel')?.value || cfg.geminiModel;
+      const paidEl = document.getElementById('cfgGeminiPaidTier');
+      if (paidEl) cfg.geminiPaidTier = Boolean(paidEl.checked);
       cfg.autoPlayHighlight = document.getElementById('cfgAutoPlay')?.checked !== false;
       cfg.autoDetective = document.getElementById('cfgAutoDetective')?.checked !== false;
       cfg.autoGradeOnScan = Boolean(document.getElementById('cfgAutoGradeOnScan')?.checked);
@@ -12196,7 +12491,10 @@ Return ONLY valid JSON:
         cfg.discogsFolderId = document.getElementById('cfgDiscogsFolder')?.value || '1';
       }
       cfg.homeCountry = document.getElementById('cfgHomeCountry')?.value ?? 'US';
-      cfg.fetchVgSuggestions = document.getElementById('cfgFetchVg')?.checked !== false;
+      const curEl = document.getElementById('cfgDisplayCurrency');
+      if (curEl) cfg.displayCurrency = curEl.value || 'USD';
+      updateThresholdCurrencyLabel();
+      cfg.fetchVgSuggestions = document.getElementById('cfgFetchVg')?.checked === true;
       cfg.threshold = Number(document.getElementById('cfgThreshold')?.value) || 20;
       cfg.voice = Boolean(document.getElementById('cfgVoice')?.checked);
     }
@@ -12233,6 +12531,8 @@ Return ONLY valid JSON:
       updateDiscogsCollectionUI();
       if (currentView === 'stash') renderStash();
     }
+    updateAiPillUI();
+    updateRatePill();
     refreshNotice();
     updateStageUI();
     updateCloudUI();
@@ -12347,28 +12647,32 @@ Return ONLY valid JSON:
     let bodyHtml = '';
     if (meta.id === 'spotify') {
       bodyHtml = `
-        <strong>Spotify (Exportify — Recommended):</strong>
+        <strong>Spotify (Exportify):</strong>
         <ol style="margin:5px 0 0; padding-left:18px;">
-          <li>Open <a href="https://exportify.net" target="_blank" rel="noopener">Exportify ↗</a> and sign in with Spotify (unlimited tracks, includes genres, release dates, popularity &amp; audio features).</li>
-          <li>Click <strong>Export All</strong> to download a single <code>.zip</code> archive, or export individual playlists as <code>.csv</code>.</li>
-          <li>Tap <strong>📂 Upload Music Library (.zip or .csv)</strong> — Soft Spot automatically detects Spotify and deduplicates CSVs.</li>
+          <li>Sign in with Spotify on Exportify</li>
+          <li>Click <strong>Export All</strong> (downloads a <code>.zip</code> with all playlists + genres, audio features &amp; popularity) or export individual <code>.csv</code> playlists</li>
+          <li>Upload the <code>.zip</code> or <code>.csv</code> file(s) below</li>
+          <li>Open <a href="https://exportify.net" target="_blank" rel="noopener">Exportify ↗</a></li>
         </ol>`;
     } else if (meta.id === 'lastfm') {
       bodyHtml = `
-        <strong>Last.fm Export (lastfm-to-csv or TuneMyMusic):</strong>
+        <strong>Last.fm (TuneMyMusic or lastfm-to-csv):</strong>
         <ol style="margin:5px 0 0; padding-left:18px;">
-          <li>Option A (Free, no login): Open <a href="https://benjaminbenben.com/lastfm-to-csv/" target="_blank" rel="noopener">lastfm-to-csv ↗</a>, enter your Last.fm username, and download your <code>.csv</code>.</li>
-          <li>Option B: Open <a href="https://www.tunemymusic.com/transfer" target="_blank" rel="noopener">TuneMyMusic ↗</a> (no account needed) → pick <strong>Last.fm</strong> → <strong>Export to file</strong> → <strong>CSV</strong>.</li>
-          <li>Tap <strong>📂 Upload Music Library (.zip or .csv)</strong> — Soft Spot auto-detects Last.fm automatically.</li>
+          <li>Pick <strong>Last.fm</strong> as your source on TuneMyMusic (or use free no-login <code>lastfm-to-csv</code> with your username)</li>
+          <li>Select your Playlists, Favorites, or Scrobbles</li>
+          <li>Choose <strong>Export to file</strong> as the destination → pick <strong>CSV</strong></li>
+          <li>Click <strong>Start Transfer</strong> to download your <code>.csv</code> file(s), then upload them below</li>
+          <li>Open <a href="https://www.tunemymusic.com/transfer" target="_blank" rel="noopener">TuneMyMusic ↗</a> or <a href="https://benjaminbenben.com/lastfm-to-csv/" target="_blank" rel="noopener">lastfm-to-csv ↗</a></li>
         </ol>`;
     } else {
       bodyHtml = `
-        <strong>${esc(meta.name)} (TuneMyMusic CSV — 4 Steps):</strong>
+        <strong>${esc(meta.name)} (TuneMyMusic CSV):</strong>
         <ol style="margin:5px 0 0; padding-left:18px;">
-          <li>Open <a href="https://www.tunemymusic.com/transfer" target="_blank" rel="noopener">TuneMyMusic ↗</a> (no account needed).</li>
-          <li>Pick <strong>${esc(meta.name)}</strong> as your source and select your playlists, favorites &amp; albums.</li>
-          <li>Choose <strong>Export to file</strong> as the destination and select <strong>CSV</strong>.</li>
-          <li>Upload your <code>.csv</code> file(s) right here — Soft Spot auto-detects <strong>${esc(meta.name)}</strong> and splits Favorites, Playlists, Albums &amp; Artists automatically!</li>
+          <li>Pick <strong>${esc(meta.name)}</strong> as your source and sign in <em>(Apple Music: make sure <strong>Sync Library</strong> is on in Apple Music settings)</em></li>
+          <li>Select your Playlists, Favorites, or Albums</li>
+          <li>Choose <strong>Export to file</strong> as the destination → pick <strong>CSV</strong></li>
+          <li>Click <strong>Start Transfer</strong> to download your <code>.csv</code> file(s), then upload them below</li>
+          <li>Open <a href="https://www.tunemymusic.com/transfer" target="_blank" rel="noopener">TuneMyMusic ↗</a></li>
         </ol>`;
     }
     const addRow = includeAddBtn
@@ -12575,15 +12879,23 @@ Return ONLY valid JSON:
       if (idx === -1) return false;
       const removed = prof.importedSources[idx];
       removedName = removed.name || 'Playlist';
+      const prevDelTs = Number(prof.deletedSourceIds?.[sid]?.ts || prof.deletedSourceIds?.[sid] || 0);
+      const delTs = CC.nextEditTime(Math.max(Number(removed.updatedAt || 0), prevDelTs, now));
       prof.importedSources.splice(idx, 1);
-      prof.deletedSourceIds[sid] = { ts: now, rev: CC.newRev() };
+      prof.deletedSourceIds[sid] = { ts: delTs, rev: CC.newRev() };
       // If that was the last bucket for this service, also collapse its empty card cleanly
       const remainingForSvc = prof.importedSources.some(b => b.serviceId === removed.serviceId);
       if (!remainingForSvc && prof.serviceSettings[removed.serviceId]) {
-        prof.serviceSettings[removed.serviceId] = { enabled: true, added: false, updatedAt: now, rev: CC.newRev() };
+        const prevSvcTs = Number(prof.serviceSettings[removed.serviceId]?.updatedAt || 0);
+        prof.serviceSettings[removed.serviceId] = {
+          enabled: true,
+          added: false,
+          updatedAt: CC.nextEditTime(Math.max(prevSvcTs, delTs)),
+          rev: CC.newRev()
+        };
       }
-      prof.libraryUpdatedAt = now;
-      prof.syncedAt = now;
+      prof.libraryUpdatedAt = delTs;
+      prof.syncedAt = delTs;
       return prof;
     }, { rebuildLibrary: true, markLibraryPending: true });
     if (updRes.mutated) {
@@ -12603,15 +12915,21 @@ Return ONLY valid JSON:
     }
     expandedMusicServiceIds.delete(svcId);
     const updRes = await CC.updateMusicProfile((prof, { now }) => {
+      let maxTs = now;
       (prof.importedSources || []).forEach(b => {
         if (b.serviceId === svcId) {
-          prof.deletedSourceIds[b.sourceId] = { ts: now, rev: CC.newRev() };
+          const prevDelTs = Number(prof.deletedSourceIds?.[b.sourceId]?.ts || prof.deletedSourceIds?.[b.sourceId] || 0);
+          const delTs = CC.nextEditTime(Math.max(Number(b.updatedAt || 0), prevDelTs, maxTs));
+          maxTs = Math.max(maxTs, delTs);
+          prof.deletedSourceIds[b.sourceId] = { ts: delTs, rev: CC.newRev() };
         }
       });
       prof.importedSources = (prof.importedSources || []).filter(b => b.serviceId !== svcId);
-      prof.serviceSettings[svcId] = { enabled: true, added: false, updatedAt: now, rev: CC.newRev() };
-      prof.libraryUpdatedAt = now;
-      prof.syncedAt = now;
+      const prevSvcTs = Number(prof.serviceSettings?.[svcId]?.updatedAt || 0);
+      const svcDelTs = CC.nextEditTime(Math.max(prevSvcTs, maxTs));
+      prof.serviceSettings[svcId] = { enabled: true, added: false, updatedAt: svcDelTs, rev: CC.newRev() };
+      prof.libraryUpdatedAt = svcDelTs;
+      prof.syncedAt = svcDelTs;
       return prof;
     }, { rebuildLibrary: true, markLibraryPending: true });
     await finalizeMusicProfileMutation(updRes);
@@ -12935,15 +13253,44 @@ Return ONLY valid JSON:
       if (s) s.classList.toggle('hidden', i !== obCurrentStep);
     }
 
+    const signedIn = CC.isGoogleSignedIn();
+    const s1Btn = document.getElementById('obBtnConnectDrive');
+    if (s1Btn && !s1Btn.disabled) {
+      s1Btn.textContent = signedIn ? '🔄 Switch Google Account' : '☁️ Connect Google Cloud';
+    }
     const s1Next = document.getElementById('obStep1NextBtn');
     if (s1Next) {
-      s1Next.textContent = CC.isGoogleSignedIn() ? 'Next →' : 'Skip for Now →';
-      s1Next.className = CC.isGoogleSignedIn() ? 'btn btn-green btn-sm' : 'btn btn-sm';
+      s1Next.textContent = signedIn ? 'Next →' : 'Skip for Now →';
+      s1Next.className = signedIn ? 'btn btn-green btn-sm' : 'btn btn-sm';
     }
     const s2Next = document.getElementById('obStep2NextBtn');
     if (s2Next) s2Next.disabled = !obGeminiVerified;
+
+    const s3Verify = document.getElementById('obBtnVerifyDiscogs');
+    if (s3Verify) {
+      if (obDiscogsVerified && cfg.discogsUser) {
+        s3Verify.disabled = true;
+        s3Verify.textContent = `✅ Verified @${cfg.discogsUser}`;
+      } else {
+        s3Verify.disabled = false;
+        s3Verify.textContent = '✅ Verify Discogs Account';
+      }
+    }
+    const s3Sync = document.getElementById('obBtnSyncDiscogs');
+    if (s3Sync) s3Sync.disabled = !obDiscogsVerified;
     const s3Next = document.getElementById('obStep3NextBtn');
     if (s3Next) s3Next.disabled = !obDiscogsVerified;
+
+    // Step 4 Finish gating: if inside Branch 1 with imported music but no drafted Taste Profile yet, prompt Auto-Draft first!
+    const impBranch = document.getElementById('obBranchLibraryImport');
+    const inImportBranch = Boolean(impBranch && !impBranch.classList.contains('hidden'));
+    const hasImportedMusic = Number(spotifyProfile?.totalArtists || 0) > 0;
+    const hasTasteDna = Boolean(String(spotifyProfile?.tasteDna || '').trim());
+    const needsAutoDraft = inImportBranch && hasImportedMusic && !hasTasteDna;
+    const finBtn = document.getElementById('obFinishBtn');
+    if (finBtn) finBtn.disabled = needsAutoDraft;
+    const finHint = document.getElementById('obFinishHint');
+    if (finHint) finHint.classList.toggle('hidden', !needsAutoDraft);
   }
 
   window.openOnboardingWizard = (startStep = 0) => {
@@ -13016,10 +13363,16 @@ Return ONLY valid JSON:
   window.obConnectGoogleDrive = async () => runButtonGuarded('obBtnConnectDrive', '⏳ Connecting...', async () => {
     const st = document.getElementById('obDriveStatus');
     const secBox = document.getElementById('obRemoteSecretsBox');
-    if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Connecting to Google Drive...'; }
+    const switching = CC.isGoogleSignedIn();
+    if (st) { st.style.color = 'var(--muted)'; st.textContent = switching ? 'Switching Google account...' : 'Connecting to Google Cloud...'; }
     try {
-      const hintEmail = cfg.googleEmail || cfg.googleBoundEmail || '';
-      await CC.requestGoogleAccessToken('', hintEmail);
+      if (switching) {
+        // Explicitly clear hint so Google always lets the user pick a different account
+        await CC.requestGoogleAccessToken('select_account', '');
+      } else {
+        const hintEmail = cfg.googleEmail || cfg.googleBoundEmail || '';
+        await CC.requestGoogleAccessToken('', hintEmail);
+      }
       updateCloudUI();
       const res = await performSharedGooglePull({ quiet: false });
       const gInput = document.getElementById('obGeminiKey');
@@ -13043,7 +13396,7 @@ Return ONLY valid JSON:
       if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ ' + (err?.message || 'Sign-in cancelled'); }
       updateOnboardingNavState();
     }
-  });
+  }, () => updateOnboardingNavState());
 
   window.obLoadSavedKeys = async () => runButtonGuarded('obBtnLoadSecrets', '⏳ Loading Keys...', async () => {
     const secBox = document.getElementById('obRemoteSecretsBox');
@@ -13077,7 +13430,7 @@ Return ONLY valid JSON:
       obGeminiVerified = true;
       obDiscogsVerified = false;
       const gSt = document.getElementById('obGeminiStatus');
-      if (gSt) { gSt.style.color = 'var(--green-text)'; gSt.textContent = `✅ Loaded Gemini key (${cfg.geminiModel}) from Drive!`; }
+      if (gSt) { gSt.style.color = 'var(--green-text)'; gSt.textContent = `✅ Loaded Gemini key (${cfg.geminiModel}) from Google Cloud!`; }
       updateOnboardingNavState();
       toast('🔑 Loaded Gemini key! Next: connect Discogs.', 3600);
       obGoStep(3);
@@ -13088,7 +13441,7 @@ Return ONLY valid JSON:
       obGeminiVerified = false;
       obDiscogsVerified = true;
       const dSt = document.getElementById('obDiscogsStatus');
-      if (dSt) { dSt.style.color = 'var(--green-text)'; dSt.textContent = cfg.discogsUser ? `✅ Loaded Discogs (@${cfg.discogsUser}) from Drive!` : '✅ Loaded Discogs token from Drive!'; }
+      if (dSt) { dSt.style.color = 'var(--green-text)'; dSt.textContent = cfg.discogsUser ? `✅ Loaded Discogs (@${cfg.discogsUser}) from Google Cloud!` : '✅ Loaded Discogs token from Google Cloud!'; }
       updateOnboardingNavState();
       toast('🔑 Loaded Discogs token! Next: add Gemini key.', 3600);
       obGoStep(2);
@@ -13155,26 +13508,54 @@ Return ONLY valid JSON:
     const ok = await verifyDiscogsAccount();
     if (ok) {
       obDiscogsVerified = true;
-      if (st) { st.style.color = 'var(--green-text)'; st.textContent = `✅ Verified @${cfg.discogsUser} (${getDiscogsFoldersList().length} folder(s))! Tap Next →`; }
+      if (st) { st.style.color = 'var(--green-text)'; st.textContent = `✅ Verified @${cfg.discogsUser} (${getDiscogsFoldersList().length} folder(s))! Tap Sync Collection (optional) or Next →`; }
     } else {
       obDiscogsVerified = false;
       if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ Discogs verification failed — double-check your token.'; }
     }
     updateOnboardingNavState();
-  });
+  }, () => updateOnboardingNavState());
+
+  window.obSyncDiscogsOptional = async () => runButtonGuarded('obBtnSyncDiscogs', '⏳ Syncing...', async () => {
+    const st = document.getElementById('obDiscogsStatus');
+    if (!obDiscogsVerified || !cfg.discogsUser) {
+      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ Verify your Discogs account first.'; }
+      return;
+    }
+    if (st) { st.style.color = 'var(--muted)'; st.textContent = `Syncing @${cfg.discogsUser}'s Discogs collection...`; }
+    const res = await syncWithDiscogsUI(true, false);
+    if (res && st) {
+      st.style.color = 'var(--green-text)';
+      st.textContent = `✅ Synced ${res.totalCopies} copy/copies (${res.folders?.length || 1} folder(s)) for @${cfg.discogsUser}! Tap Next →`;
+    } else if (st) {
+      st.style.color = 'var(--yellow-text)';
+      st.textContent = `Verified @${cfg.discogsUser} — you can retry Discogs sync anytime in Settings.`;
+    }
+  }, () => updateOnboardingNavState());
 
   window.obResetTasteBranch = () => {
-    ['obBranchLibraryImport', 'obBranchManualTaste', 'obSwitchBranchRow'].forEach(id => {
+    ['obBranchLibraryImport', 'obBranchManualTaste'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.classList.add('hidden');
     });
     const choice = document.getElementById('obTasteChoice');
     if (choice) choice.classList.remove('hidden');
+    updateOnboardingNavState();
+  };
+
+  window.obStep4Back = () => {
+    const imp = document.getElementById('obBranchLibraryImport');
+    const man = document.getElementById('obBranchManualTaste');
+    const inSubBranch = Boolean((imp && !imp.classList.contains('hidden')) || (man && !man.classList.contains('hidden')));
+    if (inSubBranch) {
+      obResetTasteBranch();
+    } else {
+      obGoStep(3);
+    }
   };
 
   window.obChooseTasteOption = (opt) => {
     document.getElementById('obTasteChoice')?.classList.add('hidden');
-    document.getElementById('obSwitchBranchRow')?.classList.remove('hidden');
     if (opt === 'import') {
       document.getElementById('obBranchLibraryImport')?.classList.remove('hidden');
       obSelectMusicService(obSelectedServiceId || 'spotify');
@@ -13182,6 +13563,7 @@ Return ONLY valid JSON:
       document.getElementById('obBranchManualTaste')?.classList.remove('hidden');
       updateTasteExpandButtons();
     }
+    updateOnboardingNavState();
   };
 
   window.obSelectMusicService = (serviceId) => {
@@ -13211,6 +13593,7 @@ Return ONLY valid JSON:
       fallbackServiceId: obSelectedServiceId || 'spotify',
       statusElId: 'obCsvStatus'
     });
+    updateOnboardingNavState();
   };
 
   window.obAutoDraftTaste = async () => runButtonGuarded('obBtnAutoDraft', '⏳ Drafting...', async () => {
@@ -13225,7 +13608,8 @@ Return ONLY valid JSON:
       st.style.color = 'var(--green-text)';
       st.textContent = `✅ Taste Profile drafted (${spotifyProfile.tasteDna.length} chars)! Ready to finish.`;
     }
-  });
+    updateOnboardingNavState();
+  }, () => updateOnboardingNavState());
 
   window.finishOnboardingWizard = async (skipped = false) => {
     if (!skipped) {
@@ -13251,6 +13635,7 @@ Return ONLY valid JSON:
   async function init() {
     CC.setStatusCallback(setStatus);
     CC.setRateCallback(updateRatePill);
+    CC.setGeminiRateCallback(updateAiPillUI);
     applyThemeToDom(cfg.theme || localStorage.getItem(THEME_KEY) || 'dark');
     await CC.openDB();
     // Automatically repair any verified duplicate Discogs copies, purge legacy false conflicts & compact outbox on startup (zero Discogs/Drive writes!)
@@ -13302,6 +13687,8 @@ Return ONLY valid JSON:
     document.getElementById('cfgGoogleSyncSecrets').checked = cfg.googleSyncSecrets !== false;
     document.getElementById('cfgGeminiKey').value = cfg.geminiKey || '';
     document.getElementById('cfgGeminiModel').value = cfg.geminiModel || 'gemini-3.5-flash-lite';
+    const paidInitEl = document.getElementById('cfgGeminiPaidTier');
+    if (paidInitEl) paidInitEl.checked = Boolean(cfg.geminiPaidTier);
     document.getElementById('cfgAutoPlay').checked = cfg.autoPlayHighlight !== false;
     document.getElementById('cfgAutoDetective').checked = cfg.autoDetective !== false;
     document.getElementById('cfgAutoGradeOnScan').checked = Boolean(cfg.autoGradeOnScan);
@@ -13312,7 +13699,10 @@ Return ONLY valid JSON:
     if (pqEl) pqEl.value = cfg.photoQuality || 'medium';
     document.getElementById('cfgDiscogsToken').value = cfg.discogsToken || '';
     document.getElementById('cfgHomeCountry').value = cfg.homeCountry ?? 'US';
-    document.getElementById('cfgFetchVg').checked = cfg.fetchVgSuggestions !== false;
+    const curInitEl = document.getElementById('cfgDisplayCurrency');
+    if (curInitEl) curInitEl.value = CC.getDisplayCurrency();
+    updateThresholdCurrencyLabel();
+    document.getElementById('cfgFetchVg').checked = cfg.fetchVgSuggestions === true;
     document.getElementById('cfgThreshold').value = cfg.threshold ?? 20;
     document.getElementById('cfgVoice').checked = Boolean(cfg.voice);
 
@@ -13356,6 +13746,8 @@ Return ONLY valid JSON:
     populateFolders();
     updateDiscogsCollectionUI();
     updateSpotifyUI();
+    updateAiPillUI();
+    updateRatePill();
     refreshNotice();
     updateStageUI();
 

@@ -1,4 +1,4 @@
-const SHELL_VERSION = '2.6.0';
+const SHELL_VERSION = '2.6.1';
 const SHELL_MARKER = '/* softspot-shell: ' + SHELL_VERSION + ' */';
 const SCOPE_PATH = new URL(self.registration.scope).pathname;
 

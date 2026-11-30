@@ -1,4 +1,4 @@
-/* softspot-shell: 2.6.0 */
+/* softspot-shell: 2.6.1 */
 :root {
   color-scheme: dark;
   --bg: #0a0a0a;
@@ -155,7 +155,7 @@ header {
   color: var(--muted); background: var(--card-2);
   padding: 2px 7px; border-radius: 0px;
 }
-.status-pills { display: flex; align-items: center; gap: 6px; font-size: 0.68rem; font-weight: 700; flex-wrap: nowrap; overflow-x: auto; }
+.status-pills { display: flex; align-items: center; gap: 6px; font-size: 0.68rem; font-weight: 700; flex-wrap: nowrap; overflow-x: auto; min-width: 0; -webkit-overflow-scrolling: touch; }
 
 .pill {
   padding: 4px 8px; border-radius: 0px;
@@ -1760,12 +1760,26 @@ body.has-audio.has-status .toast { bottom: calc(212px + var(--safe-bottom)); }
   grid-column: 1 / -1;
 }
 
-/* Danger Zone & solid red destructive button */
-.danger-zone-panel {
+/* Danger Zone (collapsed <details> wrapper) & solid red destructive button */
+.danger-zone-details {
   margin-top: 12px;
-  padding: 12px;
   background: var(--well);
   box-shadow: inset 3px 0 0 var(--red);
+  border-radius: 0px;
+}
+.danger-zone-summary {
+  padding: 11px 12px;
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: var(--red-text);
+  list-style: none;
+  cursor: pointer;
+}
+.danger-zone-summary::-webkit-details-marker { display: none; }
+.danger-zone-panel {
+  margin-top: 0;
+  padding: 0 12px 12px;
+  background: transparent;
   border-radius: 0px;
 }
 .danger-zone-title {
@@ -1773,6 +1787,13 @@ body.has-audio.has-status .toast { bottom: calc(212px + var(--safe-bottom)); }
   font-weight: 800;
   color: var(--red-text);
   margin-bottom: 4px;
+}
+.ob-finish-hint {
+  margin-top: 8px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--yellow-text);
+  text-align: center;
 }
 .btn-danger-solid {
   width: 100%;

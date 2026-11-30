@@ -9,7 +9,7 @@
   <link rel="icon" type="image/svg+xml" href="logo/favicon.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="logo/favicon-32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="logo/apple-touch-icon.png" />
-  <link rel="stylesheet" href="src/style.css?v=2.6.0" />
+  <link rel="stylesheet" href="src/style.css?v=2.6.1" />
   <style>
     .legal-main { max-width: 720px; margin: 0 auto; padding: 18px 14px 48px; }
     .legal-card { background: var(--card); padding: 18px; margin-bottom: 12px; border-radius: 0px; }
@@ -28,7 +28,7 @@
 <body>
 
 <header>
-  <a href="./" class="brand" style="text-decoration:none; color:inherit;"><img class="brand-logo" src="logo/logo.svg" alt="Soft Spot" /> <span class="ver-tag">v2.6.0</span></a>
+  <a href="./" class="brand" style="text-decoration:none; color:inherit;"><img class="brand-logo" src="logo/logo.svg" alt="Soft Spot" /> <span class="ver-tag">v2.6.1</span></a>
   <div class="status-pills">
     <a class="pill" href="./" style="text-decoration:none;">← Back to App</a>
     <a class="pill" href="./terms" style="text-decoration:none;">Terms</a>
@@ -38,12 +38,12 @@
 <main class="legal-main">
   <div class="legal-card">
     <h1>Privacy Policy</h1>
-    <div class="legal-meta">Effective Date: 2026-11-29 · softspot.k1s.co · Version 2.6.0</div>
+    <div class="legal-meta">Effective Date: 2026-11-30 · softspot.k1s.co · Version 2.6.1</div>
     <p>
       Soft Spot is a <strong>100% client-side, zero-backend Progressive Web App (PWA)</strong> for scanning, verifying, grading, pricing, and cataloging physical media. We operate no backend server, no cloud database, no user accounts, no advertising SDKs, and no behavioral analytics.
     </p>
     <div class="legal-callout">
-      <strong>Short version:</strong> Your photos, Stash, grades, Taste Profile, imported music <code>.zip</code>/<code>.csv</code> libraries, and API keys live strictly in your own browser storage and, if you connect Google Drive, inside your own private Google Drive sandbox folder.
+      <strong>Short version:</strong> Your photos, Stash, grades, Taste Profile, imported music <code>.zip</code>/<code>.csv</code> libraries, and API keys live strictly in your own browser storage and, if you connect Google Cloud Sync, inside your own private Google Drive <code>drive.appdata</code> sandbox folder.
     </div>
   </div>
 
@@ -58,13 +58,13 @@
   </div>
 
   <div class="legal-card">
-    <h2>2. Google Drive Cloud Sync &amp; Limited Use Disclosure</h2>
+    <h2>2. Google Cloud Sync &amp; Limited Use Disclosure</h2>
     <p>
-      If you voluntarily connect Google Drive Cloud Sync, Soft Spot requests <strong>only</strong> the strictly sandboxed <code>https://www.googleapis.com/auth/drive.appdata</code> scope (Google Drive's hidden application data folder) plus basic account identification (your email address via Drive <code>about</code> metadata) to prevent mixing two different Google accounts on the same device.
+      If you voluntarily connect Google Cloud Sync, Soft Spot requests <strong>only</strong> the strictly sandboxed <code>https://www.googleapis.com/auth/drive.appdata</code> scope (Google Drive's hidden application data folder) plus basic account identification (your email address via Drive <code>about</code> metadata) to prevent mixing two different Google accounts on the same device.
     </p>
     <ul>
       <li><strong>Strict Sandbox:</strong> Soft Spot cannot see, list, read, modify, or delete any of your regular Google Drive files or folders.</li>
-      <li><strong>Opt-Out API Key Sync (ON by Default):</strong> When Google Drive Cloud Sync is connected, syncing your personal Gemini API key and Discogs token across your own devices is <strong>enabled by default</strong> in a separate private <code>ss_v2_secrets_*.json</code> file inside your <code>appDataFolder</code>. You can turn this <strong>OFF</strong> anytime under <strong>Settings → 1. Cloud Sync &amp; Data</strong> (recommended on shared or public computers).</li>
+      <li><strong>Opt-Out API Key Sync (ON by Default):</strong> When Google Cloud Sync is connected, syncing your personal Gemini API key and Discogs token across your own devices is <strong>enabled by default</strong> in a separate private <code>ss_v2_secrets_*.json</code> file inside your <code>appDataFolder</code>. You can turn this <strong>OFF</strong> anytime under <strong>Settings → 1. Google Cloud Sync &amp; Data</strong> (recommended on shared or public computers).</li>
       <li><strong>Dedicated Music Library Sync File:</strong> Imported music library sources and playlist toggle states are synced in a separate private <code>ss_v2_library_*.json</code> file inside your <code>appDataFolder</code> so your libraries converge cleanly across devices.</li>
       <li><strong>Google API Services User Data Policy:</strong> Soft Spot's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener">Google API Services User Data Policy ↗</a>, including the <strong>Limited Use</strong> requirements. Soft Spot does not sell Google user data, does not use Google user data for advertising, and never transfers Google Drive data to any Soft Spot server (none exists).</li>
     </ul>
@@ -84,7 +84,7 @@
   <div class="legal-card">
     <h2>4. Data Retention &amp; Deletion</h2>
     <ol>
-      <li><strong>One-Click Full Wipe (Local + Cloud):</strong> Open <strong>Settings → 1. Cloud Sync &amp; Data → Danger Zone → Delete Everything &amp; Start Fresh</strong>. Confirming this permanently erases all local IndexedDB stores, photos, music libraries, Taste Profile, settings, API keys, and caches — and, if you are signed in to Google Drive, also deletes all private Soft Spot files inside your Google Drive <code>appDataFolder</code> and signs you out. (Your Discogs.com collection itself is never deleted.)</li>
+      <li><strong>One-Click Full Wipe (Local + Cloud):</strong> Open <strong>Settings → 1. Google Cloud Sync &amp; Data → Danger Zone → Delete Everything &amp; Start Fresh</strong>. Confirming this permanently erases all local IndexedDB stores, photos, music libraries, Taste Profile, settings, API keys, and caches — and, if you are signed in to Google Cloud Sync, also deletes all private Soft Spot files inside your Google Drive <code>appDataFolder</code> and signs you out. (Your Discogs.com collection itself is never deleted.)</li>
       <li><strong>Manual Browser or Drive Deletion:</strong> You can also clear site storage in your browser settings, delete hidden app data at <a href="https://drive.google.com/drive/settings" target="_blank" rel="noopener">Google Drive Settings → Manage Apps ↗</a>, or revoke Google access anytime at <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener">Google Account Permissions ↗</a>.</li>
       <li><strong>Revoke API Credentials:</strong> You may revoke or delete your Gemini API key or Discogs token directly in each provider's dashboard at any time.</li>
     </ol>
@@ -98,7 +98,7 @@
   </div>
 
   <div class="legal-footer">
-    <span>Soft Spot v2.6.0 · Zero-Backend PWA</span>
+    <span>Soft Spot v2.6.1 · Zero-Backend PWA</span>
     <div class="inline-actions" style="gap:10px;">
       <a href="./terms" style="color:var(--accent-text); font-weight:700; text-decoration:none;">Terms of Service</a>
       <a href="./" style="color:var(--text); font-weight:800; text-decoration:none;">← Return to Soft Spot</a>
