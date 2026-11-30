@@ -1,4 +1,4 @@
-/* softspot-shell: 2.6.2 */
+/* softspot-shell: 2.6.3 */
 :root {
   color-scheme: dark;
   --bg: #0a0a0a;
@@ -1748,29 +1748,93 @@ body.has-audio.has-status .toast { bottom: calc(212px + var(--safe-bottom)); }
   padding-top: 0;
   border-top: none;
 }
-.key-config-details {
+
+/* Inline currency symbol prefix for High-Value Alert input */
+.currency-input-wrap {
+  display: flex;
+  align-items: stretch;
   background: var(--well);
   border-radius: 0px;
-  margin-bottom: 12px;
 }
-.key-config-summary {
-  padding: 11px 12px;
-  font-size: 0.82rem;
+.currency-prefix {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+  background: var(--card-2);
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+  border-radius: 0px;
+}
+.currency-input-wrap input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border-radius: 0px;
+}
+
+/* Compact Seller Settings Recheck inline row */
+.vg-toggle-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.btn-recheck-mini {
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  width: auto;
+}
+
+/* Onboarding Step 1 Welcome Back checklist card & taller manual taste textarea */
+.welcome-back-card {
+  background: var(--well);
+  padding: 12px;
+  margin-bottom: 10px;
+  box-shadow: inset 3px 0 0 var(--green);
+  border-radius: 0px;
+}
+.welcome-back-title {
+  font-size: 0.88rem;
   font-weight: 800;
   color: var(--text);
-  cursor: pointer;
-  list-style: none;
+  margin-bottom: 8px;
+}
+.welcome-back-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+.welcome-back-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  user-select: none;
+  font-size: 0.78rem;
+  padding: 5px 8px;
+  background: var(--card);
+  border-radius: 0px;
 }
-.key-config-summary::-webkit-details-marker { display: none; }
-.key-config-summary.is-valid { color: var(--green-text); }
-.key-config-summary.is-invalid { color: var(--red-text); }
-.key-config-body {
-  padding: 0 12px 12px;
+.welcome-back-row strong {
+  color: var(--text);
+}
+.welcome-back-row .wb-ok { color: var(--green-text); font-weight: 700; }
+.welcome-back-row .wb-warn { color: var(--yellow-text); font-weight: 700; }
+.welcome-back-row .wb-err { color: var(--red-text); font-weight: 700; }
+.welcome-back-row .wb-muted { color: var(--muted); font-weight: 600; }
+
+#obTasteDna {
+  min-height: 150px;
+}
+#obDraftedTastePreview {
+  min-height: 130px;
 }
 
 /* 3-column single-row tutorial footer & compact photo guide table */

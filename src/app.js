@@ -1,4 +1,4 @@
-/* softspot-shell: 2.6.2 */
+/* softspot-shell: 2.6.3 */
 (() => {
   'use strict';
   const CC = window.CC;
@@ -40,7 +40,7 @@
   const STASH_SORT_KEY = 'cratecheck_stash_sort_v1';
   const ONBOARDING_DONE_KEY = 'cratecheck_onboarding_done_v1';
   const THEME_KEY = 'cratecheck_theme_v1';
-  const TASTE_CACHE_VER = 'v262';
+  const TASTE_CACHE_VER = 'v263';
   const RAW_EXT_RX = /\.(arw|dng|cr2|cr3|nef|nrw|orf|raf|rw2|pef|srw|raw)$/i;
   const RAW_MIME_RX = /(raw|x-sony-arw|x-canon-cr2|x-nikon-nef|x-adobe-dng)/i;
   const MAX_PHOTO_BYTES = 24 * 1024 * 1024;
@@ -71,6 +71,8 @@
   const hydratingStashIds = new Set();
   const autoHydrateAttemptedIds = new Set();
   let googleSyncInFlight = false;
+  let googleSyncPromise = null;
+  let obDriveConnecting = false;
   let googleAutoSyncTimer = null;
   let cloudFollowupNeeded = false;
   let cloudAccountMismatch = null;
@@ -386,6 +388,7 @@
     batchAutoCropCancelled = true;
     CC.cancelAI();
     CC.cancelDiscogsEnrich();
+    CC.cancelStashPriceRefresh();
     setStatus('', false);
     toast('Cancelled');
   };
@@ -506,6 +509,11 @@
   }
 
   window.onToggleFetchVg = (checked) => {
+    if (cfg.discogsSellerEnabled === false) {
+      updateVgSellerUI();
+      toast('Enable free Discogs Seller Settings first, then tap ↻ Recheck', 3800);
+      return;
+    }
     const val = Boolean(checked);
     const el1 = document.getElementById('cfgFetchVg');
     const el2 = document.getElementById('cfgFetchVgGeneral');
@@ -514,65 +522,101 @@
     autoSavePreference('discogs');
   };
 
-  function updateApiKeyDetailsState({ autoToggle = false } = {}) {
-    const gDet = document.getElementById('detGeminiKeyConfig');
-    const gSum = document.getElementById('sumGeminiKeyConfig');
-    const aiConfigured = CC.isAiReady();
-    if (gSum) {
-      if (aiConfigured && cfg.geminiKeyInvalid) {
-        gSum.textContent = '❌ Gemini API Key Invalid — Click to fix ▾';
-        gSum.className = 'key-config-summary is-invalid';
-      } else if (aiConfigured) {
-        gSum.textContent = '🔑 API Key Configured — Click to edit or re-test ▾';
-        gSum.className = 'key-config-summary is-valid';
-      } else {
-        gSum.textContent = '🔑 Configure Gemini API Key ▾';
-        gSum.className = 'key-config-summary';
-      }
-    }
-    if (gDet) {
-      if (!aiConfigured || cfg.geminiKeyInvalid) {
-        gDet.open = true;
-      } else if (autoToggle) {
-        gDet.open = false;
-      }
-    }
-
-    const dDet = document.getElementById('detDiscogsKeyConfig');
-    const dSum = document.getElementById('sumDiscogsKeyConfig');
-    const dHasTok = Boolean(String(cfg.discogsToken || '').trim());
-    const dVerified = Boolean(dHasTok && String(cfg.discogsUser || '').trim() && !cfg.discogsTokenInvalid);
-    if (dSum) {
-      if (dHasTok && cfg.discogsTokenInvalid) {
-        dSum.textContent = '❌ Discogs Token Invalid — Click to fix ▾';
-        dSum.className = 'key-config-summary is-invalid';
-      } else if (dVerified) {
-        dSum.textContent = `🔑 Token Verified (@${cfg.discogsUser}) — Click to edit ▾`;
-        dSum.className = 'key-config-summary is-valid';
-      } else {
-        dSum.textContent = '🔑 Configure Discogs Token ▾';
-        dSum.className = 'key-config-summary';
-      }
-    }
-    if (dDet) {
-      if (!dVerified) {
-        dDet.open = true;
-      } else if (autoToggle) {
-        dDet.open = false;
-      }
-    }
+  function updateVgSellerUI() {
+    const el1 = document.getElementById('cfgFetchVg');
+    const el2 = document.getElementById('cfgFetchVgGeneral');
+    const h1 = document.getElementById('vgSellerHintGeneral');
+    const h2 = document.getElementById('vgSellerHintDiscogs');
+    const sellerDisabled = cfg.discogsSellerEnabled === false;
+    const checkedVal = sellerDisabled ? false : cfg.fetchVgSuggestions === true;
+    [el1, el2].forEach(el => {
+      if (!el) return;
+      el.checked = checkedVal;
+      el.disabled = sellerDisabled;
+    });
+    const hintHtml = sellerDisabled
+      ? `Enable free <a href="https://www.discogs.com/settings/seller/" target="_blank" rel="noopener" style="color:var(--accent-text); font-weight:700;">Discogs Seller Settings ↗</a> to unlock VG+ estimates, then tap <strong>↻ Recheck</strong>.`
+      : (cfg.discogsSellerEnabled === true
+        ? `✅ Discogs Seller Settings active — adds +1 API call per single scan for VG+ price suggestions.`
+        : `Free to enable in <a href="https://www.discogs.com/settings/seller/" target="_blank" rel="noopener" style="color:var(--accent-text); font-weight:700;">Discogs Seller Settings ↗</a> (no fees or listings required; adds +1 API call per scan).`);
+    [h1, h2].forEach(h => { if (h) h.innerHTML = hintHtml; });
   }
+
+  window.recheckDiscogsSellerSettingsUI = async () => {
+    if (!String(cfg.discogsToken || '').trim() || !String(cfg.discogsUser || '').trim()) {
+      toast('Verify your Discogs account first', 3000);
+      return;
+    }
+    if (isDeviceOffline()) {
+      toast('Could not reach Discogs — you appear to be offline.', 3200);
+      return;
+    }
+    setStatus('Checking Discogs Seller Settings...', true);
+    const res = await CC.probeDiscogsSellerSettings();
+    setStatus('', false);
+    updateVgSellerUI();
+    if (res.enabled === true) {
+      toast('✅ Discogs Seller Settings active — VG+ price suggestions unlocked!', 3600);
+    } else if (res.enabled === false) {
+      toast('Seller Settings not enabled yet — enable free at discogs.com/settings/seller/ then tap ↻ Recheck', 4600);
+    } else {
+      toast('Could not check Seller Settings right now — try again in a moment', 3400);
+    }
+  };
+
+  window.refreshAllStashPricesUI = async () => runButtonGuarded('btnRefreshAllStashPrices', '⏳ Refreshing...', async () => {
+    if (!String(cfg.discogsToken || '').trim() || !String(cfg.discogsUser || '').trim()) {
+      toast('Verify your Discogs account first');
+      return;
+    }
+    if (isDeviceOffline()) {
+      toast('Could not reach Discogs — you appear to be offline.', 3200);
+      return;
+    }
+    const uniqueIds = new Set(stashCache.map(x => Number(x?.discogs_id || 0)).filter(id => id > 0));
+    if (!uniqueIds.size) {
+      toast('No Discogs-linked items in your Stash yet', 3000);
+      return;
+    }
+    if (!confirm(`Refresh Discogs market values for ${uniqueIds.size} unique release${uniqueIds.size === 1 ? '' : 's'} in your Stash? Photos, grades, and notes will not be touched.`)) {
+      return;
+    }
+    try {
+      const res = await CC.refreshAllStashPrices({
+        onItemUpdated: async () => {
+          await loadStashCache();
+          if (currentView === 'stash') renderStash();
+        }
+      });
+      await loadStashCache();
+      renderStash();
+      updateVgSellerUI();
+      updateCloudUI();
+      if (res.updatedRows > 0) scheduleGoogleAutoSync();
+      setStatus('', false);
+      if (res.cancelled) {
+        toast(`Stopped — refreshed ${res.refreshedReleases}/${res.totalTargets} release(s)`, 3800);
+      } else if (res.vgBlockedNotice) {
+        toast(`💰 Refreshed ${res.refreshedReleases} release(s) · VG+ skipped (enable Discogs Seller Settings)`, 4600);
+      } else {
+        toast(`💰 Refreshed values for ${res.refreshedReleases} release(s) (${res.updatedRows} Stash row${res.updatedRows === 1 ? '' : 's'} updated)!`, 4000);
+      }
+    } catch (err) {
+      setStatus('', false);
+      toast('Refresh failed: ' + (err?.message || 'Error'), 4600);
+    }
+  });
 
   function handleAuthStateChange(kind) {
     if (kind === 'discogs_invalid') {
       populateFolders();
       updateDiscogsCollectionUI();
+      updateVgSellerUI();
       const badge = document.getElementById('discogsUserBadge');
       if (badge) {
         badge.style.color = 'var(--red-text)';
         badge.textContent = '❌ Invalid or revoked token — generate a new Personal Access Token';
       }
-      updateApiKeyDetailsState({ autoToggle: true });
       refreshNotice();
     } else if (kind === 'gemini_invalid') {
       const badge = document.getElementById('aiStatusBadge');
@@ -580,10 +624,9 @@
         badge.style.color = 'var(--red-text)';
         badge.textContent = '❌ Invalid Gemini API key — paste a valid key from Google AI Studio';
       }
-      updateApiKeyDetailsState({ autoToggle: true });
       refreshNotice();
     } else {
-      updateApiKeyDetailsState({ autoToggle: false });
+      updateVgSellerUI();
       refreshNotice();
     }
   }
@@ -612,7 +655,9 @@
     const code = CC.getDisplayCurrency();
     const sym = CC.getCurrencySymbol(code);
     const lbl = document.getElementById('cfgThresholdLabel');
-    if (lbl) lbl.textContent = `High-Value Alert (${code} ${sym})`;
+    if (lbl) lbl.textContent = 'High-Value Alert';
+    const pref = document.getElementById('thresholdCurrencyPrefix');
+    if (pref) pref.textContent = sym;
   }
 
   window.onDisplayCurrencyChange = (code) => {
@@ -631,20 +676,16 @@
 
   window.guideUserToSetting = (which = 'gemini') => {
     const map = {
-      general: { accId: 'accGeneral', fieldId: 'cfgDisplayCurrency', keyDetId: '' },
-      gemini: { accId: 'accAi', fieldId: 'cfgGeminiKey', keyDetId: 'detGeminiKeyConfig' },
-      discogs: { accId: 'accDiscogs', fieldId: 'cfgDiscogsToken', keyDetId: 'detDiscogsKeyConfig' },
-      taste: { accId: 'accMusic', fieldId: 'cfgTasteDna', keyDetId: '' },
-      cloud: { accId: 'accCloud', fieldId: 'btnGoogleSignIn', keyDetId: '' }
+      general: { accId: 'accGeneral', fieldId: 'cfgDisplayCurrency' },
+      gemini: { accId: 'accAi', fieldId: 'cfgGeminiKey' },
+      discogs: { accId: 'accDiscogs', fieldId: 'cfgDiscogsToken' },
+      taste: { accId: 'accMusic', fieldId: 'cfgTasteDna' },
+      cloud: { accId: 'accCloud', fieldId: 'btnGoogleSignIn' }
     };
     const target = map[which] || map.gemini;
     switchView('settings');
     const acc = document.getElementById(target.accId);
     if (acc) acc.open = true;
-    if (target.keyDetId) {
-      const kd = document.getElementById(target.keyDetId);
-      if (kd) kd.open = true;
-    }
     const field = document.getElementById(target.fieldId);
     if (field) {
       setTimeout(() => {
@@ -775,7 +816,7 @@
     updateCloudUI();
     updateAiPillUI();
     updateRatePill();
-    updateApiKeyDetailsState({ autoToggle: false });
+    updateVgSellerUI();
 
     if (pGen) {
       pGen.textContent = `${CC.getDisplayCurrency()} · ${cfg.theme === 'light' ? 'Light' : 'Dark'}`;
@@ -4637,7 +4678,7 @@ FRANKEN-COPY DETECTOR (PACKAGING VS. PHYSICAL MEDIA MISMATCH — CRITICAL):
 OCR RULES:
 - Ignore non-catalog manufacturing/tax/standard codes (Dolby, HX Pro, TSE, TS-2240, KTB, JASRAC, GEMA, BIEM) for "raw_catalog_number".
 - Read EVERY visible song title verbatim in "visible_tracks" so we can verify Discogs listings against the actual media.
-- Read exact physical shell/window/spine/pressing clues: shell color, timing window markings ("100-50-0" vs "0-50-0" vs blank vs dots), plant codes ("SR", "AR", "CR"), screws vs welded, paper label vs direct print, club stamps ("CRC", "BMG"), country/address text, copyright years, and cut-out markings.
+- Read exact physical shell/window/spine/pressing clues: shell color, timing window markings ("100-50-0" vs "0-50-0" vs blank vs dots), plant codes ("SR", "AR", "CR"), screws vs welded, paper label vs direct print, club stamps ("CRC", "BMG"), country/address text, copyright years, cut-out markings, and any visible case candy or inserts (posters, stickers, hype stickers, mail-in cards, lyric sleeves, booklets, obi strips).
 - ANTI-HALLUCINATION CLUB RULE: NEVER guess "CRC" or "BMG" unless you quote the EXACT legible club text visibly printed in the photo inside "club_evidence". Otherwise set "club_evidence": "" and "club_edition": "None" or "Unknown".
 
 AUTO-CROP & SPINE ORIENTATION RULES:
@@ -4654,6 +4695,7 @@ STRICT DISCOGS SELLER GRADING RULES (Be brutally honest and conservative — nev
 3. Sleeve Condition MUST be one of: ${JSON.stringify(SLEEVE_GRADES)} (No case/cover or wrong-album case = "No Cover"; blank replacement = "Generic").
 4. When between two grades, ALWAYS pick the LOWER grade. NEVER say "mint" unless factory sealed.
 5. TRANSCRIBE VERBATIM any notable ink stamps, radio/library/club property stamps, promo stamps, stickers, or handwritten markings in "condition_note".
+6. CASE CANDY & INSERTS: Explicitly document any visible inserts or case candy (posters, hype stickers, mail-in cards, stickers, lyric sheets/sleeves, booklets, obi strips) and their condition in "condition_note".
 
 Return ONLY valid JSON:
 {
@@ -7157,6 +7199,7 @@ PHOTO-SCOPE, SPINE & VERBATIM MARKING RULES:
 - If ONLY the bare cassette shell or bare disc is shown (no case, no J-card, no cover insert), set "sleeve_condition": "No Cover" and note loose media in "condition_note".
 - ALWAYS inspect [Spine] (and all edges) for punch holes, drill holes, saw cuts / cut-out notches, cracked hinges, edge splitting, spine fading, or creases, and report them explicitly.
 - VERBATIM TRANSCRIPTION: Whenever you see notable ink stamps, radio/station/club/library property stamps (e.g., "Property of ... Milwaukee"), promo stamps, price/hype stickers, or handwritten names/dates/markings on the insert, case, shell, or label, TRANSCRIBE the exact readable text verbatim in "condition_note" (and list it in "sleeve_defects" or "media_defects").
+- CASE CANDY & INSERTS: Explicitly document any visible inserts or case candy (posters, hype stickers, mail-in cards, stickers, lyric sheets/sleeves, booklets, obi strips) and their physical condition in "condition_note".
 
 STRICT DISCOGS SELLER GRADING RULES (Be brutally honest and conservative — never over-grade!):
 1. List every flaw first in "media_defects" and "sleeve_defects" (including spine cut-out markings: hole punches, drill holes, saw cuts, notched corners, cracked hinges, or stamps).
@@ -12083,13 +12126,10 @@ Return ONLY valid JSON:
     const pqEl = document.getElementById('cfgPhotoQuality');
     if (pqEl) pqEl.value = cfg.photoQuality || 'medium';
     document.getElementById('cfgDiscogsToken').value = cfg.discogsToken || '';
-    document.getElementById('cfgHomeCountry').value = cfg.homeCountry ?? 'US';
     const curEl = document.getElementById('cfgDisplayCurrency');
     if (curEl) curEl.value = CC.getDisplayCurrency();
     updateThresholdCurrencyLabel();
-    document.getElementById('cfgFetchVg').checked = cfg.fetchVgSuggestions === true;
-    const fgGen = document.getElementById('cfgFetchVgGeneral');
-    if (fgGen) fgGen.checked = cfg.fetchVgSuggestions === true;
+    updateVgSellerUI();
     document.getElementById('cfgThreshold').value = cfg.threshold ?? 20;
     document.getElementById('cfgVoice').checked = Boolean(cfg.voice);
     const openInMap = [
@@ -12198,27 +12238,32 @@ Return ONLY valid JSON:
     if (activeStashItem?.id) openStashDetail(activeStashItem.id, true);
   }
 
-  // Serialized in-tab cloud runner: prevents overlapping runs and schedules follow-up if edits arrive mid-sync
+  // Serialized in-tab cloud runner: awaits active in-flight promise instead of returning null (prevents race failures!)
   async function runCloudSerialized(label, fn) {
-    if (googleSyncInFlight) {
+    if (googleSyncInFlight && googleSyncPromise) {
       cloudFollowupNeeded = true;
-      return null;
+      return await googleSyncPromise;
     }
     googleSyncInFlight = true;
     cloudFollowupNeeded = false;
     setCloudButtonsDisabled(true);
     updateCloudUI(label);
-    try {
-      return await fn();
-    } finally {
-      googleSyncInFlight = false;
-      setCloudButtonsDisabled(false);
-      updateCloudUI();
-      if (cloudFollowupNeeded) {
-        cloudFollowupNeeded = false;
-        scheduleGoogleAutoSync();
+    const activePromise = (async () => {
+      try {
+        return await fn();
+      } finally {
+        googleSyncInFlight = false;
+        googleSyncPromise = null;
+        setCloudButtonsDisabled(false);
+        updateCloudUI();
+        if (cloudFollowupNeeded) {
+          cloudFollowupNeeded = false;
+          scheduleGoogleAutoSync();
+        }
       }
-    }
+    })();
+    googleSyncPromise = activePromise;
+    return await activePromise;
   }
 
   // Single shared pull helper used by BOTH "Connect Google Cloud" and "Load from Cloud" (ZERO cloud writes!)
@@ -12300,12 +12345,11 @@ Return ONLY valid JSON:
     }
   });
 
-  // 1. Connect Google Cloud: sign in (1-tap hint skips consent) -> identify account -> immediately await initial pull in ONE click
+  // 1. Connect Google Cloud: always show Google account picker -> identify account -> immediately await initial pull
   window.googleConnectAndLoad = async () => runButtonGuarded('btnGoogleSignIn', '⏳ Connecting...', async () => {
     saveSettings(true, 'cloud');
     try {
-      const hintEmail = cfg.googleEmail || cfg.googleBoundEmail || '';
-      await CC.requestGoogleAccessToken('', hintEmail);
+      await CC.requestGoogleAccessToken('select_account', '');
       updateCloudUI();
       return await performSharedGooglePull({ quiet: false });
     } catch (err) {
@@ -12671,6 +12715,7 @@ Return ONLY valid JSON:
       cfg.geminiKey = nextGeminiKey;
       if (nextGeminiKey !== prevGeminiKey) {
         cfg.geminiKeyInvalid = false;
+        cfg.geminiKeyVerified = false;
         const badge = document.getElementById('aiStatusBadge');
         if (badge && !nextGeminiKey) badge.textContent = '';
       }
@@ -12694,6 +12739,7 @@ Return ONLY valid JSON:
       // C11: Reset Discogs account identity & folders whenever token changes so stale credentials never mix!
       if (nextDiscogsToken !== prevDiscogsToken) {
         cfg.discogsTokenInvalid = false;
+        cfg.discogsSellerEnabled = null;
         cfg.discogsUser = '';
         cfg.discogsFolders = [{ id: 1, name: 'Uncategorized' }];
         if (cfg.discogsFolderId !== 'auto') cfg.discogsFolderId = '1';
@@ -12702,11 +12748,11 @@ Return ONLY valid JSON:
       } else {
         cfg.discogsFolderId = document.getElementById('cfgDiscogsFolder')?.value || '1';
       }
-      cfg.homeCountry = document.getElementById('cfgHomeCountry')?.value ?? 'US';
+      cfg.homeCountry = '';
       const curEl = document.getElementById('cfgDisplayCurrency');
       if (curEl) cfg.displayCurrency = curEl.value || 'USD';
       updateThresholdCurrencyLabel();
-      const vgChecked = document.getElementById('cfgFetchVg')?.checked === true;
+      const vgChecked = cfg.discogsSellerEnabled === false ? false : (document.getElementById('cfgFetchVg')?.checked === true);
       cfg.fetchVgSuggestions = vgChecked;
       const vgGenEl = document.getElementById('cfgFetchVgGeneral');
       if (vgGenEl) vgGenEl.checked = vgChecked;
@@ -12732,13 +12778,31 @@ Return ONLY valid JSON:
     }
 
     const prefsChanged = prefKeys.some(k => JSON.stringify(cfg[k]) !== prevVals[k]);
-    const anySecretValueChanged = secretKeys.some(k => JSON.stringify(cfg[k]) !== prevVals[k]);
+    // NEVER upload unverified/invalid API keys! Only mark secretsDirty when a key is explicitly cleared ("")
+    // or when verified Discogs metadata (folder/fields) changed or Sync Secrets was just enabled with verified keys.
+    const geminiExplicitlyCleared = Boolean(prevGeminiKey && !String(cfg.geminiKey || '').trim());
+    const discogsExplicitlyCleared = Boolean(prevDiscogsToken && !String(cfg.discogsToken || '').trim());
+    const verifiedDiscogsMetaChanged = Boolean(
+      String(cfg.discogsUser || '').trim() && !cfg.discogsTokenInvalid &&
+      ['discogsFolderId', 'discogsFolders', 'discogsFields'].some(k => JSON.stringify(cfg[k]) !== prevVals[k])
+    );
     const syncSecretsJustEnabled = !prevSyncSecrets && Boolean(cfg.googleSyncSecrets);
-    if (syncSecretsJustEnabled || anySecretValueChanged) {
+    const safeUploadCheck = CC.buildSafeSecretsForUpload();
+    const shouldMarkSecretsDirty = Boolean(
+      geminiExplicitlyCleared ||
+      discogsExplicitlyCleared ||
+      verifiedDiscogsMetaChanged ||
+      (syncSecretsJustEnabled && safeUploadCheck.hasAnyVerifiedSecret)
+    );
+    if (shouldMarkSecretsDirty) {
       CC.touchSecretsUpdatedAt();
       cfg.secretsDirty = true;
+    } else if (String(cfg.geminiKey || '').trim() !== prevGeminiKey || String(cfg.discogsToken || '').trim() !== prevDiscogsToken) {
+      // Locally edited to a new unverified value: bump secretsUpdatedAt so pull doesn't clobber local edit,
+      // while keeping secretsDirty false until verified!
+      CC.touchSecretsUpdatedAt();
     }
-    const secretsChanged = Boolean(cfg.googleSyncSecrets) && (anySecretValueChanged || syncSecretsJustEnabled);
+    const secretsChanged = Boolean(cfg.googleSyncSecrets) && shouldMarkSecretsDirty;
     const syncedSettingChanged = prefsChanged || secretsChanged;
 
     CC.persistCfg(syncedSettingChanged);
@@ -12747,7 +12811,7 @@ Return ONLY valid JSON:
       updateDiscogsCollectionUI();
       if (currentView === 'stash') renderStash();
     }
-    updateApiKeyDetailsState({ autoToggle: false });
+    updateVgSellerUI();
     updateAiPillUI();
     updateRatePill();
     refreshNotice();
@@ -12788,22 +12852,25 @@ Return ONLY valid JSON:
     try {
       await CC.callAI([{ text: 'Return ONLY valid JSON: {"ok": true}' }], null, { retryLabel: 'Gemini Test' });
       cfg.geminiKeyInvalid = false;
+      cfg.geminiKeyVerified = true;
       CC.touchSecretsUpdatedAt();
+      if (cfg.googleSyncSecrets) cfg.secretsDirty = true;
       CC.persistCfg();
       badge.style.color = 'var(--green-text)';
       badge.textContent = `✅ Connected (${cfg.geminiModel})`;
-      updateApiKeyDetailsState({ autoToggle: true });
       refreshNotice();
+      updateCloudUI();
+      scheduleGoogleAutoSync();
       setStatus('', false);
       toast(`✅ Connected to ${aiEngineLabel()}!`);
       return true;
     } catch (err) {
       setStatus('', false);
+      cfg.geminiKeyVerified = false;
       badge.style.color = 'var(--red-text)';
       badge.textContent = err?.code === 'GEMINI_KEY_INVALID'
         ? '❌ Invalid Gemini API key — paste a valid key from Google AI Studio'
         : `❌ ${err?.message || 'Error'}`;
-      updateApiKeyDetailsState({ autoToggle: true });
       refreshNotice();
       if (err.name !== 'AbortError') toast('Gemini test failed: ' + err.message, 5200);
       return false;
@@ -12819,13 +12886,14 @@ Return ONLY valid JSON:
       cfg.discogsUser = '';
       cfg.discogsFolders = [{ id: 1, name: 'Uncategorized' }];
       cfg.discogsTokenInvalid = true;
+      cfg.discogsSellerEnabled = null;
       CC.persistCfg();
       populateFolders();
+      updateVgSellerUI();
       if (badge) {
         badge.style.color = 'var(--red-text)';
         badge.textContent = '❌ Invalid or revoked token — generate a new Personal Access Token';
       }
-      updateApiKeyDetailsState({ autoToggle: true });
       refreshNotice();
       toast('Invalid or revoked Discogs token — paste a valid Personal Access Token.', 4400);
       return false;
@@ -12858,11 +12926,14 @@ Return ONLY valid JSON:
         activeDiscogsFolderFilter = null;
       }
 
+      // Auto-detect free Discogs Seller Settings (unlocks or locks VG+ Price Suggestions accurately)
+      await CC.probeDiscogsSellerSettings().catch(() => null);
+
       CC.touchSecretsUpdatedAt();
       if (cfg.googleSyncSecrets) cfg.secretsDirty = true;
       CC.persistCfg();
       populateFolders();
-      updateApiKeyDetailsState({ autoToggle: true });
+      updateVgSellerUI();
       refreshNotice();
       updateCloudUI();
       scheduleGoogleAutoSync();
@@ -12876,16 +12947,17 @@ Return ONLY valid JSON:
         cfg.discogsUser = '';
         cfg.discogsFolders = [{ id: 1, name: 'Uncategorized' }];
         cfg.discogsTokenInvalid = true;
+        cfg.discogsSellerEnabled = null;
         CC.persistCfg();
       }
       populateFolders();
+      updateVgSellerUI();
       if (badge) {
         badge.style.color = 'var(--red-text)';
         badge.textContent = isBadTok
           ? '❌ Invalid or revoked token — generate a new Personal Access Token'
           : `❌ ${err?.message || 'Verification failed'}`;
       }
-      updateApiKeyDetailsState({ autoToggle: true });
       refreshNotice();
       toast('Discogs verify failed: ' + (err?.message || 'Error'), 4400);
       return false;
@@ -13534,25 +13606,129 @@ Return ONLY valid JSON:
   }
 
   // ==================== FIRST-RUN WELCOME & GATED SETUP WIZARD ====================
-  let obTutSlide = 0;
-
-  function renderObTutorialSlide() {
-    const total = 3;
-    obTutSlide = Math.max(0, Math.min(total - 1, Number(obTutSlide) || 0));
-    for (let i = 0; i < total; i++) {
-      document.getElementById(`obTutSlide${i}`)?.classList.toggle('hidden', i !== obTutSlide);
+  function renderObWelcomeBackCard(stashCount = stashCache.length) {
+    const box = document.getElementById('obWelcomeBackBox');
+    if (!box) return;
+    if (!CC.isGoogleSignedIn()) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
     }
-    const sub = document.getElementById('obTutSubStep');
-    if (sub) sub.textContent = `${obTutSlide + 1} OF ${total}`;
-    document.querySelectorAll('#obSlide5 [data-ob-dot]').forEach(d => {
-      d.classList.toggle('active', Number(d.dataset.obDot) === obTutSlide);
-    });
-    const nextBtn = document.getElementById('obTutNextBtn');
-    if (nextBtn) nextBtn.textContent = obTutSlide === total - 1 ? 'Start Scanning ✓' : 'Next →';
+    const hasTaste = Boolean(String(spotifyProfile?.tasteDna || '').trim() || Number(spotifyProfile?.totalArtists || 0) > 0);
+    const gemStatusHtml = obGeminiVerified
+      ? `<span class="wb-ok">✅ Verified</span>`
+      : (cfg.geminiKeyInvalid
+        ? `<span class="wb-err">⚠️ Invalid key</span>`
+        : `<span class="wb-warn">⚠️ Needs key</span>`);
+    const discogsStatusHtml = obDiscogsVerified && cfg.discogsUser
+      ? `<span class="wb-ok">✅ Verified @${esc(cfg.discogsUser)}</span>`
+      : (cfg.discogsTokenInvalid
+        ? `<span class="wb-err">⚠️ Invalid token</span>`
+        : `<span class="wb-warn">⚠️ Needs token</span>`);
+    const tasteStatusHtml = hasTaste
+      ? `<span class="wb-ok">✅ Ready</span>`
+      : `<span class="wb-muted">Optional — not set yet</span>`;
+
+    let ctaHtml = '';
+    if (obGeminiVerified && obDiscogsVerified && hasTaste) {
+      ctaHtml = `
+        <div class="ob-btn-stack">
+          <button type="button" class="btn btn-green btn-sm" style="width:100%;" onclick="finishOnboardingWizard(false)">🚀 Enter Soft Spot</button>
+          <button type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="obGoStep(2)">Review Setup Steps</button>
+        </div>`;
+    } else {
+      let targetStep = 4;
+      let ctaLabel = 'Continue Setup →';
+      if (!obGeminiVerified) {
+        targetStep = 2;
+        ctaLabel = cfg.geminiKeyInvalid ? 'Continue Setup (Fix Gemini) →' : 'Continue Setup (Add Gemini) →';
+      } else if (!obDiscogsVerified) {
+        targetStep = 3;
+        ctaLabel = cfg.discogsTokenInvalid ? 'Continue Setup (Fix Discogs) →' : 'Continue Setup (Add Discogs) →';
+      }
+      ctaHtml = `
+        <div class="ob-btn-stack">
+          <button type="button" class="btn btn-green btn-sm" style="width:100%;" onclick="obGoStep(${targetStep})">${ctaLabel}</button>
+          ${obGeminiVerified && obDiscogsVerified ? `<button type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="finishOnboardingWizard(false)">🚀 Enter Soft Spot</button>` : ''}
+        </div>`;
+    }
+
+    box.innerHTML = `
+      <div class="welcome-back-title">👋 Welcome Back</div>
+      <div class="welcome-back-list">
+        <div class="welcome-back-row"><strong>Cloud Stash</strong><span class="${stashCount > 0 ? 'wb-ok' : 'wb-muted'}">${stashCount > 0 ? `✅ ${stashCount} item${stashCount === 1 ? '' : 's'} loaded` : '0 items'}</span></div>
+        <div class="welcome-back-row"><strong>Gemini AI</strong>${gemStatusHtml}</div>
+        <div class="welcome-back-row"><strong>Discogs</strong>${discogsStatusHtml}</div>
+        <div class="welcome-back-row"><strong>Taste Profile &amp; Music</strong>${tasteStatusHtml}</div>
+      </div>
+      ${ctaHtml}
+    `;
+    box.classList.remove('hidden');
   }
+
+  async function liveVerifyPulledOnboardingKeys() {
+    const st = document.getElementById('obDriveStatus');
+    const gInput = document.getElementById('obGeminiKey');
+    if (gInput) gInput.value = cfg.geminiKey || '';
+    const dInput = document.getElementById('obDiscogsToken');
+    if (dInput) dInput.value = cfg.discogsToken || '';
+
+    obGeminiVerified = false;
+    obDiscogsVerified = false;
+
+    const hasGemKey = Boolean(String(cfg.geminiKey || '').trim());
+    const hasDTok = Boolean(String(cfg.discogsToken || '').trim());
+
+    if (hasGemKey) {
+      if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Verifying loaded Gemini key...'; }
+      try {
+        await CC.callAI([{ text: 'Return ONLY valid JSON: {"ok": true}' }], null, { retryLabel: 'Verify Gemini' });
+        cfg.geminiKeyInvalid = false;
+        cfg.geminiKeyVerified = true;
+        obGeminiVerified = true;
+        const gSt = document.getElementById('obGeminiStatus');
+        if (gSt) { gSt.style.color = 'var(--green-text)'; gSt.textContent = `✅ Gemini verified (${cfg.geminiModel})!`; }
+      } catch (err) {
+        obGeminiVerified = false;
+        cfg.geminiKeyVerified = false;
+        if (err?.code === 'GEMINI_KEY_INVALID') cfg.geminiKeyInvalid = true;
+        const gSt = document.getElementById('obGeminiStatus');
+        if (gSt) { gSt.style.color = 'var(--red-text)'; gSt.textContent = '❌ ' + (err?.message || 'Gemini key invalid'); }
+      }
+      CC.persistCfg();
+    }
+
+    if (hasDTok) {
+      if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Verifying loaded Discogs token...'; }
+      const ok = await verifyDiscogsAccount().catch(() => false);
+      obDiscogsVerified = Boolean(ok && cfg.discogsUser && !cfg.discogsTokenInvalid);
+      const dSt = document.getElementById('obDiscogsStatus');
+      if (dSt) {
+        if (obDiscogsVerified) {
+          dSt.style.color = 'var(--green-text)';
+          dSt.textContent = `✅ Verified @${cfg.discogsUser} (${getDiscogsFoldersList().length} folder(s))!`;
+        } else {
+          dSt.style.color = 'var(--red-text)';
+          dSt.textContent = '❌ Loaded Discogs token is invalid or revoked — paste a new token below.';
+        }
+      }
+    }
+
+    refreshNotice();
+    updateOnboardingNavState();
+  }
+
+  window.onObDraftedTasteEdit = () => {
+    const prevEl = document.getElementById('obDraftedTastePreview');
+    const cfgDna = document.getElementById('cfgTasteDna');
+    if (prevEl && cfgDna) cfgDna.value = prevEl.value;
+    const obDna = document.getElementById('obTasteDna');
+    if (prevEl && obDna) obDna.value = prevEl.value;
+  };
 
   window.obFinishStep4 = async () => {
     const manualBranch = document.getElementById('obBranchManualTaste');
+    const importBranch = document.getElementById('obBranchLibraryImport');
     if (manualBranch && !manualBranch.classList.contains('hidden')) {
       const dna = (document.getElementById('obTasteDna')?.value || '').trim();
       if (dna && dna !== String(spotifyProfile?.tasteDna || '').trim()) {
@@ -13560,42 +13736,39 @@ Return ONLY valid JSON:
         if (cfgDna) cfgDna.value = dna;
         await saveTasteDnaManual(true);
       }
+    } else if (importBranch && !importBranch.classList.contains('hidden')) {
+      const prevEl = document.getElementById('obDraftedTastePreview');
+      const edited = (prevEl?.value || '').trim();
+      if (edited && edited !== String(spotifyProfile?.tasteDna || '').trim()) {
+        const cfgDna = document.getElementById('cfgTasteDna');
+        if (cfgDna) cfgDna.value = edited;
+        await saveTasteDnaManual(true);
+      }
     }
-    obTutSlide = 0;
-    obGoStep(5);
-  };
-
-  window.stepObTutorial = (delta) => {
-    const next = obTutSlide + Number(delta || 0);
-    if (next < 0) {
-      obGoStep(4);
-      return;
-    }
-    if (next >= 3) {
-      finishOnboardingWizard(false);
-      return;
-    }
-    obTutSlide = next;
-    renderObTutorialSlide();
+    obCurrentStep = 'complete';
+    updateOnboardingNavState();
   };
 
   function updateOnboardingNavState() {
+    const isComplete = obCurrentStep === 'complete';
     const topBar = document.getElementById('obTopBar');
     const stepLbl = document.getElementById('obStepLabel');
     const fill = document.getElementById('obProgressFill');
-    if (topBar) topBar.classList.toggle('hidden', obCurrentStep === 0);
-    if (stepLbl && obCurrentStep > 0) stepLbl.textContent = `STEP ${obCurrentStep} OF 5`;
-    if (fill && obCurrentStep > 0) fill.style.width = `${Math.min(100, (obCurrentStep / 5) * 100)}%`;
+    if (topBar) topBar.classList.toggle('hidden', obCurrentStep === 0 || isComplete);
+    if (!isComplete && stepLbl && obCurrentStep > 0) stepLbl.textContent = `STEP ${obCurrentStep} OF 4`;
+    if (!isComplete && fill && obCurrentStep > 0) fill.style.width = `${Math.min(100, (obCurrentStep / 4) * 100)}%`;
 
-    for (let i = 0; i <= 5; i++) {
+    for (let i = 0; i <= 4; i++) {
       const s = document.getElementById(`obSlide${i}`);
-      if (s) s.classList.toggle('hidden', i !== obCurrentStep);
+      if (s) s.classList.toggle('hidden', isComplete || i !== obCurrentStep);
     }
-    if (obCurrentStep === 5) renderObTutorialSlide();
+    const compSlide = document.getElementById('obSlideComplete');
+    if (compSlide) compSlide.classList.toggle('hidden', !isComplete);
 
     const signedIn = CC.isGoogleSignedIn();
     const s1Btn = document.getElementById('obBtnConnectDrive');
-    if (s1Btn && !s1Btn.disabled) {
+    if (s1Btn && !obDriveConnecting) {
+      s1Btn.disabled = false;
       s1Btn.textContent = signedIn ? '🔄 Switch Google Account' : '☁️ Connect Google Cloud';
     }
     const s1Next = document.getElementById('obStep1NextBtn');
@@ -13613,7 +13786,7 @@ Return ONLY valid JSON:
         s3Verify.textContent = `✅ Verified @${cfg.discogsUser}`;
       } else {
         s3Verify.disabled = false;
-        s3Verify.textContent = '✅ Verify Discogs Account';
+        s3Verify.textContent = 'Save & Verify Discogs';
       }
     }
     const s3Sync = document.getElementById('obBtnSyncDiscogs');
@@ -13621,12 +13794,21 @@ Return ONLY valid JSON:
     const s3Next = document.getElementById('obStep3NextBtn');
     if (s3Next) s3Next.disabled = !obDiscogsVerified;
 
-    // Step 4 Finish gating: if inside Branch 1 with imported music but no drafted Taste Profile yet, prompt Auto-Draft first!
+    // Step 4 Finish gating & Auto-Draft explanation / drafted preview
     const impBranch = document.getElementById('obBranchLibraryImport');
     const inImportBranch = Boolean(impBranch && !impBranch.classList.contains('hidden'));
     const hasImportedMusic = Number(spotifyProfile?.totalArtists || 0) > 0;
-    const hasTasteDna = Boolean(String(spotifyProfile?.tasteDna || '').trim());
+    const tasteText = String(spotifyProfile?.tasteDna || '').trim();
+    const hasTasteDna = Boolean(tasteText);
     const needsAutoDraft = inImportBranch && hasImportedMusic && !hasTasteDna;
+    const explainEl = document.getElementById('obAutoDraftExplain');
+    if (explainEl) explainEl.classList.toggle('hidden', !(inImportBranch && hasImportedMusic && !hasTasteDna));
+    const draftWrap = document.getElementById('obDraftedTasteWrap');
+    const draftPrev = document.getElementById('obDraftedTastePreview');
+    if (draftWrap) draftWrap.classList.toggle('hidden', !(inImportBranch && hasTasteDna));
+    if (draftPrev && hasTasteDna && !draftPrev.value.trim()) {
+      draftPrev.value = tasteText;
+    }
     const finBtn = document.getElementById('obFinishBtn');
     if (finBtn) finBtn.disabled = needsAutoDraft;
     const finHint = document.getElementById('obFinishHint');
@@ -13636,9 +13818,9 @@ Return ONLY valid JSON:
   window.openOnboardingWizard = (startStep = 0) => {
     const modal = document.getElementById('onboardingModal');
     if (!modal) return;
-    obCurrentStep = Math.max(0, Math.min(5, Number(startStep) || 0));
-    obTutSlide = 0;
-    obGeminiVerified = Boolean(CC.isAiReady() && !cfg.geminiKeyInvalid);
+    obCurrentStep = Math.max(0, Math.min(4, Number(startStep) || 0));
+    obDriveConnecting = false;
+    obGeminiVerified = Boolean(CC.isAiReady() && cfg.geminiKeyVerified && !cfg.geminiKeyInvalid);
     obDiscogsVerified = Boolean(String(cfg.discogsToken || '').trim() && String(cfg.discogsUser || '').trim() && !cfg.discogsTokenInvalid);
 
     const gInput = document.getElementById('obGeminiKey');
@@ -13647,6 +13829,8 @@ Return ONLY valid JSON:
     if (dInput) dInput.value = cfg.discogsToken || '';
     const dnaEl = document.getElementById('obTasteDna');
     if (dnaEl) dnaEl.value = spotifyProfile?.tasteDna || '';
+    const prevEl = document.getElementById('obDraftedTastePreview');
+    if (prevEl) prevEl.value = spotifyProfile?.tasteDna || '';
 
     const driveSt = document.getElementById('obDriveStatus');
     if (driveSt) {
@@ -13656,6 +13840,11 @@ Return ONLY valid JSON:
     const bothKeysLocal = Boolean(CC.isAiReady() && String(cfg.discogsToken || '').trim());
     const secBox = document.getElementById('obRemoteSecretsBox');
     if (secBox) secBox.classList.toggle('hidden', !(CC.isGoogleSignedIn() && hasRemoteCloudSecrets && !bothKeysLocal));
+    const wbBox = document.getElementById('obWelcomeBackBox');
+    if (wbBox) {
+      if (CC.isGoogleSignedIn()) renderObWelcomeBackCard(stashCache.length);
+      else { wbBox.classList.add('hidden'); wbBox.innerHTML = ''; }
+    }
 
     const gSt = document.getElementById('obGeminiStatus');
     if (gSt) {
@@ -13681,14 +13870,16 @@ Return ONLY valid JSON:
     if (manSt) { manSt.textContent = ''; manSt.style.color = 'var(--muted)'; }
 
     obResetTasteBranch();
-    obSelectMusicService('spotify');
+    const svcSel = document.getElementById('obServiceSelect');
+    if (svcSel) svcSel.value = '';
+    obSelectMusicService('');
     updateTasteExpandButtons();
     updateOnboardingNavState();
     modal.classList.remove('hidden');
   };
 
   window.obGoStep = (step) => {
-    const target = Math.max(0, Math.min(5, Number(step) || 0));
+    const target = Math.max(0, Math.min(4, Number(step) || 0));
     if (target > 2 && !obGeminiVerified) {
       toast('Test & verify your Gemini API Key before continuing', 2600);
       return;
@@ -13701,97 +13892,49 @@ Return ONLY valid JSON:
     updateOnboardingNavState();
   };
 
-  window.obConnectGoogleDrive = async () => runButtonGuarded('obBtnConnectDrive', '⏳ Connecting...', async () => {
+  window.obConnectGoogleDrive = async () => {
+    if (obDriveConnecting) return;
+    obDriveConnecting = true;
+    const btn = document.getElementById('obBtnConnectDrive');
     const st = document.getElementById('obDriveStatus');
     const secBox = document.getElementById('obRemoteSecretsBox');
+    const wbBox = document.getElementById('obWelcomeBackBox');
     const switching = CC.isGoogleSignedIn();
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Connecting...'; }
     if (st) { st.style.color = 'var(--muted)'; st.textContent = switching ? 'Switching Google account...' : 'Connecting to Google Cloud...'; }
+    if (wbBox) wbBox.classList.add('hidden');
     try {
-      if (switching) {
-        // Explicitly clear hint so Google always lets the user pick a different account
-        await CC.requestGoogleAccessToken('select_account', '');
-      } else {
-        const hintEmail = cfg.googleEmail || cfg.googleBoundEmail || '';
-        await CC.requestGoogleAccessToken('', hintEmail);
-      }
+      // ALWAYS show Google's account picker so users can choose the right Google account explicitly
+      await CC.requestGoogleAccessToken('select_account', '');
       updateCloudUI();
       const res = await performSharedGooglePull({ quiet: false });
-      const gInput = document.getElementById('obGeminiKey');
-      if (gInput && cfg.geminiKey) gInput.value = cfg.geminiKey;
-      const dInput = document.getElementById('obDiscogsToken');
-      if (dInput && cfg.discogsToken) dInput.value = cfg.discogsToken;
-      if (CC.isAiReady()) obGeminiVerified = true;
-      if (String(cfg.discogsToken || '').trim() && String(cfg.discogsUser || '').trim()) obDiscogsVerified = true;
-
-      const bothKeysLocal = Boolean(CC.isAiReady() && String(cfg.discogsToken || '').trim());
       const remoteSecFound = Boolean(res?.hasRemoteSecrets || hasRemoteCloudSecrets);
+      const bothKeysLocal = Boolean(CC.isAiReady() && String(cfg.discogsToken || '').trim());
       if (secBox) secBox.classList.toggle('hidden', !(remoteSecFound && !bothKeysLocal));
+
+      // Live-verify any keys loaded from cloud (never blindly mark verified just because a string exists!)
+      await liveVerifyPulledOnboardingKeys();
 
       if (st) {
         st.style.color = 'var(--green-text)';
-        const keyNote = bothKeysLocal ? ' · API keys ready' : '';
-        st.textContent = `✅ Connected as ${res?.email || cfg.googleEmail || 'Google'}${res?.stashCount ? ` · Loaded ${res.stashCount} item(s)` : ''}${keyNote}`;
+        st.textContent = `✅ Connected as ${res?.email || cfg.googleEmail || 'Google'}`;
       }
-      updateOnboardingNavState();
+      renderObWelcomeBackCard(Number(res?.stashCount ?? stashCache.length));
     } catch (err) {
-      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ ' + (err?.message || 'Sign-in cancelled'); }
+      if (st) { st.style.color = 'var(--red-text)'; st.textContent = '❌ ' + (err?.message || 'Sign-in cancelled'); }
+    } finally {
+      obDriveConnecting = false;
+      if (btn) btn.disabled = false;
       updateOnboardingNavState();
     }
-  }, () => updateOnboardingNavState());
+  };
 
   window.obLoadSavedKeys = async () => runButtonGuarded('obBtnLoadSecrets', '⏳ Loading Keys...', async () => {
     const secBox = document.getElementById('obRemoteSecretsBox');
-    const res = await loadRemoteSecretsFromUI(true);
+    await loadRemoteSecretsFromUI(true);
     if (secBox) secBox.classList.add('hidden');
-
-    const gInput = document.getElementById('obGeminiKey');
-    if (gInput) gInput.value = cfg.geminiKey || '';
-    const dInput = document.getElementById('obDiscogsToken');
-    if (dInput) dInput.value = cfg.discogsToken || '';
-
-    const hasGemini = CC.isAiReady();
-    const hasDiscogs = Boolean(String(cfg.discogsToken || '').trim());
-
-    if (hasGemini && hasDiscogs) {
-      if (!String(cfg.discogsUser || '').trim()) {
-        await verifyDiscogsAccount().catch(() => false);
-      }
-      obGeminiVerified = true;
-      obDiscogsVerified = true;
-      updateOnboardingNavState();
-      const hasTaste = Boolean(String(spotifyProfile?.tasteDna || '').trim());
-      if (hasTaste) {
-        toast('🔑 Loaded saved Gemini & Discogs keys + Taste Profile!', 3400);
-        await finishOnboardingWizard(false);
-      } else {
-        toast('🔑 Loaded Gemini & Discogs keys! Last step: Taste Profile.', 3400);
-        obGoStep(4);
-      }
-    } else if (hasGemini && !hasDiscogs) {
-      obGeminiVerified = true;
-      obDiscogsVerified = false;
-      const gSt = document.getElementById('obGeminiStatus');
-      if (gSt) { gSt.style.color = 'var(--green-text)'; gSt.textContent = `✅ Loaded Gemini key (${cfg.geminiModel}) from Google Cloud!`; }
-      updateOnboardingNavState();
-      toast('🔑 Loaded Gemini key! Next: connect Discogs.', 3600);
-      obGoStep(3);
-    } else if (!hasGemini && hasDiscogs) {
-      if (!String(cfg.discogsUser || '').trim()) {
-        await verifyDiscogsAccount().catch(() => false);
-      }
-      obGeminiVerified = false;
-      obDiscogsVerified = true;
-      const dSt = document.getElementById('obDiscogsStatus');
-      if (dSt) { dSt.style.color = 'var(--green-text)'; dSt.textContent = cfg.discogsUser ? `✅ Loaded Discogs (@${cfg.discogsUser}) from Google Cloud!` : '✅ Loaded Discogs token from Google Cloud!'; }
-      updateOnboardingNavState();
-      toast('🔑 Loaded Discogs token! Next: add Gemini key.', 3600);
-      obGoStep(2);
-    } else {
-      hasRemoteCloudSecrets = false;
-      updateOnboardingNavState();
-      toast('No API keys saved in cloud yet — continue below.', 3400);
-      obGoStep(2);
-    }
+    await liveVerifyPulledOnboardingKeys();
+    renderObWelcomeBackCard(stashCache.length);
   });
 
   window.obOnGeminiInput = () => {
@@ -13805,7 +13948,7 @@ Return ONLY valid JSON:
     const val = (document.getElementById('obGeminiKey')?.value || '').trim();
     const st = document.getElementById('obGeminiStatus');
     if (!val) {
-      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ Paste your Gemini API key first.'; }
+      if (st) { st.style.color = 'var(--red-text)'; st.textContent = '❌ Paste your Gemini API key first.'; }
       return;
     }
     const cfgInput = document.getElementById('cfgGeminiKey');
@@ -13815,6 +13958,12 @@ Return ONLY valid JSON:
     if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Testing Gemini connection...'; }
     try {
       await CC.callAI([{ text: 'Return ONLY valid JSON: {"ok": true}' }], null, { retryLabel: 'Gemini Test' });
+      cfg.geminiKeyInvalid = false;
+      cfg.geminiKeyVerified = true;
+      CC.touchSecretsUpdatedAt();
+      if (cfg.googleSyncSecrets) cfg.secretsDirty = true;
+      CC.persistCfg();
+      scheduleGoogleAutoSync();
       obGeminiVerified = true;
       if (st) { st.style.color = 'var(--green-text)'; st.textContent = `✅ Gemini verified (${cfg.geminiModel})! Tap Next →`; }
       const badge = document.getElementById('aiStatusBadge');
@@ -13822,7 +13971,8 @@ Return ONLY valid JSON:
       updateOnboardingNavState();
     } catch (err) {
       obGeminiVerified = false;
-      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ ' + (err?.message || 'Gemini test failed'); }
+      cfg.geminiKeyVerified = false;
+      if (st) { st.style.color = 'var(--red-text)'; st.textContent = '❌ ' + (err?.message || 'Gemini test failed'); }
       updateOnboardingNavState();
     }
   });
@@ -13838,7 +13988,7 @@ Return ONLY valid JSON:
     const val = (document.getElementById('obDiscogsToken')?.value || '').trim();
     const st = document.getElementById('obDiscogsStatus');
     if (!val) {
-      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ Paste your Discogs Personal Access Token first.'; }
+      if (st) { st.style.color = 'var(--red-text)'; st.textContent = '❌ Paste your Discogs Personal Access Token first.'; }
       return;
     }
     const cfgInput = document.getElementById('cfgDiscogsToken');
@@ -13852,7 +14002,7 @@ Return ONLY valid JSON:
       if (st) { st.style.color = 'var(--green-text)'; st.textContent = `✅ Verified @${cfg.discogsUser} (${getDiscogsFoldersList().length} folder(s))! Tap Sync Collection (optional) or Next →`; }
     } else {
       obDiscogsVerified = false;
-      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ Discogs verification failed — double-check your token.'; }
+      if (st) { st.style.color = 'var(--red-text)'; st.textContent = '❌ Discogs verification failed — double-check your token.'; }
     }
     updateOnboardingNavState();
   }, () => updateOnboardingNavState());
@@ -13860,7 +14010,7 @@ Return ONLY valid JSON:
   window.obSyncDiscogsOptional = async () => runButtonGuarded('obBtnSyncDiscogs', '⏳ Syncing...', async () => {
     const st = document.getElementById('obDiscogsStatus');
     if (!obDiscogsVerified || !cfg.discogsUser) {
-      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ Verify your Discogs account first.'; }
+      if (st) { st.style.color = 'var(--red-text)'; st.textContent = '❌ Verify your Discogs account first.'; }
       return;
     }
     if (st) { st.style.color = 'var(--muted)'; st.textContent = `Syncing @${cfg.discogsUser}'s Discogs collection...`; }
@@ -13899,7 +14049,8 @@ Return ONLY valid JSON:
     document.getElementById('obTasteChoice')?.classList.add('hidden');
     if (opt === 'import') {
       document.getElementById('obBranchLibraryImport')?.classList.remove('hidden');
-      obSelectMusicService(obSelectedServiceId || 'spotify');
+      const sel = document.getElementById('obServiceSelect');
+      obSelectMusicService(sel?.value || '');
     } else {
       document.getElementById('obBranchManualTaste')?.classList.remove('hidden');
       updateTasteExpandButtons();
@@ -13908,18 +14059,20 @@ Return ONLY valid JSON:
   };
 
   window.obSelectMusicService = (serviceId) => {
-    const meta = CC.getMusicServiceMeta(serviceId || 'spotify');
-    obSelectedServiceId = meta.id;
-    document.querySelectorAll('#obSvcChips .ob-svc-chip').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.svc === meta.id);
-    });
-    const moreSel = document.getElementById('obMoreSvcSelect');
-    if (moreSel) {
-      moreSel.value = meta.top ? '' : meta.id;
-    }
+    const svc = String(serviceId || '').trim().toLowerCase();
+    const sel = document.getElementById('obServiceSelect');
+    if (sel && sel.value !== svc) sel.value = svc;
     const stepsEl = document.getElementById('obSvcStepsBox');
+    if (!svc) {
+      obSelectedServiceId = 'spotify';
+      if (stepsEl) { stepsEl.classList.add('hidden'); stepsEl.innerHTML = ''; }
+      return;
+    }
+    const meta = CC.getMusicServiceMeta(svc);
+    obSelectedServiceId = meta.id;
     if (stepsEl) {
       stepsEl.innerHTML = buildMusicExportGuideHtml(meta.id, false);
+      stepsEl.classList.remove('hidden');
     }
     const upBtn = document.getElementById('obBtnUploadLib');
     if (upBtn) upBtn.textContent = '📂 Upload Music Library (.zip or .csv)';
@@ -13940,19 +14093,26 @@ Return ONLY valid JSON:
   window.obAutoDraftTaste = async () => runButtonGuarded('obBtnAutoDraft', '⏳ Drafting...', async () => {
     const st = document.getElementById('obCsvStatus');
     if (!spotifyProfile?.totalArtists) {
-      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ Import one or more .zip / .csv files first.'; }
+      if (st) { st.style.color = 'var(--red-text)'; st.textContent = '❌ Import one or more .zip / .csv files first.'; }
       return;
     }
     if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Drafting Taste Profile from your music library...'; }
     await analyzeFullSpotifyDNA();
-    if (st && spotifyProfile?.tasteDna) {
-      st.style.color = 'var(--green-text)';
-      st.textContent = `✅ Taste Profile drafted (${spotifyProfile.tasteDna.length} chars)! Ready to finish.`;
+    if (spotifyProfile?.tasteDna) {
+      const prevEl = document.getElementById('obDraftedTastePreview');
+      if (prevEl) prevEl.value = spotifyProfile.tasteDna;
+      const wrap = document.getElementById('obDraftedTasteWrap');
+      if (wrap) wrap.classList.remove('hidden');
+      if (st) {
+        st.style.color = 'var(--green-text)';
+        st.textContent = `✅ Taste Profile drafted (${spotifyProfile.tasteDna.length} chars) — review or tweak below, then tap Finish Setup.`;
+      }
     }
     updateOnboardingNavState();
   }, () => updateOnboardingNavState());
 
-  window.finishOnboardingWizard = async (skipped = false) => {
+  window.finishOnboardingWizard = async (skipped = false, opts = {}) => {
+    const { openTutorial = false } = (opts && typeof opts === 'object') ? opts : {};
     if (!skipped) {
       const manualBranch = document.getElementById('obBranchManualTaste');
       if (manualBranch && !manualBranch.classList.contains('hidden')) {
@@ -13969,7 +14129,11 @@ Return ONLY valid JSON:
     refreshNotice();
     updateSpotifyUI();
     updateCloudUI();
-    if (!skipped) toast('✅ Setup complete — ready to scan!', 3000);
+    if (openTutorial) {
+      openScanTutorial(0);
+    } else if (!skipped) {
+      toast('✅ Setup complete — ready to scan!', 3000);
+    }
   };
 
   // ==================== INIT ====================
@@ -14040,13 +14204,10 @@ Return ONLY valid JSON:
     const pqEl = document.getElementById('cfgPhotoQuality');
     if (pqEl) pqEl.value = cfg.photoQuality || 'medium';
     document.getElementById('cfgDiscogsToken').value = cfg.discogsToken || '';
-    document.getElementById('cfgHomeCountry').value = cfg.homeCountry ?? 'US';
     const curInitEl = document.getElementById('cfgDisplayCurrency');
     if (curInitEl) curInitEl.value = CC.getDisplayCurrency();
     updateThresholdCurrencyLabel();
-    document.getElementById('cfgFetchVg').checked = cfg.fetchVgSuggestions === true;
-    const fgGen = document.getElementById('cfgFetchVgGeneral');
-    if (fgGen) fgGen.checked = cfg.fetchVgSuggestions === true;
+    updateVgSellerUI();
     document.getElementById('cfgThreshold').value = cfg.threshold ?? 20;
     document.getElementById('cfgVoice').checked = Boolean(cfg.voice);
 
@@ -14090,7 +14251,7 @@ Return ONLY valid JSON:
     populateFolders();
     updateDiscogsCollectionUI();
     updateSpotifyUI();
-    updateApiKeyDetailsState({ autoToggle: true });
+    updateVgSellerUI();
     updateAiPillUI();
     updateRatePill();
     refreshNotice();

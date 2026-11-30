@@ -19,13 +19,13 @@
   <link rel="icon" type="image/svg+xml" href="logo/favicon.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="logo/favicon-32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="logo/apple-touch-icon.png" />
-  <link rel="stylesheet" href="src/style.css?v=2.6.2" />
+  <link rel="stylesheet" href="src/style.css?v=2.6.3" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
 
 <header>
-  <div class="brand" role="button" tabindex="0" title="Back to Scanner" onclick="switchView('scan')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();switchView('scan');}" style="cursor:pointer;"><img class="brand-logo" src="logo/logo.svg" alt="Soft Spot" /> <span class="ver-tag">v2.6.2</span></div>
+  <div class="brand" role="button" tabindex="0" title="Back to Scanner" onclick="switchView('scan')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();switchView('scan');}" style="cursor:pointer;"><img class="brand-logo" src="logo/logo.svg" alt="Soft Spot" /> <span class="ver-tag">v2.6.3</span></div>
   <div class="status-pills">
     <button id="themeQuickBtn" type="button" class="pill theme-pill-btn" title="Toggle Dark / Light Mode" aria-label="Toggle Dark or Light Mode" onclick="toggleAppTheme()">☀️</button>
     <span id="cloudPill" class="pill" title="Google Cloud Sync" onclick="handleCloudPillClick()">☁️ Off</span>
@@ -506,21 +506,7 @@
           </select>
         </div>
 
-        <div class="settings-group-title">Pricing, Region &amp; Alerts</div>
-        <div style="margin-bottom:10px;">
-          <label class="field-label" for="cfgHomeCountry">Pressing Region Bias</label>
-          <select id="cfgHomeCountry" onchange="autoSavePreference('discogs')">
-            <option value="US">US (United States)</option>
-            <option value="Canada">Canada</option>
-            <option value="UK">UK</option>
-            <option value="Europe">Europe</option>
-            <option value="Japan">Japan</option>
-            <option value="">None (Global)</option>
-          </select>
-          <div style="font-size:0.73rem; color:var(--muted); margin-top:4px;">
-            Prefers Discogs pressings from this region when no country is printed on the cover.
-          </div>
-        </div>
+        <div class="settings-group-title">Pricing &amp; Alerts</div>
         <div class="field-grid" style="margin-bottom:8px;">
           <div>
             <label class="field-label" for="cfgDisplayCurrency">Display Currency</label>
@@ -534,16 +520,22 @@
             </select>
           </div>
           <div>
-            <label id="cfgThresholdLabel" class="field-label" for="cfgThreshold">High-Value Alert (USD $)</label>
-            <input id="cfgThreshold" type="number" min="1" step="1" value="20" onchange="autoSavePreference('discogs')" />
+            <label id="cfgThresholdLabel" class="field-label" for="cfgThreshold">High-Value Alert</label>
+            <div class="currency-input-wrap">
+              <span id="thresholdCurrencyPrefix" class="currency-prefix">$</span>
+              <input id="cfgThreshold" type="number" min="1" step="1" value="20" onchange="autoSavePreference('discogs')" />
+            </div>
           </div>
         </div>
         <div class="toggle-row">
           <div>
             <div style="font-size:0.88rem; font-weight:600;">Fetch VG+ Seller Price Suggestions</div>
-            <div style="font-size:0.75rem; color:var(--muted);">Free to enable in <a href="https://www.discogs.com/settings/seller/" target="_blank" rel="noopener" style="color:var(--accent-text); font-weight:700;">Discogs Seller Settings ↗</a> (no fees or listings required; adds +1 API call per scan).</div>
+            <div id="vgSellerHintGeneral" style="font-size:0.75rem; color:var(--muted);">Free to enable in <a href="https://www.discogs.com/settings/seller/" target="_blank" rel="noopener" style="color:var(--accent-text); font-weight:700;">Discogs Seller Settings ↗</a> (no fees or listings required; adds +1 API call per scan).</div>
           </div>
-          <input id="cfgFetchVgGeneral" type="checkbox" style="width:22px; height:22px;" onchange="onToggleFetchVg(this.checked)" />
+          <div class="vg-toggle-controls">
+            <button type="button" class="btn btn-secondary btn-recheck-mini" title="Recheck Discogs Seller Settings" onclick="recheckDiscogsSellerSettingsUI()">↻ Recheck</button>
+            <input id="cfgFetchVgGeneral" type="checkbox" style="width:22px; height:22px;" onchange="onToggleFetchVg(this.checked)" />
+          </div>
         </div>
 
         <div class="settings-group-title">Audio &amp; Playback</div>
@@ -674,34 +666,31 @@
         <span id="pillAi" class="pill">Setup</span>
       </summary>
       <div class="acc-body">
-        <details id="detGeminiKeyConfig" class="key-config-details" open>
-          <summary id="sumGeminiKeyConfig" class="key-config-summary">🔑 Configure Gemini API Key ▾</summary>
-          <div class="key-config-body">
-            <div class="field-label-row">
-              <label class="field-label" for="cfgGeminiKey" style="margin:0;">Gemini API Key</label>
-              <span id="geminiSaveState" class="autosave-indicator"></span>
-            </div>
-            <div class="secret-field">
-              <input id="cfgGeminiKey" class="secret-input" type="text" placeholder="Paste Gemini API key" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" oninput="scheduleAutoSaveField('gemini')" onpaste="setTimeout(() => flushAutoSaveField('gemini'), 0)" onblur="flushAutoSaveField('gemini')" />
-              <button type="button" class="btn btn-secondary btn-sm secret-toggle-btn" onclick="pasteIntoField('cfgGeminiKey', () => flushAutoSaveField('gemini'))">📋 Paste</button>
-              <button type="button" class="btn btn-secondary btn-sm secret-toggle-btn" onclick="toggleSecretField('cfgGeminiKey', this)">Show</button>
-            </div>
-            <div style="margin-top:8px;">
-              <button id="btnTestGemini" type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="testAiConnection()">🧪 Test Gemini</button>
-            </div>
-            <div id="aiStatusBadge" style="font-size:0.82rem; font-weight:700; margin-top:6px;"></div>
-
-            <div class="inline-guide" style="margin-top:10px;">
-              <strong>Quick Google AI Studio Steps:</strong>
-              <ol style="margin:5px 0 0; padding-left:18px;">
-                <li>Open Google AI Studio below and sign in with Google <em>(if prompted, check the <strong>18+ / Terms</strong> box → <strong>Continue</strong> → <strong>Skip</strong> any survey)</em>.</li>
-                <li>Click <strong>Create API key</strong> → leave the default name &amp; project as-is → click <strong>Create key</strong>.</li>
-                <li>Click <strong>Copy key</strong> (bottom right), come back here, tap <strong>📋 Paste</strong>, and tap <strong>Test Gemini</strong>.</li>
-                <li><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Open Google AI Studio ↗</a></li>
-              </ol>
-            </div>
+        <div class="sub-panel" style="margin-bottom:10px;">
+          <div class="field-label-row">
+            <label class="field-label" for="cfgGeminiKey" style="margin:0;">Gemini API Key</label>
+            <span id="geminiSaveState" class="autosave-indicator"></span>
           </div>
-        </details>
+          <div class="secret-field">
+            <input id="cfgGeminiKey" class="secret-input" type="text" placeholder="Paste Gemini API key" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" oninput="scheduleAutoSaveField('gemini')" onpaste="setTimeout(() => flushAutoSaveField('gemini'), 0)" onblur="flushAutoSaveField('gemini')" />
+            <button type="button" class="btn btn-secondary btn-sm secret-toggle-btn" onclick="pasteIntoField('cfgGeminiKey', () => flushAutoSaveField('gemini'))">📋 Paste</button>
+            <button type="button" class="btn btn-secondary btn-sm secret-toggle-btn" onclick="toggleSecretField('cfgGeminiKey', this)">Show</button>
+          </div>
+          <div style="margin-top:8px;">
+            <button id="btnTestGemini" type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="testAiConnection()">🧪 Test Gemini</button>
+          </div>
+          <div id="aiStatusBadge" style="font-size:0.82rem; font-weight:700; margin-top:6px;"></div>
+
+          <div class="inline-guide" style="margin-top:10px;">
+            <strong>Quick Google AI Studio Steps:</strong>
+            <ol style="margin:5px 0 0; padding-left:18px;">
+              <li>Open Google AI Studio below and sign in with Google <em>(if prompted, check the <strong>18+ / Terms</strong> box → <strong>Continue</strong> → <strong>Skip</strong> any survey)</em>.</li>
+              <li>Click <strong>Create API key</strong> → leave the default name &amp; project as-is → click <strong>Create key</strong>.</li>
+              <li>Click <strong>Copy key</strong> (bottom right), come back here, tap <strong>📋 Paste</strong>, and tap <strong>Test Gemini</strong>.</li>
+              <li><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Open Google AI Studio ↗</a></li>
+            </ol>
+          </div>
+        </div>
 
         <div style="margin-bottom:10px;">
           <label class="field-label" for="cfgGeminiModel">Gemini Model</label>
@@ -728,39 +717,37 @@
         <span id="pillDiscogs" class="pill">Setup</span>
       </summary>
       <div class="acc-body">
-        <details id="detDiscogsKeyConfig" class="key-config-details" open>
-          <summary id="sumDiscogsKeyConfig" class="key-config-summary">🔑 Configure Discogs Token ▾</summary>
-          <div class="key-config-body">
-            <div class="field-label-row">
-              <label class="field-label" for="cfgDiscogsToken" style="margin:0;">Discogs Personal Access Token</label>
-              <span id="discogsSaveState" class="autosave-indicator"></span>
-            </div>
-            <div class="secret-field">
-              <input id="cfgDiscogsToken" class="secret-input" type="text" placeholder="Paste personal access token" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" oninput="scheduleAutoSaveField('discogs')" onpaste="setTimeout(() => flushAutoSaveField('discogs'), 0)" onblur="flushAutoSaveField('discogs')" />
-              <button type="button" class="btn btn-secondary btn-sm secret-toggle-btn" onclick="pasteIntoField('cfgDiscogsToken', () => flushAutoSaveField('discogs'))">📋 Paste</button>
-              <button type="button" class="btn btn-secondary btn-sm secret-toggle-btn" onclick="toggleSecretField('cfgDiscogsToken', this)">Show</button>
-            </div>
-            <div style="margin-top:8px;">
-              <button id="btnVerifyDiscogs" type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="verifyDiscogsAccount()">🔗 Verify &amp; Load Folders</button>
-            </div>
-            <div id="discogsUserBadge" style="font-size:0.8rem; color:var(--green-text); font-weight:700; margin-top:6px;"></div>
-
-            <div class="inline-guide" style="margin-top:10px;">
-              <strong>Quick Discogs Developers Steps:</strong>
-              <ol style="margin:5px 0 0; padding-left:18px;">
-                <li>Sign in or create a free Discogs account. <em>(New accounts often redirect to the dashboard after signup — if so, tap the link below again.)</em></li>
-                <li>Ignore <strong>"Create an application"</strong> at the top — scroll down to <strong>Personal access token</strong>.</li>
-                <li>Check the Terms of Service box, click <strong>Generate new token</strong>, click <strong>Copy token</strong>, come back here, tap <strong>📋 Paste</strong> &amp; tap <strong>Verify &amp; Load Folders</strong>.</li>
-                <li><a href="https://www.discogs.com/settings/developers" target="_blank" rel="noopener">Open Discogs Developers ↗</a></li>
-              </ol>
-            </div>
+        <div class="sub-panel" style="margin-bottom:10px;">
+          <div class="field-label-row">
+            <label class="field-label" for="cfgDiscogsToken" style="margin:0;">Discogs Personal Access Token</label>
+            <span id="discogsSaveState" class="autosave-indicator"></span>
           </div>
-        </details>
+          <div class="secret-field">
+            <input id="cfgDiscogsToken" class="secret-input" type="text" placeholder="Paste personal access token" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" oninput="scheduleAutoSaveField('discogs')" onpaste="setTimeout(() => flushAutoSaveField('discogs'), 0)" onblur="flushAutoSaveField('discogs')" />
+            <button type="button" class="btn btn-secondary btn-sm secret-toggle-btn" onclick="pasteIntoField('cfgDiscogsToken', () => flushAutoSaveField('discogs'))">📋 Paste</button>
+            <button type="button" class="btn btn-secondary btn-sm secret-toggle-btn" onclick="toggleSecretField('cfgDiscogsToken', this)">Show</button>
+          </div>
+          <div style="margin-top:8px;">
+            <button id="btnVerifyDiscogs" type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="verifyDiscogsAccount()">🔗 Verify &amp; Load Folders</button>
+          </div>
+          <div id="discogsUserBadge" style="font-size:0.8rem; color:var(--green-text); font-weight:700; margin-top:6px;"></div>
+
+          <div class="inline-guide" style="margin-top:10px;">
+            <strong>Quick Discogs Developers Steps:</strong>
+            <ol style="margin:5px 0 0; padding-left:18px;">
+              <li>Sign in or create a free Discogs account. <em>(New accounts often redirect to the dashboard after signup — if so, tap the link below again.)</em></li>
+              <li>Ignore <strong>"Create an application"</strong> at the top — scroll down to <strong>Personal access token</strong>.</li>
+              <li>Check the Terms of Service box, click <strong>Generate new token</strong>, click <strong>Copy token</strong>, come back here, tap <strong>📋 Paste</strong> &amp; tap <strong>Verify &amp; Load Folders</strong>.</li>
+              <li><a href="https://www.discogs.com/settings/developers" target="_blank" rel="noopener">Open Discogs Developers ↗</a></li>
+            </ol>
+          </div>
+        </div>
 
         <div class="sub-panel" style="margin-bottom:10px;">
           <div style="font-size:0.84rem; font-weight:700; margin-bottom:2px;">📀 Discogs Collection &amp; Folders</div>
           <div id="discogsCollectionSummary" style="font-size:0.75rem; color:var(--muted);">Not synced yet — updates owned copies, mirrors your Discogs folders in Stash, and enables duplicate alerts.</div>
           <button id="btnSyncDiscogsIndex" type="button" class="btn btn-secondary btn-sm" style="width:100%; margin-top:8px;" onclick="syncWithDiscogsUI(true)">🔄 Sync with Discogs</button>
+          <button id="btnRefreshAllStashPrices" type="button" class="btn btn-secondary btn-sm" style="width:100%; margin-top:6px;" onclick="refreshAllStashPricesUI()">💰 Refresh All Stash Values</button>
         </div>
 
         <div style="margin-bottom:10px;">
@@ -780,9 +767,12 @@
         <div class="toggle-row">
           <div>
             <div style="font-size:0.88rem; font-weight:600;">Fetch VG+ Seller Price Suggestions</div>
-            <div style="font-size:0.75rem; color:var(--muted);">Free to enable in <a href="https://www.discogs.com/settings/seller/" target="_blank" rel="noopener" style="color:var(--accent-text); font-weight:700;">Discogs Seller Settings ↗</a> (no fees or listings required; adds +1 API call per scan).</div>
+            <div id="vgSellerHintDiscogs" style="font-size:0.75rem; color:var(--muted);">Free to enable in <a href="https://www.discogs.com/settings/seller/" target="_blank" rel="noopener" style="color:var(--accent-text); font-weight:700;">Discogs Seller Settings ↗</a> (no fees or listings required; adds +1 API call per scan).</div>
           </div>
-          <input id="cfgFetchVg" type="checkbox" style="width:22px; height:22px;" onchange="onToggleFetchVg(this.checked)" />
+          <div class="vg-toggle-controls">
+            <button type="button" class="btn btn-secondary btn-recheck-mini" title="Recheck Discogs Seller Settings" onclick="recheckDiscogsSellerSettingsUI()">↻ Recheck</button>
+            <input id="cfgFetchVg" type="checkbox" style="width:22px; height:22px;" onchange="onToggleFetchVg(this.checked)" />
+          </div>
         </div>
       </div>
     </details>
@@ -1089,14 +1079,14 @@
 <div id="onboardingModal" class="modal-backdrop onboarding-backdrop hidden">
   <div class="modal-box onboarding-box">
     <div id="obTopBar" class="ob-top-bar hidden">
-      <span id="obStepLabel" class="ob-step-label">STEP 1 OF 5</span>
+      <span id="obStepLabel" class="ob-step-label">STEP 1 OF 4</span>
       <div class="ob-progress-track"><div id="obProgressFill" class="ob-progress-fill"></div></div>
     </div>
 
     <!-- Slide 0: Minimalist Welcome -->
     <div id="obSlide0" class="ob-slide">
       <img class="ob-hero-logo" src="logo/logo.svg" alt="Soft Spot" />
-      <div class="ob-kicker">VERSION 2.6.2</div>
+      <div class="ob-kicker">VERSION 2.6.3</div>
       <h2 class="ob-title">Physical Media Scanner &amp; Catalog</h2>
       <p class="ob-lead">
         Snap photos → verify the exact pressing → check real Discogs value &amp; personal taste → catalog straight to your Stash &amp; Discogs.
@@ -1112,6 +1102,8 @@
         <a href="./privacy" target="_blank" rel="noopener">Privacy Policy</a>
         <span>·</span>
         <a href="./terms" target="_blank" rel="noopener">Terms of Service</a>
+        <span>·</span>
+        <a href="mailto:josh.rosploch@gmail.com">Contact</a>
       </div>
     </div>
 
@@ -1124,7 +1116,7 @@
       </div>
       <div class="ob-subcard">
         <div class="ob-subcard-title">Returning user?</div>
-        <p class="ob-desc" style="margin:0;">Connect below — if saved API keys are detected in your cloud backup, tap <strong>🔑 Load Saved Keys</strong> to restore them automatically.</p>
+        <p class="ob-desc" style="margin:0;">Connect below — Soft Spot loads your cloud backup, live-verifies saved keys, and lets you jump straight into scanning.</p>
       </div>
       <button id="obBtnConnectDrive" type="button" class="btn btn-green" style="margin-bottom:8px;" onclick="obConnectGoogleDrive()">☁️ Connect Google Cloud</button>
       <div id="obDriveStatus" class="ob-status-line"></div>
@@ -1132,6 +1124,7 @@
         <div style="margin-bottom:8px; font-weight:700;">Saved API keys detected in Google Cloud!</div>
         <button id="obBtnLoadSecrets" type="button" class="btn btn-green btn-sm" style="width:100%;" onclick="obLoadSavedKeys()">🔑 Load Saved Keys</button>
       </div>
+      <div id="obWelcomeBackBox" class="welcome-back-card hidden"></div>
       <div class="ob-nav-row">
         <button type="button" class="btn btn-secondary btn-sm" onclick="obGoStep(0)">← Back</button>
         <button id="obStep1NextBtn" type="button" class="btn btn-sm" onclick="obGoStep(2)">Skip for Now →</button>
@@ -1215,46 +1208,53 @@
 
       <!-- Branch 1: Multi-Platform .zip / .csv Music Library Import -->
       <div id="obBranchLibraryImport" class="ob-branch-card hidden">
-        <div class="ob-svc-chips" id="obSvcChips">
-          <button type="button" class="ob-svc-chip active" data-svc="spotify" onclick="obSelectMusicService('spotify')">Spotify (Exportify — Rec.)</button>
-          <button type="button" class="ob-svc-chip" data-svc="apple_music" onclick="obSelectMusicService('apple_music')">Apple Music</button>
-          <button type="button" class="ob-svc-chip" data-svc="youtube_music" onclick="obSelectMusicService('youtube_music')">YouTube Music</button>
-          <button type="button" class="ob-svc-chip" data-svc="amazon_music" onclick="obSelectMusicService('amazon_music')">Amazon Music</button>
-          <button type="button" class="ob-svc-chip" data-svc="tidal" onclick="obSelectMusicService('tidal')">Tidal</button>
-          <select id="obMoreSvcSelect" class="ob-svc-more-select" aria-label="More services" onchange="if(this.value) obSelectMusicService(this.value);">
-            <option value="">More ▾</option>
-            <option value="soundcloud">SoundCloud</option>
-            <option value="deezer">Deezer</option>
-            <option value="pandora">Pandora</option>
-            <option value="youtube">YouTube</option>
-            <option value="lastfm">Last.fm</option>
-            <option value="qobuz">Qobuz</option>
-            <option value="itunes">iTunes</option>
-            <option value="beatport">Beatport</option>
-            <option value="audiomack">Audiomack</option>
-            <option value="yandex_music">Yandex Music</option>
-            <option value="anghami">Anghami</option>
-            <option value="kkbox">KKBOX</option>
-            <option value="boomplay">Boomplay</option>
-            <option value="soundmachine">SoundMachine</option>
-          </select>
-        </div>
+        <label class="field-label" for="obServiceSelect">Streaming Service</label>
+        <select id="obServiceSelect" style="margin-bottom:8px;" aria-label="Select your streaming service" onchange="obSelectMusicService(this.value)">
+          <option value="">Select your streaming service...</option>
+          <option value="spotify">Spotify (Recommended)</option>
+          <option value="apple_music">Apple Music</option>
+          <option value="youtube_music">YouTube Music</option>
+          <option value="amazon_music">Amazon Music</option>
+          <option value="tidal">Tidal</option>
+          <option value="soundcloud">SoundCloud</option>
+          <option value="deezer">Deezer</option>
+          <option value="pandora">Pandora</option>
+          <option value="youtube">YouTube</option>
+          <option value="lastfm">Last.fm</option>
+          <option value="qobuz">Qobuz</option>
+          <option value="itunes">iTunes</option>
+          <option value="beatport">Beatport</option>
+          <option value="audiomack">Audiomack</option>
+          <option value="yandex_music">Yandex Music</option>
+          <option value="anghami">Anghami</option>
+          <option value="kkbox">KKBOX</option>
+          <option value="boomplay">Boomplay</option>
+          <option value="soundmachine">SoundMachine</option>
+        </select>
 
-        <div id="obSvcStepsBox" class="ob-steps-box" style="margin-bottom:8px;"></div>
+        <div id="obSvcStepsBox" class="ob-steps-box hidden" style="margin-bottom:8px;"></div>
 
         <input id="obLibImportInput" class="hidden-file" type="file" accept=".zip,.csv,.tsv,.txt" multiple onchange="obImportMusicFiles(this.files); this.value='';" />
         <div class="ob-btn-stack">
           <button id="obBtnUploadLib" type="button" class="btn btn-secondary btn-sm" style="width:100%;" onclick="document.getElementById('obLibImportInput').click()">📂 Upload Music Library (.zip or .csv)</button>
+          <div id="obAutoDraftExplain" class="ob-callout hidden" style="margin:2px 0; text-align:left; font-size:0.78rem;">
+            <strong>Next:</strong> let Gemini read your library and draft a reusable <strong>Taste Profile</strong> so Soft Spot can score albums &amp; highlight tracks on every scan.
+          </div>
           <button id="obBtnAutoDraft" type="button" class="btn btn-green btn-sm" style="width:100%;" onclick="obAutoDraftTaste()" disabled>🧠 Auto-Draft Profile</button>
         </div>
         <div id="obCsvStatus" class="ob-status-line"></div>
+
+        <div id="obDraftedTasteWrap" class="hidden" style="margin-top:10px;">
+          <label class="field-label" for="obDraftedTastePreview">Your Drafted Taste Profile (editable)</label>
+          <textarea id="obDraftedTastePreview" rows="6" oninput="onObDraftedTasteEdit()"></textarea>
+        </div>
       </div>
 
       <!-- Branch 2: Quick Manual Taste Profile + Anti-Double-Expand AI -->
       <div id="obBranchManualTaste" class="ob-branch-card hidden">
         <div style="margin-bottom:8px;">
           <label class="field-label" for="obTasteDna">Your Taste Profile</label>
-          <textarea id="obTasteDna" rows="4" placeholder="Favorite genres, bands, eras, niche pockets, and guilty pleasures (e.g. '80s synth-pop, grunge, Italo disco, anime OSTs')..." oninput="onTasteDnaInput('onboarding')"></textarea>
+          <textarea id="obTasteDna" rows="7" placeholder="Favorite genres, bands, eras, niche pockets, and guilty pleasures (e.g. '80s synth-pop, grunge, Italo disco, anime OSTs')..." oninput="onTasteDnaInput('onboarding')"></textarea>
         </div>
         <div class="inline-actions">
           <button id="obBtnExpandTaste" type="button" class="btn btn-purple btn-sm" style="flex:1;" onclick="expandTasteProfileWithAI('onboarding')">✨ Expand with AI</button>
@@ -1267,63 +1267,22 @@
 
       <div class="ob-nav-row">
         <button id="obStep4BackBtn" type="button" class="btn btn-secondary btn-sm" onclick="obStep4Back()">← Back</button>
-        <button id="obFinishBtn" type="button" class="btn btn-green btn-sm" onclick="obFinishStep4()">Next: Quick Guide →</button>
+        <button id="obFinishBtn" type="button" class="btn btn-green btn-sm" onclick="obFinishStep4()">✅ Finish Setup</button>
       </div>
     </div>
 
-    <!-- Step 5: Integrated 3-Slide Quick Scan Guide -->
-    <div id="obSlide5" class="ob-slide hidden">
-      <h3 class="ob-step-title">5. 📖 Quick Scan Guide <span id="obTutSubStep" class="badge badge-mono" style="margin:0;">1 OF 3</span></h3>
-
-      <div id="obTutSlide0" class="tut-slide">
-        <div class="ob-subcard">
-          <div class="ob-subcard-title">1. Single Item Scan (Up to 10 Photos)</div>
-          <p class="ob-desc" style="margin:0;">Snap the <strong>front &amp; back</strong> of the sleeve, jacket, or case, the <strong>spine</strong>, <strong>disc/label sides</strong>, plus close-ups of any wear, stamps, or imperfections (or both sides in one frame if legible). Live UPC barcode scanning runs automatically.</p>
-          <table class="tut-photo-table" aria-label="Recommended photos by format">
-            <tbody>
-              <tr><th>Vinyl</th><td>Front/Back jacket + Center Labels (Side A &amp; B) + Matrix/Runout or flaws</td></tr>
-              <tr><th>CD</th><td>Front/Back jewel case + Spine + Disc face (inner ring/IFPI if needed)</td></tr>
-              <tr><th>Cassette</th><td>Front/Back J-card + Spine + Both sides of cassette shell</td></tr>
-              <tr><th>Other (VHS/8-Track/DVD)</th><td>Front/Back cover + Spine + Label/Cartridge face</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="ob-subcard">
-          <div class="ob-subcard-title">Special Copy Flags</div>
-          <p class="ob-desc" style="margin:0;">Toggle <strong>🔒 Factory Sealed</strong> for unopened shrink-wrapped items or <strong>✍️ Signed</strong> for autographed copies, then tap <strong>🔍 Search &amp; Verify</strong>.</p>
-        </div>
+    <!-- Setup Complete Final Card (Decoupled from Standalone How to Scan Tutorial) -->
+    <div id="obSlideComplete" class="ob-slide hidden">
+      <div style="text-align:center; padding:8px 0 6px;">
+        <div style="font-size:2.2rem; margin-bottom:6px;">✅</div>
+        <h2 class="ob-title" style="margin-bottom:6px;">Setup Complete!</h2>
+        <p class="ob-lead" style="margin-bottom:14px;">
+          You're all set to scan, verify exact pressings, check real Discogs values, and catalog your physical media.
+        </p>
       </div>
-
-      <div id="obTutSlide1" class="tut-slide hidden">
-        <div class="ob-subcard">
-          <div class="ob-subcard-title">2. Pile / Shelf Scan (Up to 10 Shelf Sections)</div>
-          <p class="ob-desc" style="margin:0;">Switch to <strong>📚 Pile / Shelf Scan</strong> and snap <strong>1–10 close-up shelf sections</strong> of a crate or thrift shelf — overlapping spines between shots are automatically deduplicated.</p>
-        </div>
-        <div class="ob-subcard">
-          <div class="ob-subcard-title">Pinch-Zoom &amp; Verify Standouts</div>
-          <p class="ob-desc" style="margin:0;">Pinch-zoom and tap numbered pins to spotlight high-taste matches, check Discogs prices across the shelf, and tap <strong>Verify This Item</strong> to jump straight into Single Item verification.</p>
-        </div>
-      </div>
-
-      <div id="obTutSlide2" class="tut-slide hidden">
-        <div class="ob-subcard">
-          <div class="ob-subcard-title">3. Offline Queue &amp; Stash</div>
-          <p class="ob-desc" style="margin:0;">Weak thrift-store signal? Snap your photos and tap <strong>📥 Save Now, Verify Later</strong> to queue them locally with barcodes and copy flags — zero network required (manual <strong>✂️</strong> crop works offline too).</p>
-        </div>
-        <div class="ob-subcard">
-          <div class="ob-subcard-title">Verify Later &amp; Auto-Sync</div>
-          <p class="ob-desc" style="margin:0;">Back on Wi-Fi, open <strong>Stash → ⏳ To Verify</strong> to verify queued items in seconds. Re-open this guide anytime in <strong>Settings → 2. Google Cloud Sync &amp; Data</strong>.</p>
-        </div>
-      </div>
-
-      <div class="tut-nav-row">
-        <button id="obTutPrevBtn" type="button" class="btn btn-secondary btn-sm" onclick="stepObTutorial(-1)">← Back</button>
-        <div class="tut-dots" aria-hidden="true">
-          <span class="tut-dot active" data-ob-dot="0"></span>
-          <span class="tut-dot" data-ob-dot="1"></span>
-          <span class="tut-dot" data-ob-dot="2"></span>
-        </div>
-        <button id="obTutNextBtn" type="button" class="btn btn-green btn-sm" onclick="stepObTutorial(1)">Next →</button>
+      <div class="ob-btn-stack">
+        <button type="button" class="btn btn-secondary" onclick="finishOnboardingWizard(false, { openTutorial: true })">📖 Quick Scan Tutorial (30s)</button>
+        <button type="button" class="btn btn-green" onclick="finishOnboardingWizard(false)">🚀 Start Scanning Now</button>
       </div>
     </div>
   </div>
@@ -1342,14 +1301,14 @@
       <div class="tut-icon">📷</div>
       <h3 class="tut-title">1. Single Item Scan</h3>
       <div class="ob-subcard">
-        <div class="ob-subcard-title">Snap Key Angles (Up to 10 Photos)</div>
-        <p class="ob-desc" style="margin:0;">Capture the <strong>front &amp; back</strong> of the sleeve, jacket, or case, the <strong>spine</strong>, <strong>disc/label sides</strong>, plus close-ups of any wear, stamps, or imperfections (or both sides in one frame if legible). Live barcode scanning detects UPCs automatically.</p>
+        <div class="ob-subcard-title">Snap Key Angles &amp; Case Candy (Up to 10 Photos)</div>
+        <p class="ob-desc" style="margin:0;">Capture the <strong>front &amp; back</strong> of the sleeve, jacket, or case, the <strong>spine</strong>, <strong>disc/label sides</strong>, plus any <strong>case candy &amp; inserts</strong> (posters, stickers, hype stickers, mail-in cards, lyric sleeves, obi strips, booklets) and close-ups of wear or stamps. Live barcode scanning detects UPCs automatically.</p>
         <table class="tut-photo-table" aria-label="Recommended photos by format">
           <tbody>
-            <tr><th>Vinyl</th><td>Front/Back jacket + Center Labels (Side A &amp; B) + Matrix/Runout or flaws</td></tr>
-            <tr><th>CD</th><td>Front/Back jewel case + Spine + Disc face (inner ring/IFPI if needed)</td></tr>
-            <tr><th>Cassette</th><td>Front/Back J-card + Spine + Both sides of cassette shell</td></tr>
-            <tr><th>Other (VHS/8-Track/DVD)</th><td>Front/Back cover + Spine + Label/Cartridge face</td></tr>
+            <tr><th>Vinyl</th><td>Front/Back jacket + Center Labels (A &amp; B) + Matrix/Runout + Inserts/Obi/Posters/Hype stickers</td></tr>
+            <tr><th>CD</th><td>Front/Back jewel case + Spine + Disc face + Booklet/Obi/Case candy/Inserts</td></tr>
+            <tr><th>Cassette</th><td>Front/Back J-card + Spine + Both sides of shell + Lyric foldout/Stickers/Mail-in cards</td></tr>
+            <tr><th>Other (VHS/8-Track/DVD)</th><td>Front/Back cover + Spine + Label/Cartridge face + Inserts/Case candy</td></tr>
           </tbody>
         </table>
       </div>
@@ -1363,12 +1322,15 @@
       <div class="tut-icon">📚</div>
       <h3 class="tut-title">2. Pile / Shelf Scan</h3>
       <div class="ob-subcard">
-        <div class="ob-subcard-title">1–10 Close-Up Shelf Sections</div>
-        <p class="ob-desc" style="margin:0;">Switch to <strong>📚 Pile / Shelf Scan</strong> and snap <strong>1–10 close-up sections</strong> of a crate or thrift shelf — overlapping spines between shots are automatically deduplicated.</p>
-      </div>
-      <div class="ob-subcard">
-        <div class="ob-subcard-title">Pinch-Zoom &amp; Verify Standouts</div>
-        <p class="ob-desc" style="margin:0;">Pinch-zoom and tap numbered pins to spotlight high-taste matches, check Discogs prices across the shelf, and tap <strong>Verify This Item</strong> to jump straight into Single Item verification.</p>
+        <div class="ob-subcard-title">Scan Whole Crates &amp; Thrift Shelves (Up to 10 Sections)</div>
+        <p class="ob-desc" style="margin:0;">Switch to <strong>📚 Pile / Shelf Scan</strong> to evaluate dozens of spines at once against your <strong>Taste Profile</strong> and Discogs prices before pulling anything off the shelf.</p>
+        <table class="tut-photo-table" aria-label="Pile and Shelf Scan workflow">
+          <tbody>
+            <tr><th>1. Capture</th><td>Snap <strong>1–10 close-up shelf sections</strong> — overlapping spines between shots are auto-deduplicated</td></tr>
+            <tr><th>2. Spotlight</th><td>Pinch-zoom and tap numbered pins to spotlight high-taste and high-value picks</td></tr>
+            <tr><th>3. Verify</th><td>Check rough Discogs prices across the shelf, then tap <strong>Verify This Item</strong> to lock the exact pressing</td></tr>
+          </tbody>
+        </table>
       </div>
     </div>
 
@@ -1429,7 +1391,7 @@
 
 <div id="toast" class="toast"></div>
 
-<script src="src/apis.js?v=2.6.2"></script>
-<script src="src/app.js?v=2.6.2"></script>
+<script src="src/apis.js?v=2.6.3"></script>
+<script src="src/app.js?v=2.6.3"></script>
 </body>
 </html>

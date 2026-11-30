@@ -1,4 +1,4 @@
-/* softspot-shell: 2.6.2 */
+/* softspot-shell: 2.6.3 */
 (() => {
   'use strict';
 
@@ -186,8 +186,10 @@
     googleSyncSecretsUserSet: false,
     secretsDirty: false,
     secretsUpdatedAt: 0,
+    geminiKeyVerified: false,
     discogsTokenInvalid: false,
     geminiKeyInvalid: false,
+    discogsSellerEnabled: null,
     libraryDirty: false,
     googleBoundEmail: '',
     googleLastLoadAt: 0,
@@ -200,7 +202,7 @@
     discogsFolderId: '1',
     discogsFolders: [{ id: 1, name: 'Uncategorized' }],
     discogsFields: { media: 1, sleeve: 2, notes: 3 },
-    homeCountry: 'US',
+    homeCountry: '',
     displayCurrency: 'USD',
     fetchVgSuggestions: false,
     threshold: 20,
@@ -229,6 +231,12 @@
     CC.cfg.geminiModel = 'gemini-3.5-flash-lite';
   }
   CC.cfg.geminiPaidTier = Boolean(CC.cfg.geminiPaidTier);
+  // Remove artificial pressing region bias — rely strictly on visible country clues + Variant Detective
+  CC.cfg.homeCountry = '';
+  // Upgrade compatibility: previously configured non-invalid Gemini keys stay verified until edited
+  if (storedCfg.geminiKeyVerified === undefined && String(CC.cfg.geminiKey || '').trim() && !CC.cfg.geminiKeyInvalid) {
+    CC.cfg.geminiKeyVerified = true;
+  }
   CC.cfg.displayCurrency = String(CC.cfg.displayCurrency || 'USD').trim().toUpperCase();
   if (!['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY'].includes(CC.cfg.displayCurrency)) {
     CC.cfg.displayCurrency = 'USD';
@@ -256,6 +264,31 @@
     const base = Math.max(Number(CC.cfg.secretsUpdatedAt || 0), Number(CC.cfg.cfgUpdatedAt || 0));
     CC.cfg.secretsUpdatedAt = CC.nextEditTime(base);
     return CC.cfg.secretsUpdatedAt;
+  };
+
+  // Builds a sanitized secrets snapshot for Google Cloud Sync: NEVER includes unverified or invalid keys/tokens!
+  CC.buildSafeSecretsForUpload = () => {
+    const gemKeyStr = String(CC.cfg.geminiKey || '').trim();
+    const gemVerifiedOrCleared = (gemKeyStr === '') || (Boolean(gemKeyStr) && CC.cfg.geminiKeyVerified === true && !CC.cfg.geminiKeyInvalid);
+    const dTokStr = String(CC.cfg.discogsToken || '').trim();
+    const discogsVerifiedOrCleared = (dTokStr === '') || (Boolean(dTokStr) && Boolean(String(CC.cfg.discogsUser || '').trim()) && !CC.cfg.discogsTokenInvalid);
+
+    const secrets = {};
+    if (gemVerifiedOrCleared) {
+      secrets.geminiKey = gemKeyStr;
+    }
+    if (discogsVerifiedOrCleared) {
+      secrets.discogsToken = dTokStr;
+      secrets.discogsUser = dTokStr ? String(CC.cfg.discogsUser || '').trim() : '';
+      secrets.discogsFolderId = CC.cfg.discogsFolderId;
+      secrets.discogsFolders = CC.cfg.discogsFolders;
+      secrets.discogsFields = CC.cfg.discogsFields;
+    }
+    const hasAnyVerifiedSecret = Boolean(
+      (gemKeyStr && gemVerifiedOrCleared) ||
+      (dTokStr && discogsVerifiedOrCleared)
+    );
+    return { secrets, gemVerifiedOrCleared, discogsVerifiedOrCleared, hasAnyVerifiedSecret };
   };
 
   let authStateCb = () => {};
@@ -686,6 +719,11 @@
     vgSuggestionsBlockedToken = (CC.cfg.discogsToken || '').trim();
   };
 
+  CC.clearVgSuggestionsBlocked = () => {
+    vgSuggestionsBlockedInSession = false;
+    vgSuggestionsBlockedToken = '';
+  };
+
   function getDiscogsCacheTtlMs(path) {
     const p = String(path || '');
     if (/^\/marketplace\/stats\//i.test(p)) return 5 * 60 * 1000;
@@ -836,6 +874,13 @@
 
       const handleDiscogsHttpFailure = (status, rawTxt) => {
         const txt = String(rawTxt || '');
+        const isPriceSuggestionsPath = /\/marketplace\/price_suggestions\//i.test(String(job.path || ''));
+        if (isPriceSuggestionsPath && [401, 403, 404].includes(Number(status))) {
+          const se = new Error('Discogs Seller Settings required for VG+ price suggestions.');
+          se.status = Number(status);
+          se.code = 'DISCOGS_SELLER_REQUIRED';
+          return se;
+        }
         const isInvalidToken = status === 401 || /invalid consumer token|you must authenticate/i.test(txt);
         if (isInvalidToken) {
           const curTok = (CC.cfg.discogsToken || '').trim();
@@ -844,6 +889,7 @@
             CC.cfg.discogsFolders = [{ id: 1, name: 'Uncategorized' }];
             if (CC.cfg.discogsFolderId !== 'auto') CC.cfg.discogsFolderId = '1';
             CC.cfg.discogsTokenInvalid = true;
+            CC.cfg.discogsSellerEnabled = null;
             CC.invalidateDiscogsCache('all');
             CC.persistCfg();
             try { authStateCb('discogs_invalid'); } catch (_) {}
@@ -2050,6 +2096,257 @@
     }
   };
 
+  // Auto-detect whether the verified Discogs account has free Seller Settings enabled (unlocks VG+ price suggestions)
+  CC.probeDiscogsSellerSettings = async () => {
+    const tok = String(CC.cfg.discogsToken || '').trim();
+    if (!tok || CC.cfg.discogsTokenInvalid) {
+      CC.cfg.discogsSellerEnabled = null;
+      CC.persistCfg();
+      return { enabled: null, checked: false };
+    }
+    try {
+      const res = await CC.discogsFetch('/marketplace/price_suggestions/249504', {}, 'GET', null, { bypassCache: true });
+      const hasConditions = Boolean(
+        res && typeof res === 'object' &&
+        Object.keys(res).some(k => /Mint|Very Good|Good|Fair|Poor/i.test(k))
+      );
+      if (hasConditions) {
+        CC.cfg.discogsSellerEnabled = true;
+        CC.clearVgSuggestionsBlocked();
+        CC.persistCfg();
+        return { enabled: true, checked: true };
+      }
+      CC.cfg.discogsSellerEnabled = false;
+      CC.cfg.fetchVgSuggestions = false;
+      CC.markVgSuggestionsBlocked();
+      CC.persistCfg();
+      return { enabled: false, checked: true };
+    } catch (err) {
+      if (err?.code === 'DISCOGS_SELLER_REQUIRED' || [401, 403, 404].includes(Number(err?.status))) {
+        CC.cfg.discogsSellerEnabled = false;
+        CC.cfg.fetchVgSuggestions = false;
+        CC.markVgSuggestionsBlocked();
+        CC.persistCfg();
+        return { enabled: false, checked: true };
+      }
+      return { enabled: CC.cfg.discogsSellerEnabled, checked: false, error: err?.message || 'Probe failed' };
+    }
+  };
+
+  let stashPriceRefreshRunning = false;
+  let stashPriceRefreshCancelled = false;
+  CC.isStashPriceRefreshRunning = () => stashPriceRefreshRunning;
+  CC.cancelStashPriceRefresh = () => {
+    stashPriceRefreshCancelled = true;
+    discogsEnrichCancelled = true;
+  };
+
+  // Bulk refresh market values across all unique discogs_id items in Stash (respects 58/min queue, never touches photos/grades/notes)
+  CC.refreshAllStashPrices = async (opts = {}) => {
+    const { onItemUpdated = null } = opts || {};
+    if (stashPriceRefreshRunning) {
+      return { refreshedReleases: 0, updatedRows: 0, failedReleases: 0, cancelled: false, busy: true };
+    }
+    if (!String(CC.cfg.discogsToken || '').trim() || CC.cfg.discogsTokenInvalid) {
+      throw new Error('Verify your Discogs account first');
+    }
+
+    stashPriceRefreshRunning = true;
+    stashPriceRefreshCancelled = false;
+    discogsEnrichCancelled = false;
+    const runOutboxOpsBySync = new Map();
+    let refreshedReleases = 0;
+    let updatedRows = 0;
+    let failedReleases = 0;
+    let vgBlockedNotice = false;
+
+    try {
+      const allStash = await CC.idbGetAll('stash');
+      const relIdSet = new Set();
+      for (const it of (allStash || [])) {
+        const rid = Number(it?.discogs_id || 0);
+        if (rid > 0) relIdSet.add(rid);
+      }
+      const targetRelIds = Array.from(relIdSet);
+      if (!targetRelIds.length) {
+        return { refreshedReleases: 0, updatedRows: 0, failedReleases: 0, cancelled: false, totalTargets: 0, vgBlockedNotice: false };
+      }
+
+      const wantVg = Boolean(CC.cfg.discogsSellerEnabled === true && CC.cfg.fetchVgSuggestions === true);
+
+      for (let i = 0; i < targetRelIds.length; i++) {
+        if (stashPriceRefreshCancelled || discogsEnrichCancelled) break;
+        const rid = targetRelIds[i];
+        statusCb(`💰 Refreshing Stash values ${i + 1}/${targetRelIds.length}...`, true, { cancellable: true });
+
+        let stats = null;
+        let statsOk = false;
+        try {
+          const sRes = await CC.discogsFetch(`/marketplace/stats/${rid}`, {}, 'GET', null, { bypassCache: true });
+          if (sRes && typeof sRes === 'object') {
+            stats = sRes;
+            statsOk = true;
+          }
+        } catch (err) {
+          if (err?.code === 'DISCOGS_TOKEN_INVALID' || err?.code === 'OFFLINE') throw err;
+          statsOk = false;
+        }
+        if (stashPriceRefreshCancelled || discogsEnrichCancelled) break;
+
+        let suggestions = null;
+        let suggestionsOk = false;
+        if (wantVg && !CC.isVgSuggestionsBlocked()) {
+          try {
+            const sugRes = await CC.discogsFetch(`/marketplace/price_suggestions/${rid}`, {}, 'GET', null, { bypassCache: true });
+            if (sugRes && typeof sugRes === 'object') {
+              suggestions = sugRes;
+              suggestionsOk = true;
+            }
+          } catch (sugErr) {
+            if (sugErr?.code === 'DISCOGS_SELLER_REQUIRED' || [401, 403, 404].includes(Number(sugErr?.status))) {
+              CC.cfg.discogsSellerEnabled = false;
+              CC.cfg.fetchVgSuggestions = false;
+              CC.markVgSuggestionsBlocked();
+              CC.persistCfg();
+              vgBlockedNotice = true;
+            }
+          }
+        }
+        if (stashPriceRefreshCancelled || discogsEnrichCancelled) break;
+
+        if (!statsOk && !suggestionsOk) {
+          failedReleases++;
+          continue;
+        }
+
+        const lowestPrice = statsOk ? (stats?.lowest_price?.value ?? null) : null;
+        const lowestCurrency = statsOk ? (stats?.lowest_price?.currency || 'USD') : 'USD';
+        const numForSale = statsOk ? (stats?.num_for_sale ?? 0) : null;
+        const vgPlusPrice = suggestionsOk ? (suggestions?.['Very Good Plus (VG+)']?.value ?? null) : null;
+        const vgPlusCurrency = suggestionsOk ? (suggestions?.['Very Good Plus (VG+)']?.currency || lowestCurrency || 'USD') : 'USD';
+
+        const appliedCount = await withLocalCommitLock(async () => {
+          const liveStash = await CC.idbGetAll('stash');
+          const matches = (liveStash || []).filter(x => Number(x?.discogs_id || 0) === rid);
+          if (!matches.length) return 0;
+
+          const toPut = [];
+          for (const row of matches) {
+            const next = { ...row };
+            const changed = [];
+            const applyField = (field, val) => {
+              if (val === undefined) return;
+              if (JSON.stringify(next[field]) !== JSON.stringify(val)) {
+                next[field] = val;
+                changed.push(field);
+              }
+            };
+            if (suggestionsOk) {
+              applyField('vg_plus_price', vgPlusPrice);
+              applyField('vg_plus_currency', vgPlusCurrency);
+            }
+            if (statsOk) {
+              applyField('lowest_price', lowestPrice);
+              applyField('lowest_currency', lowestCurrency);
+              applyField('num_for_sale', numForSale);
+              applyField('stats_ok', true);
+              const have = Number(row.have || 0);
+              const want = Number(row.want || 0);
+              applyField('is_scarce', numForSale === 0 && (want >= 10 || (want > have && want >= 5)));
+            }
+            const effVgPrice = suggestionsOk ? vgPlusPrice : (next.vg_plus_price ?? null);
+            const effVgCur = suggestionsOk ? vgPlusCurrency : (next.vg_plus_currency || lowestCurrency || 'USD');
+            const effLowPrice = statsOk ? lowestPrice : (next.lowest_price ?? null);
+            const effLowCur = statsOk ? lowestCurrency : (next.lowest_currency || 'USD');
+            const effEstPrice = effVgPrice ?? effLowPrice;
+            const effEstCur = effVgPrice !== null ? effVgCur : effLowCur;
+            const effEstUsd = CC.toApproxUsd(effEstPrice, effEstCur);
+            const effHighVal = CC.isHighValueAmount(effEstPrice, effEstCur);
+
+            applyField('est_price', effEstPrice);
+            applyField('est_currency', effEstCur);
+            applyField('est_usd', effEstUsd);
+            applyField('is_high_value', effHighVal);
+
+            if (changed.length > 0) {
+              const stamped = CC.stampStashRevision(next, row, changed);
+              toPut.push(stamped);
+              const opCopy = { ...stamped };
+              delete opCopy.id;
+              runOutboxOpsBySync.set(stamped.sync_id, { type: 'upsert_stash', sync_id: stamped.sync_id, record: opCopy });
+            }
+          }
+          if (toPut.length > 0) {
+            await CC.idbAtomicWrite(({ stashStore }) => {
+              for (const rec of toPut) stashStore.put(rec);
+            });
+          }
+          return toPut.length;
+        });
+
+        refreshedReleases++;
+        updatedRows += appliedCount;
+        if (typeof onItemUpdated === 'function') {
+          try { await onItemUpdated({ releaseId: rid, index: i + 1, total: targetRelIds.length }); } catch (_) {}
+        }
+      }
+
+      return {
+        refreshedReleases,
+        updatedRows,
+        failedReleases,
+        cancelled: Boolean(stashPriceRefreshCancelled || discogsEnrichCancelled),
+        totalTargets: targetRelIds.length,
+        vgBlockedNotice
+      };
+    } finally {
+      if (runOutboxOpsBySync.size > 0) {
+        try {
+          await withLocalCommitLock(async () => {
+            let finalPending = null;
+            await CC.idbAtomicWrite(({ stashStore, metaStore }) => {
+              const stashReq = stashStore.getAll();
+              stashReq.onsuccess = () => {
+                const liveStash = stashReq.result || [];
+                readMetaInTx(metaStore, ['deleted_sync_ids', CLOUD_OUTBOX_KEY], (m) => {
+                  const liveDeleted = m.deleted_sync_ids || {};
+                  const liveBySync = new Map();
+                  liveStash.forEach(x => { if (x?.sync_id) liveBySync.set(x.sync_id, x); });
+                  const freshOps = [];
+                  for (const [sid] of runOutboxOpsBySync.entries()) {
+                    const liveRec = liveBySync.get(sid);
+                    if (!liveRec) continue;
+                    const delTs = normTombstoneTs(liveDeleted[sid]);
+                    const recTs = Number(liveRec.updated_at || liveRec.created_at || 0);
+                    if (delTs > 0 && delTs >= recTs) continue;
+                    const opCopy = { ...liveRec };
+                    delete opCopy.id;
+                    freshOps.push({ type: 'upsert_stash', sync_id: sid, record: opCopy });
+                  }
+                  if (freshOps.length > 0) {
+                    const liveQ = Array.isArray(m[CLOUD_OUTBOX_KEY]?.queue) ? m[CLOUD_OUTBOX_KEY].queue.slice() : [];
+                    liveQ.push({
+                      batchId: CC.newBatchId(),
+                      accountEmail: CC.cfg.googleBoundEmail || CC.cfg.googleEmail || '',
+                      createdAt: Date.now(),
+                      deviceId: CC.getDeviceId(),
+                      status: 'queued',
+                      ops: freshOps
+                    });
+                    metaStore.put({ key: CLOUD_OUTBOX_KEY, value: { queue: liveQ } });
+                    finalPending = liveQ.length;
+                  }
+                });
+              };
+            });
+            if (finalPending !== null) CC.setPendingCloudChanges(finalPending);
+          });
+        } catch (_) {}
+      }
+      stashPriceRefreshRunning = false;
+    }
+  };
+
   // Delete a Discogs-synced copy from BOTH Discogs AND Local Stash (+ Drive tombstone).
   // Enforces Discogs account ownership, confirms live folder & instance first so remote folder moves work cleanly,
   // and refuses to guess on ambiguous legacy multi-copy items!
@@ -2385,6 +2682,7 @@
     const markGeminiKeyInvalidIfBound = (status) => {
       if ((CC.cfg.geminiKey || '').trim() === boundGemKey) {
         CC.cfg.geminiKeyInvalid = true;
+        CC.cfg.geminiKeyVerified = false;
         CC.persistCfg();
         try { authStateCb('gemini_invalid'); } catch (_) {}
       }
@@ -2578,8 +2876,9 @@
           throw e;
         }
 
-        if (CC.cfg.geminiKeyInvalid && (CC.cfg.geminiKey || '').trim() === boundGemKey) {
+        if ((CC.cfg.geminiKeyInvalid || !CC.cfg.geminiKeyVerified) && (CC.cfg.geminiKey || '').trim() === boundGemKey) {
           CC.cfg.geminiKeyInvalid = false;
+          CC.cfg.geminiKeyVerified = true;
           CC.persistCfg();
           try { authStateCb('gemini_valid'); } catch (_) {}
         }
@@ -4519,7 +4818,7 @@
   const PREF_KEYS = [
     'theme', 'geminiModel', 'geminiPaidTier', 'autoPlayHighlight', 'autoDetective', 'autoGradeOnScan',
     'autoCropPhotos', 'photoQuality',
-    'homeCountry', 'displayCurrency', 'fetchVgSuggestions', 'threshold', 'voice',
+    'displayCurrency', 'fetchVgSuggestions', 'threshold', 'voice',
     'showSpotify', 'showApple', 'showTidal', 'showYoutubeMusic', 'showAmazonMusic',
     'showDeezer', 'showSoundCloud', 'showQobuz', 'showPandora', 'showLastFm', 'showYoutube'
   ];
@@ -7615,17 +7914,18 @@
       console.warn('Library sync upload deferred:', libErr?.message || libErr);
     }
 
-    // Separate secrets batch (ON by default, opt-out in Settings #1)
-    const hasAnyLocalSecret = Boolean(
-      String(CC.cfg.geminiKey || '').trim() ||
-      String(CC.cfg.discogsToken || '').trim()
-    );
+    // Separate secrets batch (ON by default, opt-out in Settings #2).
+    // NEVER upload unverified or invalid Gemini keys or Discogs tokens!
+    const safeSec = CC.buildSafeSecretsForUpload();
+    const safeSecretsObj = safeSec.secrets;
+    const hasAnyVerifiedSecretToUpload = safeSec.hasAnyVerifiedSecret;
+    const hasUploadableSecretField = Object.keys(safeSecretsObj).length > 0;
     const shouldUploadSecrets = Boolean(
-      CC.cfg.googleSyncSecrets && (
+      CC.cfg.googleSyncSecrets && hasUploadableSecretField && (
         CC.cfg.secretsDirty ||
         uploadedBatches > 0 ||
         publishInitialLocal ||
-        (existingV2Secrets.size === 0 && hasAnyLocalSecret)
+        (existingV2Secrets.size === 0 && hasAnyVerifiedSecretToUpload)
       )
     );
     let uploadedSecrets = false;
@@ -7636,15 +7936,13 @@
         CC.persistCfg();
       }
       const secretsStamp = Number(CC.cfg.secretsUpdatedAt || 0);
-      const secretsObj = {};
-      SECRET_KEYS.forEach(k => { secretsObj[k] = CC.cfg[k]; });
       const secBatchId = CC.newBatchId();
       const secBlob = new Blob([JSON.stringify({
         formatVersion: 2,
         batchId: secBatchId,
         secretsUpdatedAt: secretsStamp,
         cfgUpdatedAt: Number(CC.cfg.cfgUpdatedAt || secretsStamp),
-        secrets: secretsObj
+        secrets: safeSecretsObj
       })], { type: 'application/json' });
       const secCreated = await uploadAppDataMultipart(`ss_v2_secrets_${secBatchId}.json`, secBlob, 'application/json', null, sess);
       if (secCreated?.id) {
