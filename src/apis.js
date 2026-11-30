@@ -2,7 +2,7 @@
   'use strict';
 
   const CC = {};
-  CC.REDIRECT_URI = location.origin + location.pathname;
+  CC.APP_URL = location.origin + location.pathname;
   // Migration safety: keep legacy IndexedDB / localStorage keys unchanged so existing Stash & settings persist
   CC.CFG_KEY = 'cratecheck_cfg_v1';
   CC.CLOUD_DIRTY_KEY = 'cratecheck_cloud_dirty_v1';
@@ -182,8 +182,10 @@
     preferredCameraId: '',
     googleClientId: '',
     googleAutoSync: true,
-    googleSyncSecrets: false,
+    googleSyncSecrets: true,
+    googleSyncSecretsUserSet: false,
     secretsDirty: false,
+    libraryDirty: false,
     googleBoundEmail: '',
     googleLastLoadAt: 0,
     googleLastSyncAt: 0,
@@ -199,21 +201,33 @@
     fetchVgSuggestions: true,
     threshold: 20,
     voice: false,
-    spotifyClientId: '',
-    spotifyAccessToken: '',
-    spotifyRefreshToken: '',
-    spotifyExpiresAt: 0,
     showSpotify: true,
     showApple: true,
+    showTidal: false,
+    showYoutubeMusic: false,
+    showAmazonMusic: false,
     showDeezer: true,
+    showSoundCloud: false,
+    showQobuz: false,
+    showPandora: false,
+    showLastFm: false,
     showYoutube: true
   }, storedCfg);
 
-  // Cleanly strip any legacy Ollama keys so upgrades land directly in Gemini Cloud mode
+  // Opt-out key sync migration: default ON for fresh & upgrading configs unless user explicitly changed it
+  if (storedCfg.googleSyncSecretsUserSet !== true) {
+    CC.cfg.googleSyncSecrets = true;
+  }
+
+  // Cleanly strip legacy Ollama & Spotify OAuth keys so upgrades land cleanly on v2.5.5
   delete CC.cfg.aiProvider;
   delete CC.cfg.ollamaUrl;
   delete CC.cfg.ollamaModel;
   delete CC.cfg.ollamaFallback;
+  delete CC.cfg.spotifyClientId;
+  delete CC.cfg.spotifyAccessToken;
+  delete CC.cfg.spotifyRefreshToken;
+  delete CC.cfg.spotifyExpiresAt;
 
   CC.persistCfg = (touchTimestamp = false) => {
     if (touchTimestamp) CC.cfg.cfgUpdatedAt = Date.now();
@@ -2431,492 +2445,1001 @@
     const exactStream = streamCandidates.filter(x => x.exactVersion).sort((a, b) => b.score - a.score)[0] || null;
     const altStream = !exactStream ? (streamCandidates.sort((a, b) => b.score - a.score)[0] || null) : null;
 
+    const q = encodeURIComponent(primaryQ);
     return {
       clip: exactStream,
       fallbackClip: altStream,
       requestedVersion: version || '',
       platforms: {
-        spotify: CC.cfg.showSpotify ? { url: 'https://open.spotify.com/search/' + encodeURIComponent(primaryQ), label: 'Spotify' } : null,
-        apple: apBest?.externalUrl ? { url: apBest.externalUrl, label: `Apple Music${apBest.exactVersion === false ? ' (closest)' : ''}` } : null,
-        deezer: dzBest?.externalUrl ? { url: dzBest.externalUrl, label: `Deezer${dzBest.exactVersion === false ? ' (closest)' : ''}` } : null,
+        spotify: { url: `https://open.spotify.com/search/${q}`, label: 'Spotify' },
+        apple: {
+          url: apBest?.externalUrl || `https://music.apple.com/search?term=${q}`,
+          label: apBest?.externalUrl ? `Apple Music${apBest.exactVersion === false ? ' (closest)' : ''}` : 'Apple Music'
+        },
+        tidal: { url: `https://tidal.com/search?q=${q}`, label: 'Tidal' },
+        youtubeMusic: { url: `https://music.youtube.com/search?q=${q}`, label: 'YouTube Music' },
+        amazonMusic: { url: `https://music.amazon.com/search/${q}`, label: 'Amazon Music' },
+        deezer: {
+          url: dzBest?.externalUrl || `https://www.deezer.com/search/${q}`,
+          label: dzBest?.externalUrl ? `Deezer${dzBest.exactVersion === false ? ' (closest)' : ''}` : 'Deezer'
+        },
+        soundCloud: { url: `https://soundcloud.com/search?q=${q}`, label: 'SoundCloud' },
+        qobuz: { url: `https://www.qobuz.com/us-en/search?q=${q}`, label: 'Qobuz' },
+        pandora: { url: `https://www.pandora.com/search/${q}/all`, label: 'Pandora' },
+        lastFm: { url: `https://www.last.fm/search?q=${q}`, label: 'Last.fm' },
         youtube: { url: ytUrl, label: 'YouTube' }
       }
     };
   };
 
-  // ==================== SPOTIFY PKCE OAUTH, SINGLE SCHEDULER & RESUMABLE CHECKPOINTED SYNC ====================
-  let activeSpCtrl = null;
-  let spCooldownUntil = 0;
-  let spLastCallAt = 0;
-  let spChain = Promise.resolve();
-  let spSyncInFlight = false;
-  const SP_CHECKPOINT_KEY = 'spotify_checkpoint_v1';
-  const SP_COOLDOWN_KEY = 'cratecheck_spotify_cooldown_v1';
-  const SP_GAP_MS = 350;
-  const SP_MAX_AUTO_RETRIES = 2;
+  // ==================== MULTI-PLATFORM .ZIP / .CSV MUSIC LIBRARY ENGINE & TASTE FINGERPRINT ====================
+  CC.MUSIC_SERVICES = [
+    {
+      id: 'spotify',
+      name: 'Spotify',
+      badge: 'Exportify — Recommended',
+      top: true,
+      openInKey: 'showSpotify',
+      toolName: 'Exportify',
+      toolUrl: 'https://exportify.net',
+      altToolUrl: 'https://www.tunemymusic.com/transfer',
+      note: 'Exportify is unlimited and includes genres, release dates, popularity & audio features. Supports direct Exportify .zip, multiple .csvs, or TuneMyMusic .csv.'
+    },
+    {
+      id: 'apple_music',
+      name: 'Apple Music',
+      top: true,
+      openInKey: 'showApple',
+      toolName: 'TuneMyMusic',
+      toolUrl: 'https://www.tunemymusic.com/transfer',
+      note: 'TuneMyMusic .csv (no account needed → Apple Music → Export to file → CSV) or local iTunes/Music export.'
+    },
+    {
+      id: 'youtube_music',
+      name: 'YouTube Music',
+      top: true,
+      openInKey: 'showYoutubeMusic',
+      toolName: 'TuneMyMusic',
+      toolUrl: 'https://www.tunemymusic.com/transfer',
+      note: 'TuneMyMusic .csv (no account needed → YouTube Music → Export to file → CSV) or Google Takeout CSV.'
+    },
+    {
+      id: 'amazon_music',
+      name: 'Amazon Music',
+      top: true,
+      openInKey: 'showAmazonMusic',
+      toolName: 'TuneMyMusic',
+      toolUrl: 'https://www.tunemymusic.com/transfer',
+      note: 'TuneMyMusic .csv (no account needed → Amazon Music → Export to file → CSV).'
+    },
+    {
+      id: 'tidal',
+      name: 'Tidal',
+      top: true,
+      openInKey: 'showTidal',
+      toolName: 'TuneMyMusic',
+      toolUrl: 'https://www.tunemymusic.com/transfer',
+      note: 'TuneMyMusic .csv (no account needed → Tidal → Export to file → CSV).'
+    },
+    { id: 'soundcloud', name: 'SoundCloud', top: false, openInKey: 'showSoundCloud', toolName: 'TuneMyMusic', toolUrl: 'https://www.tunemymusic.com/transfer', note: 'TuneMyMusic .csv export.' },
+    { id: 'deezer', name: 'Deezer', top: false, openInKey: 'showDeezer', toolName: 'TuneMyMusic', toolUrl: 'https://www.tunemymusic.com/transfer', note: 'TuneMyMusic .csv export.' },
+    { id: 'pandora', name: 'Pandora', top: false, openInKey: 'showPandora', toolName: 'TuneMyMusic', toolUrl: 'https://www.tunemymusic.com/transfer', note: 'TuneMyMusic .csv export.' },
+    { id: 'youtube', name: 'YouTube', top: false, openInKey: 'showYoutube', toolName: 'TuneMyMusic', toolUrl: 'https://www.tunemymusic.com/transfer', note: 'TuneMyMusic .csv or Google Takeout playlist CSV.' },
+    { id: 'lastfm', name: 'Last.fm', top: false, openInKey: 'showLastFm', toolName: 'lastfm-to-csv / TuneMyMusic', toolUrl: 'https://benjaminbenben.com/lastfm-to-csv/', altToolUrl: 'https://www.tunemymusic.com/transfer', note: 'TuneMyMusic .csv or free no-login lastfm-to-csv (headerless artist,album,track,date).' },
+    { id: 'qobuz', name: 'Qobuz', top: false, openInKey: 'showQobuz', toolName: 'TuneMyMusic', toolUrl: 'https://www.tunemymusic.com/transfer', note: 'TuneMyMusic .csv export.' },
+    { id: 'itunes', name: 'iTunes', top: false, openInKey: 'showApple', toolName: 'iTunes / TuneMyMusic', toolUrl: 'https://www.tunemymusic.com/transfer', note: 'Local iTunes TSV/CSV export or TuneMyMusic .csv.' },
+    { id: 'beatport', name: 'Beatport', top: false, openInKey: '', toolName: 'TuneMyMusic', toolUrl: 'https://www.tunemymusic.com/transfer', note: 'TuneMyMusic .csv export.' },
+    { id: 'audiomack', name: 'Audiomack', top: false, openInKey: '', toolName: 'TuneMyMusic', toolUrl: 'https://www.tunemymusic.com/transfer', note: 'TuneMyMusic .csv export.' },
+    { id: 'yandex_music', name: 'Yandex Music', top: false, openInKey: '', toolName: 'TuneMyMusic', toolUrl: 'https://www.tunemymusic.com/transfer', note: 'TuneMyMusic .csv export.' },
+    { id: 'anghami', name: 'Anghami', top: false, openInKey: '', toolName: 'TuneMyMusic', toolUrl: 'https://www.tunemymusic.com/transfer', note: 'TuneMyMusic .csv export.' },
+    { id: 'kkbox', name: 'KKBOX', top: false, openInKey: '', toolName: 'TuneMyMusic', toolUrl: 'https://www.tunemymusic.com/transfer', note: 'TuneMyMusic .csv export.' },
+    { id: 'boomplay', name: 'Boomplay', top: false, openInKey: '', toolName: 'TuneMyMusic', toolUrl: 'https://www.tunemymusic.com/transfer', note: 'TuneMyMusic .csv export.' },
+    { id: 'soundmachine', name: 'SoundMachine', top: false, openInKey: '', toolName: 'TuneMyMusic', toolUrl: 'https://www.tunemymusic.com/transfer', note: 'TuneMyMusic .csv export.' }
+  ];
 
-  function loadPersistedSpotifyCooldown() {
-    try {
-      const raw = JSON.parse(localStorage.getItem(SP_COOLDOWN_KEY) || 'null');
-      const until = Number(raw?.until || 0);
-      if (until > spCooldownUntil) spCooldownUntil = until;
-      if (spCooldownUntil && spCooldownUntil <= Date.now()) {
-        spCooldownUntil = 0;
-        localStorage.removeItem(SP_COOLDOWN_KEY);
-      }
-    } catch (_) {}
-    return spCooldownUntil;
-  }
-  loadPersistedSpotifyCooldown();
-
-  CC.getSpotifyCooldownUntil = () => {
-    loadPersistedSpotifyCooldown();
-    return spCooldownUntil > Date.now() ? spCooldownUntil : 0;
+  CC.getMusicServiceMeta = (serviceId) => {
+    const id = String(serviceId || '').trim().toLowerCase();
+    return CC.MUSIC_SERVICES.find(s => s.id === id) || {
+      id: id || 'spotify',
+      name: id ? id.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) : 'Music Library',
+      top: false,
+      openInKey: '',
+      toolName: 'TuneMyMusic',
+      toolUrl: 'https://www.tunemymusic.com/transfer',
+      note: 'Local .csv / .zip import.'
+    };
   };
 
-  CC.getSpotifyCooldownRemainingSec = () => {
-    const until = CC.getSpotifyCooldownUntil();
-    return until > Date.now() ? Math.max(1, Math.ceil((until - Date.now()) / 1000)) : 0;
-  };
-
-  CC.setSpotifyCooldown = (untilMs, meta = {}) => {
-    const until = Math.max(Number(untilMs || 0), spCooldownUntil);
-    spCooldownUntil = until;
-    try {
-      localStorage.setItem(SP_COOLDOWN_KEY, JSON.stringify({
-        until,
-        retryAfterSec: Number(meta.retryAfterSec || Math.ceil((until - Date.now()) / 1000)),
-        stage: meta.stage || '',
-        at: Date.now()
-      }));
-    } catch (_) {}
-    return until;
-  };
-
-  CC.clearSpotifyCooldown = () => {
-    spCooldownUntil = 0;
-    try { localStorage.removeItem(SP_COOLDOWN_KEY); } catch (_) {}
-  };
-
-  CC.isSpotifySyncRunning = () => Boolean(spSyncInFlight);
-
-  CC.cancelSpotifySync = () => {
-    if (activeSpCtrl) {
-      try { activeSpCtrl.abort(); } catch (_) {}
-      activeSpCtrl = null;
-    }
-  };
-
-  function parseOffsetFromUrl(urlStr) {
-    try {
-      const u = new URL(urlStr);
-      const off = Number(u.searchParams.get('offset') || 0);
-      return Number.isFinite(off) && off >= 0 ? off : 0;
-    } catch (_) {
-      return 0;
-    }
-  }
-
-  // Upgrade v2.0.2 checkpoints seamlessly into v2.0.3 per-stage progress format
-  CC.normalizeSpotifyCheckpoint = (rawCp) => {
-    if (!rawCp || typeof rawCp !== 'object') return null;
-    const cp = { ...rawCp };
-    const stage = cp.stage || (cp.mode === 'full' ? 'top' : 'liked');
-    cp.version = 3;
-    cp.mode = cp.mode === 'full' ? 'full' : 'liked';
-    cp.stage = stage;
-    cp.scannedLiked = Number(cp.scannedLiked || 0);
-    cp.scannedAlbums = Number(cp.scannedAlbums || 0);
-    cp.topRangeIdx = Number(cp.topRangeIdx || 0);
-    cp.ownedPlaylists = Array.isArray(cp.ownedPlaylists) ? cp.ownedPlaylists.slice() : [];
-    cp.playlistIdx = Number(cp.playlistIdx || 0);
-    cp.playlistTracksScanned = Number(cp.playlistTracksScanned || 0);
-    cp.skippedPlaylists = Array.isArray(cp.skippedPlaylists) ? cp.skippedPlaylists.slice() : [];
-    cp.retryAttempt = Number(cp.retryAttempt || 0);
-    cp.cooldownUntil = Number(cp.cooldownUntil || 0);
-
-    if (cp.topDone === undefined) cp.topDone = cp.mode !== 'full' || stage !== 'top';
-    if (cp.likedDone === undefined) cp.likedDone = ['albums', 'playlists_list', 'playlist_items', 'done'].includes(stage);
-    if (cp.albumsDone === undefined) cp.albumsDone = ['playlists_list', 'playlist_items', 'done'].includes(stage);
-    if (cp.playlistsListDone === undefined) cp.playlistsListDone = ['playlist_items', 'done'].includes(stage);
-
-    if (cp.likedPage === undefined) {
-      cp.likedPage = stage === 'liked' ? Number(cp.pageNum || 0) : Math.ceil(cp.scannedLiked / 50);
-    }
-    if (cp.likedOffset === undefined) {
-      cp.likedOffset = stage === 'liked' && cp.nextUrl ? parseOffsetFromUrl(cp.nextUrl) : cp.scannedLiked;
-    }
-    if (cp.albumsPage === undefined) {
-      cp.albumsPage = stage === 'albums' ? Number(cp.pageNum || 0) : Math.ceil(cp.scannedAlbums / 50);
-    }
-    if (cp.albumsOffset === undefined) {
-      cp.albumsOffset = stage === 'albums' && cp.nextUrl ? parseOffsetFromUrl(cp.nextUrl) : cp.scannedAlbums;
-    }
-    if (cp.playlistsListPage === undefined) {
-      cp.playlistsListPage = stage === 'playlists_list' ? Number(cp.pageNum || 0) : 0;
-    }
-    if (cp.playlistPage === undefined) {
-      cp.playlistPage = stage === 'playlist_items' ? Math.ceil(cp.playlistTracksScanned / 50) : 0;
-    }
-    if (cp.cooldownUntil > spCooldownUntil && cp.cooldownUntil > Date.now()) {
-      CC.setSpotifyCooldown(cp.cooldownUntil, { stage });
-    }
-    return cp;
-  };
-
-  CC.formatSpotifyProgress = (rawCp) => {
-    const cp = CC.normalizeSpotifyCheckpoint(rawCp);
-    if (!cp) return '';
-    const parts = [];
-    const likedFmt = cp.scannedLiked.toLocaleString();
-
-    if (cp.likedDone) {
-      parts.push(`Liked Songs complete (${likedFmt})`);
-    } else if (cp.stage === 'liked') {
-      const pg = cp.likedPage > 0 ? `page ${cp.likedPage}` : 'starting';
-      const off = cp.likedOffset > 0 ? `, offset ${cp.likedOffset.toLocaleString()}` : '';
-      parts.push(`Liked Songs: ${likedFmt} scanned (${pg}${off})`);
-    } else if (cp.stage === 'top') {
-      parts.push(`Top Artists & Tracks (${cp.topRangeIdx}/3 ranges)`);
-    }
-
-    if (cp.mode === 'full') {
-      if (cp.albumsDone) {
-        parts.push(`${cp.scannedAlbums.toLocaleString()} saved albums`);
-      } else if (cp.stage === 'albums') {
-        parts.push(`Saved Albums: ${cp.scannedAlbums.toLocaleString()} scanned (page ${cp.albumsPage || 1})`);
-      }
-
-      if (cp.stage === 'playlists_list') {
-        const listPg = (cp.playlistsListPage || 0) + 1;
-        parts.push(`Listing playlists (page ${listPg}${cp.ownedPlaylists.length ? `, ${cp.ownedPlaylists.length} found` : ''})`);
-      } else if (cp.stage === 'playlist_items') {
-        const total = cp.ownedPlaylists.length;
-        const curPl = cp.ownedPlaylists[cp.playlistIdx];
-        if (total > 0 && curPl) {
-          const plLabel = cp.playlistTracksScanned > 0
-            ? `Playlist ${cp.playlistIdx + 1} of ${total} (${curPl.name}, ${cp.playlistTracksScanned} songs)`
-            : `Opening playlist ${cp.playlistIdx + 1} of ${total} (${curPl.name})`;
-          parts.push(plLabel);
-        } else if (total > 0) {
-          parts.push(`${total} playlist(s) scanned`);
-        }
-      }
-      if (cp.skippedPlaylists?.length) {
-        parts.push(`${cp.skippedPlaylists.length} skipped`);
-      }
-    }
-
-    let line = parts.join(' · ') || `Stage: ${cp.stage}`;
-    if (cp.lastError) {
-      const le = cp.lastError;
-      const stTxt = le.status ? `HTTP ${le.status}` : (le.code || 'Error');
-      const where = le.playlistName
-        ? `playlist "${le.playlistName}"`
-        : (le.stageLabel || le.stage || 'sync');
-      line += ` — Paused (${stTxt} during ${where})`;
-    }
-    return line;
-  };
-
-  CC.getSpotifyCheckpoint = async () => {
-    try {
-      const rec = await CC.idbGet('meta', SP_CHECKPOINT_KEY);
-      return rec?.value ? CC.normalizeSpotifyCheckpoint(rec.value) : null;
-    } catch (_) {
-      return null;
-    }
-  };
-
-  CC.clearSpotifyCheckpoint = async () => {
-    try { await CC.idbDelete('meta', SP_CHECKPOINT_KEY); } catch (_) {}
-  };
-
-  function parseRetryAfterSeconds(headerVal) {
-    if (!headerVal) return 0;
-    const asNum = Number(headerVal);
-    if (Number.isFinite(asNum) && asNum > 0) return Math.ceil(asNum);
-    const asDate = Date.parse(headerVal);
-    if (Number.isFinite(asDate)) {
-      return Math.max(1, Math.ceil((asDate - Date.now()) / 1000));
-    }
-    return 0;
+  function slugifySourcePart(str) {
+    const s = CC.foldText(str || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64);
+    return s || 'library';
   }
 
-  function randomStr(len) {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    const arr = new Uint8Array(len);
-    crypto.getRandomValues(arr);
-    return Array.from(arr, x => chars[x % chars.length]).join('');
+  function cleanExportifyBucketName(rawBaseName) {
+    return String(rawBaseName || '')
+      .replace(/\.(csv|tsv|txt)$/i, '')
+      .replace(/_+$/g, '')
+      .replace(/_+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || 'Playlist';
   }
 
-  async function sha256B64(plain) {
-    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(plain));
-    return btoa(String.fromCharCode(...new Uint8Array(hash))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  }
-
-  let spRefreshPromise = null;
-  let spLastRefreshStatus = '';
-
-  CC.refreshSpotifyToken = async () => {
-    if (!CC.cfg.spotifyRefreshToken || !CC.cfg.spotifyClientId) {
-      spLastRefreshStatus = 'auth_expired';
-      return false;
+  async function inflateDeflateRawBytes(compBytes) {
+    if (typeof DecompressionStream !== 'function') {
+      throw new Error('This browser cannot decompress DEFLATED .zip entries — please extract the .csv files first');
     }
-    if (spRefreshPromise) return spRefreshPromise;
-
-    spRefreshPromise = (async () => {
-      spLastRefreshStatus = '';
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          const res = await fetch('https://accounts.spotify.com/api/token', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: new URLSearchParams({
-              client_id: CC.cfg.spotifyClientId.trim(),
-              grant_type: 'refresh_token',
-              refresh_token: CC.cfg.spotifyRefreshToken
-            })
-          });
-          if (res.ok) {
-            const tok = await res.json();
-            CC.cfg.spotifyAccessToken = tok.access_token;
-            if (tok.refresh_token) CC.cfg.spotifyRefreshToken = tok.refresh_token;
-            CC.cfg.spotifyExpiresAt = Date.now() + (Number(tok.expires_in || 3600) - 60) * 1000;
-            CC.persistCfg();
-            spLastRefreshStatus = 'ok';
-            return true;
-          }
-          if (res.status === 400 || res.status === 401) {
-            const errJson = await res.json().catch(() => ({}));
-            const errCode = String(errJson?.error || '').toLowerCase();
-            if (errCode === 'invalid_grant' || res.status === 401 || res.status === 400) {
-              spLastRefreshStatus = 'auth_expired';
-              return false;
-            }
-          }
-          // Transient 5xx — retry once without clearing tokens
-          if (attempt === 0) {
-            await CC.sleep(800);
-            continue;
-          }
-          spLastRefreshStatus = 'transient';
-          return false;
-        } catch (_) {
-          // Transient network error — retry once without clearing tokens
-          if (attempt === 0) {
-            await CC.sleep(800);
-            continue;
-          }
-          spLastRefreshStatus = 'transient';
-          return false;
-        }
+    const ds = new DecompressionStream('deflate-raw');
+    const writer = ds.writable.getWriter();
+    const writePromise = writer.write(compBytes).then(() => writer.close());
+    const reader = ds.readable.getReader();
+    const chunks = [];
+    let totalLen = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength) {
+        chunks.push(value);
+        totalLen += value.byteLength;
       }
-      return false;
-    })().finally(() => {
-      spRefreshPromise = null;
-    });
+    }
+    await writePromise;
+    const out = new Uint8Array(totalLen);
+    let offset = 0;
+    for (const c of chunks) {
+      out.set(c, offset);
+      offset += c.byteLength;
+    }
+    return out;
+  }
 
-    return spRefreshPromise;
-  };
+  // Pure-JS ZIP extractor supporting STORED (method 0 — Exportify spotify_playlists.zip) and DEFLATED (method 8),
+  // ignoring __MACOSX/ and hidden dot-files, and deduplicating identical CSVs by content hash.
+  CC.extractCsvFilesFromZip = async (arrayBuffer) => {
+    const u8 = arrayBuffer instanceof Uint8Array
+      ? arrayBuffer
+      : new Uint8Array(arrayBuffer);
+    const len = u8.byteLength;
+    if (len < 22) throw new Error('Invalid or truncated .zip archive');
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
 
-  // Single global scheduler for ALL Spotify Web API reads:
-  // Strictly blocks all Spotify requests during persisted 429 cooldown, refreshes once on 401, and surfaces real HTTP status.
-  function spFetch(url, signal = null, opts = {}) {
-    const { maxRetries = SP_MAX_AUTO_RETRIES, failFastOnCooldown = true, backoffAttempt = 0, stage = '' } = opts || {};
-    const run = async () => {
-      let refreshedOnce = false;
-      for (let attempt = 0; attempt <= maxRetries; attempt++) {
-        if (signal?.aborted) throw new DOMException('Cancelled by user', 'AbortError');
-
-        const remCooldown = CC.getSpotifyCooldownRemainingSec();
-        if (remCooldown > 0) {
-          const until = CC.getSpotifyCooldownUntil();
-          if (failFastOnCooldown || remCooldown > 5) {
-            const err = new Error(`Spotify rate limit cooldown (${remCooldown}s remaining) — wait before resuming`);
-            err.code = 'SPOTIFY_RATE_LIMIT';
-            err.status = 429;
-            err.retryAfterSec = remCooldown;
-            err.cooldownUntil = until;
-            throw err;
-          }
-          await CC.sleep(remCooldown * 1000, signal);
-        }
-
-        const gap = Date.now() - spLastCallAt;
-        if (gap < SP_GAP_MS) await CC.sleep(SP_GAP_MS - gap, signal);
-
-        if (Date.now() > CC.cfg.spotifyExpiresAt && CC.cfg.spotifyRefreshToken) {
-          await CC.refreshSpotifyToken();
-        }
-        spLastCallAt = Date.now();
-        const res = await fetch(url, {
-          headers: { Authorization: 'Bearer ' + CC.cfg.spotifyAccessToken },
-          ...(signal ? { signal } : {})
-        });
-
-        if (res.status === 401) {
-          if (!refreshedOnce && CC.cfg.spotifyRefreshToken) {
-            const refreshed = await CC.refreshSpotifyToken();
-            if (refreshed) {
-              refreshedOnce = true;
-              continue;
-            }
-            if (spLastRefreshStatus === 'transient') {
-              const netErr = new Error('Temporary network error refreshing Spotify token — try Resume again');
-              netErr.code = 'SPOTIFY_NETWORK_ERROR';
-              throw netErr;
-            }
-          }
-          const err = new Error('Spotify session expired (HTTP 401) — reconnect to resume this sync');
-          err.code = 'SPOTIFY_AUTH_EXPIRED';
-          err.status = 401;
-          throw err;
-        }
-
-        if (res.status === 429) {
-          const headerSec = parseRetryAfterSeconds(res.headers?.get?.('Retry-After'));
-          const waitSec = Math.max(90, headerSec || 90);
-          const until = CC.setSpotifyCooldown(Date.now() + waitSec * 1000, { retryAfterSec: waitSec, stage });
-
-          const err = new Error(`Spotify rate limit (HTTP 429 — cooling down for ${waitSec}s, checkpoint saved for resume)`);
-          err.code = 'SPOTIFY_RATE_LIMIT';
-          err.status = 429;
-          err.retryAfterSec = waitSec;
-          err.cooldownUntil = until;
-          err.usedFallbackBackoff = headerSec < 90;
-          throw err;
-        }
-
-        if (!res.ok) {
-          const err = new Error(`Spotify HTTP ${res.status}`);
-          err.status = res.status;
-          throw err;
-        }
-        return res.json();
+    // 1. Locate End of Central Directory (EOCD: 0x06054b50)
+    const minEocd = Math.max(0, len - 65557);
+    let eocdPos = -1;
+    for (let i = len - 22; i >= minEocd; i--) {
+      if (dv.getUint32(i, true) === 0x06054b50) {
+        eocdPos = i;
+        break;
       }
-      const rem = CC.getSpotifyCooldownRemainingSec() || 15;
-      const err = new Error(`Spotify rate limit retry bound reached (${rem}s cooldown)`);
-      err.code = 'SPOTIFY_RATE_LIMIT';
-      err.status = 429;
-      err.retryAfterSec = rem;
-      err.cooldownUntil = CC.getSpotifyCooldownUntil();
-      throw err;
+    }
+    if (eocdPos === -1) throw new Error('Could not find ZIP End of Central Directory');
+
+    const totalEntries = dv.getUint16(eocdPos + 10, true);
+    const cdSize = dv.getUint32(eocdPos + 12, true);
+    const cdOffset = dv.getUint32(eocdPos + 16, true);
+    if (cdOffset + cdSize > len) throw new Error('Corrupt ZIP Central Directory bounds');
+
+    const dec = new TextDecoder('utf-8', { fatal: false });
+    const rawExtracted = [];
+    let pos = cdOffset;
+    const cdEnd = cdOffset + cdSize;
+
+    for (let idx = 0; idx < totalEntries && pos + 46 <= cdEnd; idx++) {
+      const sig = dv.getUint32(pos, true);
+      if (sig !== 0x02014b50) break;
+
+      const method = dv.getUint16(pos + 10, true);
+      const compSize = dv.getUint32(pos + 20, true);
+      const nameLen = dv.getUint16(pos + 28, true);
+      const extraLen = dv.getUint16(pos + 30, true);
+      const commentLen = dv.getUint16(pos + 32, true);
+      const lfhOffset = dv.getUint32(pos + 42, true);
+      const nameBytes = u8.subarray(pos + 46, pos + 46 + nameLen);
+      const fullName = dec.decode(nameBytes);
+      pos += 46 + nameLen + extraLen + commentLen;
+
+      if (!fullName || fullName.endsWith('/')) continue;
+      if (/(^|\/)__MACOSX(\/|$)/i.test(fullName)) continue;
+      const baseName = fullName.split('/').pop() || '';
+      if (!baseName || baseName.startsWith('.')) continue;
+      if (!/\.(csv|tsv)$/i.test(baseName)) continue;
+
+      if (lfhOffset + 30 > len || dv.getUint32(lfhOffset, true) !== 0x04034b50) continue;
+      const lfhNameLen = dv.getUint16(lfhOffset + 26, true);
+      const lfhExtraLen = dv.getUint16(lfhOffset + 28, true);
+      const dataStart = lfhOffset + 30 + lfhNameLen + lfhExtraLen;
+      const dataEnd = dataStart + compSize;
+      if (dataEnd > len) continue;
+
+      const compSlice = u8.subarray(dataStart, dataEnd);
+      let fileBytes = null;
+      if (method === 0) {
+        fileBytes = compSlice;
+      } else if (method === 8) {
+        fileBytes = await inflateDeflateRawBytes(compSlice);
+      } else {
+        continue;
+      }
+
+      const text = dec.decode(fileBytes).replace(/^\uFEFF/, '');
+      if (!text.trim()) continue;
+      const contentHash = hashString64Hex(text.trim());
+      rawExtracted.push({ name: fullName, baseName, text, contentHash, method });
+    }
+
+    // Deduplicate exact duplicate CSVs inside Exportify ZIPs by content hash
+    // (e.g., Liked_Songs.csv + Liked_Songs__.csv, Saved_Albums.csv + Saved_Albums_.csv),
+    // preferring the cleaner filename without trailing underscores before .csv!
+    const byHash = new Map();
+    let skippedDuplicates = 0;
+    const trailingUnderscores = (bn) => {
+      const m = String(bn || '').replace(/\.(csv|tsv)$/i, '').match(/_+$/);
+      return m ? m[0].length : 0;
     };
 
-    const p = spChain.then(run, run);
-    spChain = p.catch(() => {});
-    return p;
+    for (const item of rawExtracted) {
+      const prev = byHash.get(item.contentHash);
+      if (!prev) {
+        byHash.set(item.contentHash, item);
+      } else {
+        skippedDuplicates++;
+        const prevScore = trailingUnderscores(prev.baseName) * 1000 + prev.baseName.length;
+        const curScore = trailingUnderscores(item.baseName) * 1000 + item.baseName.length;
+        if (curScore < prevScore) {
+          byHash.set(item.contentHash, item);
+        }
+      }
+    }
+
+    return {
+      files: Array.from(byHash.values()),
+      skippedDuplicates
+    };
+  };
+
+  function splitLibraryArtistCell(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return [];
+    const cleaned = s.replace(/\s*-\s*topic\s*$/i, '').trim();
+    if (!cleaned) return [];
+    // Exportify uses ';' for multiple artists (and older versions use ',')
+    if (/[;|]/.test(cleaned)) {
+      return cleaned.split(/\s*[;|]\s*/).map(x => x.trim()).filter(Boolean);
+    }
+    // Preserve well-known comma-containing artist names
+    if (
+      /^(?:tyler,\s*the creator|earth,\s*wind\s*&\s*fire|crosby,\s*stills|emerson,\s*lake|blood,\s*sweat|peter,\s*paul|simon,\s*garfunkel)/i.test(cleaned) ||
+      /,\s*(?:the|inc\.?|ltd\.?|jr\.?|sr\.?|ii|iii)\s*$/i.test(cleaned)
+    ) {
+      return [cleaned];
+    }
+    if (cleaned.includes(',')) {
+      return cleaned.split(/\s*,\s*/).map(x => x.trim()).filter(Boolean);
+    }
+    return [cleaned];
   }
 
-  CC.beginSpotifyRedirect = async (syncMode = 'liked', opts = {}) => {
-    const verifier = randomStr(64);
-    const state = randomStr(16);
-    const challenge = await sha256B64(verifier);
-    localStorage.setItem('sp_pkce_verifier', verifier);
-    localStorage.setItem('sp_pkce_state', state);
-    localStorage.setItem('sp_sync_mode', syncMode === 'full' ? 'full' : 'liked');
-    if (opts?.resumeOnReturn) localStorage.setItem('sp_resume_on_return', '1');
-    else localStorage.removeItem('sp_resume_on_return');
-    const authUrl = new URL('https://accounts.spotify.com/authorize');
-    authUrl.searchParams.set('client_id', CC.cfg.spotifyClientId.trim());
-    authUrl.searchParams.set('response_type', 'code');
-    authUrl.searchParams.set('redirect_uri', CC.REDIRECT_URI);
-    authUrl.searchParams.set('code_challenge_method', 'S256');
-    authUrl.searchParams.set('code_challenge', challenge);
-    authUrl.searchParams.set('scope', 'user-library-read user-top-read user-follow-read playlist-read-private playlist-read-collaborative user-read-private');
-    authUrl.searchParams.set('state', state);
-    location.href = authUrl.toString();
-  };
+  function parseOptionalNum(val, min = -Infinity, max = Infinity) {
+    const s = String(val ?? '').trim();
+    if (!s) return null;
+    const n = Number(s);
+    if (!Number.isFinite(n) || n < min || n > max) return null;
+    return n;
+  }
 
-  CC.exchangeSpotifyCode = async (code, state) => {
-    const savedState = localStorage.getItem('sp_pkce_state');
-    const verifier = localStorage.getItem('sp_pkce_verifier');
-    if (!verifier || state !== savedState) throw new Error('Spotify state mismatch — try connecting again');
-    const res = await fetch('https://accounts.spotify.com/api/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        client_id: CC.cfg.spotifyClientId.trim(),
-        grant_type: 'authorization_code',
-        code,
-        redirect_uri: CC.REDIRECT_URI,
-        code_verifier: verifier
-      })
-    });
-    const tok = await res.json();
-    if (!res.ok) throw new Error(tok.error_description || tok.error || 'Token exchange failed');
-    CC.cfg.spotifyAccessToken = tok.access_token;
-    if (tok.refresh_token) CC.cfg.spotifyRefreshToken = tok.refresh_token;
-    CC.cfg.spotifyExpiresAt = Date.now() + (tok.expires_in - 60) * 1000;
-    CC.persistCfg();
-  };
+  function roundN(n, digits = 3) {
+    const f = Math.pow(10, digits);
+    return Math.round(n * f) / f;
+  }
 
-  CC.syncSpotifyResumable = async (opts = {}) => {
-    const {
-      mode: requestedMode = 'liked',
-      resume = false,
-      existingDna = '',
-      existingSoftSpots = '',
-      maxRetriesPerPage = SP_MAX_AUTO_RETRIES,
-      autoCommitProfile = true
-    } = opts || {};
+  // Smart format parser supporting Exportify CSV, TuneMyMusic CSV (Favorite/Playlist/Album/Artist),
+  // Last.fm (headered or headerless artist,album,track,date), and Generic CSV/TSV.
+  CC.parseMusicFileToBuckets = (rawText, fileName = 'Library.csv', serviceId = 'spotify') => {
+    const svcId = String(serviceId || 'spotify').trim().toLowerCase() || 'spotify';
+    const cleanText = String(rawText || '').replace(/^\uFEFF/, '');
+    if (!cleanText.trim()) {
+      return { ok: false, error: 'File is empty', buckets: [] };
+    }
+    const { delimiter, rows } = CC.parseDelimitedText(cleanText);
+    if (!rows || !rows.length) {
+      return { ok: false, error: 'File has no rows', buckets: [] };
+    }
 
-    if (spSyncInFlight) {
-      const existingCp = await CC.getSpotifyCheckpoint();
+    const baseName = String(fileName || 'Library.csv').split('/').pop() || 'Library.csv';
+    const rawStem = baseName.replace(/\.(csv|tsv|txt)$/i, '');
+    const defaultName = cleanExportifyBucketName(baseName);
+    const contentHash = hashString64Hex(cleanText.trim());
+    const now = Date.now();
+
+    const firstRowLower = rows[0].map(x => String(x || '').replace(/^\uFEFF/, '').trim().toLowerCase());
+    const hasHeaderKeyword = firstRowLower.some(h =>
+      /^(track\s*name|track\s*title|song\s*name|song\s*title|artist\s*name\(s\)|artist\s*name|artist\(s\)|artists?|album\s*name|album|playlist\s*name|playlist|type|track|song|title|channel\s*title|performer|track\s*uri)$/.test(h)
+    );
+
+    const findCol = (patterns) => {
+      for (const rx of patterns) {
+        const idx = firstRowLower.findIndex(h => rx.test(h));
+        if (idx !== -1) return idx;
+      }
+      return -1;
+    };
+
+    const makeBucket = (kind, name, format, items) => {
+      const safeKind = ['liked', 'album', 'artist', 'playlist'].includes(kind) ? kind : 'playlist';
+      const cleanName = String(name || defaultName).trim() || defaultName;
+      const slug = slugifySourcePart(cleanName);
+      const trackCount = safeKind === 'artist'
+        ? 0
+        : items.reduce((sum, it) => sum + (it.t ? 1 : 0), 0);
       return {
-        completed: false,
-        paused: true,
-        reason: 'already_running',
-        message: 'Spotify sync is already running',
-        checkpoint: existingCp
+        sourceId: `${svcId}:${safeKind}:${slug}`,
+        serviceId: svcId,
+        kind: safeKind,
+        name: cleanName,
+        fileName: baseName,
+        format,
+        enabled: true,
+        updatedAt: now,
+        rev: CC.newRev(),
+        contentHash,
+        items,
+        itemCount: items.length,
+        trackCount
+      };
+    };
+
+    // 1. Headerless Last.fm CSV: artist,album,track,date (4 columns, no header row)
+    if (!hasHeaderKeyword && rows[0].length >= 3) {
+      const col3 = String(rows[0][3] || '').trim();
+      const looksDate = /\b(19\d{2}|20\d{2})\b/.test(col3) || /\d{1,2}\s+[a-z]{3}\s+\d{4}/i.test(col3);
+      if (svcId === 'lastfm' || (rows[0].length === 4 && looksDate)) {
+        const items = [];
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i];
+          if (!r || r.length < 3) continue;
+          const artists = splitLibraryArtistCell(r[0]);
+          const album = String(r[1] || '').trim();
+          const track = String(r[2] || '').trim();
+          const dateRaw = String(r[3] || '').trim();
+          if (!artists.length && !track) continue;
+          const yrM = dateRaw.match(/\b(19\d{2}|20\d{2})\b/);
+          const item = { t: track, a: artists };
+          if (album) item.al = album;
+          if (yrM) item.y = yrM[1];
+          items.push(item);
+        }
+        if (!items.length) return { ok: false, error: 'No valid Last.fm rows found', buckets: [] };
+        return {
+          ok: true,
+          format: 'lastfm',
+          delimiter,
+          buckets: [makeBucket('liked', defaultName || 'Last.fm Scrobbles', 'lastfm', items)]
+        };
+      }
+    }
+
+    if (rows.length < 2) {
+      return { ok: false, error: 'File is empty or has no data rows', buckets: [] };
+    }
+
+    const trackIdx = findCol([
+      /^track\s*name$/, /^track\s*title$/, /^song\s*name$/, /^song\s*title$/,
+      /^video\s*title$/, /^track$/, /^song$/, /^title$/, /^name$/,
+      /track\s*name|song\s*name|track\s*title|song\s*title/
+    ]);
+    const artistIdx = findCol([
+      /^artist\s*name\(s\)$/, /^artist\s*name$/, /^artist\(s\)$/, /^artists?$/,
+      /^album\s*artist$/, /^channel\s*title$/, /^channel$/, /^performer$/, /^creator$/,
+      /artist|channel\s*title|performer/
+    ]);
+    const albumIdx = findCol([/^album\s*name$/, /^album\s*title$/, /^album$/, /album/]);
+    const dateIdx = findCol([/^release\s*date$/, /^album\s*release\s*date$/, /^release\s*year$/, /^year$/, /^date$/, /^added\s*at$/, /release.*date|year/]);
+    const playlistIdx = findCol([/^playlist\s*name$/, /^playlist$/, /^source$/, /^collection$/, /^folder$/, /playlist/]);
+    const typeIdx = findCol([/^type$/, /^item\s*type$/]);
+
+    if (trackIdx === -1 && artistIdx === -1) {
+      return { ok: false, error: 'Missing Track / Artist header columns', buckets: [] };
+    }
+
+    // 2. TuneMyMusic CSV detection: Track name, Artist name, Album, Playlist name, Type
+    const isTuneMyMusic = typeIdx !== -1 && (playlistIdx !== -1 || firstRowLower.includes('isrc'));
+    if (isTuneMyMusic) {
+      const favItems = [];
+      const albumItems = [];
+      const artistItems = [];
+      const playlistsMap = new Map(); // playlistName -> items[]
+
+      for (let i = 1; i < rows.length; i++) {
+        const r = rows[i];
+        if (!r || !r.length) continue;
+        const rawTrack = trackIdx !== -1 ? String(r[trackIdx] || '').trim() : '';
+        const rawArtist = artistIdx !== -1 ? String(r[artistIdx] || '').trim() : '';
+        const rawAlbum = albumIdx !== -1 ? String(r[albumIdx] || '').trim() : '';
+        const rawPlaylist = playlistIdx !== -1 ? String(r[playlistIdx] || '').trim() : '';
+        const rawType = String(r[typeIdx] || '').trim().toLowerCase();
+        const rawDate = dateIdx !== -1 ? String(r[dateIdx] || '').trim() : '';
+        const yrM = rawDate.match(/\b(19\d{2}|20\d{2})\b/);
+        const year = yrM ? yrM[1] : '';
+
+        if (rawType === 'artist' || rawType === 'favorite artist' || rawType === 'artists') {
+          const artistSource = rawArtist || rawTrack;
+          const artists = splitLibraryArtistCell(artistSource);
+          if (!artists.length) continue;
+          artistItems.push({ t: '', a: artists });
+        } else if (rawType === 'album' || rawType === 'favorite album' || rawType === 'albums') {
+          const artists = splitLibraryArtistCell(rawArtist);
+          const albumName = rawAlbum || rawTrack;
+          if (!artists.length && !albumName) continue;
+          // Indexes artist & album without creating fake track matches!
+          const item = { t: '', a: artists };
+          if (albumName) item.al = albumName;
+          if (year) item.y = year;
+          albumItems.push(item);
+        } else if (rawType === 'favorite' || rawType === 'favorites' || rawType === 'liked' || rawType === 'favorite song') {
+          let track = rawTrack;
+          let artists = splitLibraryArtistCell(rawArtist);
+          if (!artists.length && track && /\s+[-–—]\s+/.test(track)) {
+            const m = track.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+            if (m) { artists = splitLibraryArtistCell(m[1]); track = m[2].trim(); }
+          }
+          if (!track && !artists.length) continue;
+          const item = { t: track, a: artists };
+          if (rawAlbum) item.al = rawAlbum;
+          if (year) item.y = year;
+          favItems.push(item);
+        } else {
+          // Playlist (or fallback)
+          let track = rawTrack;
+          let artists = splitLibraryArtistCell(rawArtist);
+          if (!artists.length && track && /\s+[-–—]\s+/.test(track)) {
+            const m = track.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+            if (m) { artists = splitLibraryArtistCell(m[1]); track = m[2].trim(); }
+          }
+          if (!track && !artists.length) continue;
+          const plName = rawPlaylist || defaultName || 'Playlist';
+          if (!playlistsMap.has(plName)) playlistsMap.set(plName, []);
+          const item = { t: track, a: artists };
+          if (rawAlbum) item.al = rawAlbum;
+          if (year) item.y = year;
+          playlistsMap.get(plName).push(item);
+        }
+      }
+
+      const buckets = [];
+      if (favItems.length) buckets.push(makeBucket('liked', 'Favorite Songs', 'tunemymusic', favItems));
+      if (albumItems.length) buckets.push(makeBucket('album', 'Favorite Albums', 'tunemymusic', albumItems));
+      if (artistItems.length) buckets.push(makeBucket('artist', 'Favorite Artists', 'tunemymusic', artistItems));
+      for (const [plName, plItems] of playlistsMap.entries()) {
+        if (plItems.length) buckets.push(makeBucket('playlist', plName, 'tunemymusic', plItems));
+      }
+      if (!buckets.length) return { ok: false, error: 'No playable rows found in TuneMyMusic CSV', buckets: [] };
+      return { ok: true, format: 'tunemymusic', delimiter, buckets };
+    }
+
+    // 3. Exportify CSV detection & rich audio/genre/popularity parsing
+    const durationIdx = findCol([/^duration\s*\(ms\)$/, /^track\s*duration\s*\(ms\)$/, /^duration_ms$/]);
+    const popIdx = findCol([/^popularity$/, /^track\s*popularity$/]);
+    const genresIdx = findCol([/^genres$/, /^artist\s*genres?$/]);
+    const danceIdx = findCol([/^danceability$/]);
+    const energyIdx = findCol([/^energy$/]);
+    const keyIdx = findCol([/^key$/]);
+    const loudIdx = findCol([/^loudness$/]);
+    const modeIdx = findCol([/^mode$/]);
+    const acoustIdx = findCol([/^acousticness$/]);
+    const instrIdx = findCol([/^instrumentalness$/]);
+    const valIdx = findCol([/^valence$/]);
+    const tempoIdx = findCol([/^tempo$/]);
+
+    const isExportify = (
+      firstRowLower.includes('artist name(s)') ||
+      firstRowLower.includes('track uri') ||
+      genresIdx !== -1 ||
+      danceIdx !== -1 ||
+      energyIdx !== -1
+    );
+
+    if (isExportify) {
+      const stemClean = rawStem.replace(/_+$/g, '').trim();
+      let kind = 'playlist';
+      let bName = cleanExportifyBucketName(baseName);
+      if (/^liked[\s_-]*songs$/i.test(stemClean)) {
+        kind = 'liked';
+        bName = 'Liked Songs';
+      } else if (/^saved[\s_-]*albums$/i.test(stemClean)) {
+        kind = 'album';
+        bName = 'Saved Albums';
+      }
+
+      const items = [];
+      for (let i = 1; i < rows.length; i++) {
+        const r = rows[i];
+        if (!r || !r.length) continue;
+        const track = trackIdx !== -1 ? String(r[trackIdx] || '').trim() : '';
+        const artists = artistIdx !== -1 ? splitLibraryArtistCell(r[artistIdx]) : [];
+        const album = albumIdx !== -1 ? String(r[albumIdx] || '').trim() : '';
+        const dateRaw = dateIdx !== -1 ? String(r[dateIdx] || '').trim() : '';
+        if (!track && !artists.length) continue;
+
+        const item = { t: track, a: artists };
+        if (album) item.al = album;
+        const yrM = dateRaw.match(/\b(19\d{2}|20\d{2})\b/);
+        if (yrM) item.y = yrM[1];
+
+        if (genresIdx !== -1 && r[genresIdx]) {
+          const gs = String(r[genresIdx])
+            .split(/[,;|]/)
+            .map(g => g.trim().toLowerCase())
+            .filter(Boolean);
+          if (gs.length) item.g = Array.from(new Set(gs));
+        }
+
+        if (popIdx !== -1) {
+          const p = parseOptionalNum(r[popIdx], 0, 100);
+          if (p !== null) item.p = Math.round(p);
+        }
+        if (durationIdx !== -1) {
+          const d = parseOptionalNum(r[durationIdx], 1000, 7200000);
+          if (d !== null) item.d = Math.round(d);
+        }
+
+        const dance = danceIdx !== -1 ? parseOptionalNum(r[danceIdx], 0, 1) : null;
+        const energy = energyIdx !== -1 ? parseOptionalNum(r[energyIdx], 0, 1) : null;
+        const key = keyIdx !== -1 ? parseOptionalNum(r[keyIdx], -1, 11) : null;
+        const loud = loudIdx !== -1 ? parseOptionalNum(r[loudIdx], -60, 10) : null;
+        const mode = modeIdx !== -1 ? parseOptionalNum(r[modeIdx], 0, 1) : null;
+        const acoust = acoustIdx !== -1 ? parseOptionalNum(r[acoustIdx], 0, 1) : null;
+        const instr = instrIdx !== -1 ? parseOptionalNum(r[instrIdx], 0, 1) : null;
+        const val = valIdx !== -1 ? parseOptionalNum(r[valIdx], 0, 1) : null;
+        const tempo = tempoIdx !== -1 ? parseOptionalNum(r[tempoIdx], 20, 300) : null;
+        if (energy !== null || dance !== null || val !== null || tempo !== null) {
+          item.af = [
+            dance !== null ? roundN(dance, 3) : null,
+            energy !== null ? roundN(energy, 3) : null,
+            key !== null ? Math.round(key) : null,
+            loud !== null ? roundN(loud, 2) : null,
+            mode !== null ? Math.round(mode) : null,
+            acoust !== null ? roundN(acoust, 3) : null,
+            instr !== null ? roundN(instr, 3) : null,
+            val !== null ? roundN(val, 3) : null,
+            tempo !== null ? roundN(tempo, 1) : null
+          ];
+        }
+        items.push(item);
+      }
+
+      if (!items.length) return { ok: false, error: 'No tracks found in Exportify CSV', buckets: [] };
+      return {
+        ok: true,
+        format: 'exportify',
+        delimiter,
+        buckets: [makeBucket(kind, bName, 'exportify', items)]
       };
     }
 
-    // Strictly block ALL Spotify Web API calls (including /v1/me) while Retry-After cooldown is active!
-    const existingCpBefore = await CC.getSpotifyCheckpoint();
-    const remSecBefore = CC.getSpotifyCooldownRemainingSec();
-    if (remSecBefore > 0) {
-      const until = CC.getSpotifyCooldownUntil();
+    // 4. Generic CSV / TSV (with optional Playlist column splitting & "Artist - Title" splitting)
+    const grouped = new Map();
+    for (let i = 1; i < rows.length; i++) {
+      const r = rows[i];
+      if (!r || !r.length) continue;
+      let track = trackIdx !== -1 ? String(r[trackIdx] || '').trim() : '';
+      let artistRaw = artistIdx !== -1 ? String(r[artistIdx] || '').trim() : '';
+      const album = albumIdx !== -1 ? String(r[albumIdx] || '').trim() : '';
+      const dateRaw = dateIdx !== -1 ? String(r[dateIdx] || '').trim() : '';
+      const plName = (playlistIdx !== -1 ? String(r[playlistIdx] || '').trim() : '') || defaultName;
+
+      const isGenericArt = !artistRaw || /^(various artists|unknown|youtube|music|auto-generated)$/i.test(artistRaw);
+      if (isGenericArt && track) {
+        const dashMatch = track.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+        if (dashMatch && dashMatch[1].trim().length >= 2 && dashMatch[2].trim().length >= 1) {
+          artistRaw = dashMatch[1].trim();
+          track = dashMatch[2].trim();
+        }
+      }
+      const artists = splitLibraryArtistCell(artistRaw);
+      if (!track && !artists.length) continue;
+
+      const item = { t: track, a: artists };
+      if (album) item.al = album;
+      const yrM = dateRaw.match(/\b(19\d{2}|20\d{2})\b/);
+      if (yrM) item.y = yrM[1];
+      if (genresIdx !== -1 && r[genresIdx]) {
+        const gs = String(r[genresIdx]).split(/[,;|]/).map(g => g.trim().toLowerCase()).filter(Boolean);
+        if (gs.length) item.g = Array.from(new Set(gs));
+      }
+      if (!grouped.has(plName)) grouped.set(plName, []);
+      grouped.get(plName).push(item);
+    }
+
+    const buckets = [];
+    for (const [bName, bItems] of grouped.entries()) {
+      if (!bItems.length) continue;
+      const lower = bName.toLowerCase();
+      const kind = /^(liked\s*songs?|favorites?|favorite\s*songs?|scrobbles)$/.test(lower)
+        ? 'liked'
+        : (/^saved\s*albums?$|^favorite\s*albums?$/.test(lower) ? 'album' : 'playlist');
+      buckets.push(makeBucket(kind, bName, svcId === 'lastfm' ? 'lastfm' : 'generic', bItems));
+    }
+    if (!buckets.length) return { ok: false, error: 'No valid rows found in CSV/TSV', buckets: [] };
+    return { ok: true, format: svcId === 'lastfm' ? 'lastfm' : 'generic', delimiter, buckets };
+  };
+
+  // Normalize legacy v2.5.0 profiles into v2.5.5 granular per-service/per-playlist schema with ZERO data loss
+  CC.normalizeMusicLibraryProfile = (rawProfile) => {
+    if (!rawProfile || typeof rawProfile !== 'object') {
       return {
-        completed: false,
-        paused: true,
-        reason: 'rate_limit',
-        retryAfterSec: remSecBefore,
-        cooldownUntil: until,
-        message: `Spotify rate limit cooldown (${remSecBefore}s remaining) — wait before resuming`,
-        checkpoint: existingCpBefore
+        libraryVersion: 2,
+        provenanceVersion: 2,
+        syncedAt: 0,
+        libraryUpdatedAt: 0,
+        userDisplayName: '',
+        serviceSettings: {},
+        importedSources: [],
+        deletedSourceIds: {},
+        topArtists: [],
+        allArtists: {},
+        trackPairs: [],
+        trackTitles: [],
+        trackSources: {},
+        playlistSummaries: [],
+        decades: {},
+        tasteFingerprint: null,
+        totalTracks: 0,
+        totalArtists: 0,
+        totalPlaylists: 0,
+        enabledServiceCount: 0,
+        enabledBucketCount: 0,
+        tasteDna: '',
+        tasteProfileOrigin: 'manual',
+        tasteManualSeed: '',
+        softSpots: '',
+        dnaUpdatedAt: 0
       };
     }
 
-    spSyncInFlight = true;
-    CC.cancelSpotifySync();
-    const ctrl = new AbortController();
-    activeSpCtrl = ctrl;
-    const signal = ctrl.signal;
+    const p = { ...rawProfile };
+    p.serviceSettings = (p.serviceSettings && typeof p.serviceSettings === 'object' && !Array.isArray(p.serviceSettings))
+      ? { ...p.serviceSettings }
+      : {};
+    p.deletedSourceIds = (p.deletedSourceIds && typeof p.deletedSourceIds === 'object' && !Array.isArray(p.deletedSourceIds))
+      ? { ...p.deletedSourceIds }
+      : {};
+    if (!p.tasteProfileOrigin) p.tasteProfileOrigin = 'manual';
+    if (typeof p.tasteManualSeed !== 'string') p.tasteManualSeed = '';
 
+    const rawSources = Array.isArray(p.importedSources) ? p.importedSources : [];
+    const structuredSources = rawSources.filter(s => s && typeof s === 'object' && s.sourceId && Array.isArray(s.items));
+
+    // Legacy migration: if profile had v2.5.0 flat allArtists/trackPairs (strings in importedSources or old Spotify OAuth),
+    // synthesize a structured bucket so existing users keep 100% of their tracks and can toggle/delete it cleanly!
+    if (!structuredSources.length && p.allArtists && Object.keys(p.allArtists).length > 0 && !p.libraryVersion) {
+      const legacyItems = [];
+      const seenLegacy = new Set();
+      Object.values(p.allArtists).forEach(rec => {
+        const aName = String(rec?.name || '').trim();
+        if (!aName) return;
+        const tracks = Array.isArray(rec.tracks) ? rec.tracks : [];
+        if (tracks.length) {
+          tracks.forEach(tr => {
+            const k = `${CC.norm(aName)}|${CC.norm(tr)}`;
+            if (seenLegacy.has(k)) return;
+            seenLegacy.add(k);
+            legacyItems.push({ t: String(tr), a: [aName] });
+          });
+        } else {
+          legacyItems.push({ t: '', a: [aName] });
+        }
+      });
+      if (legacyItems.length) {
+        const ts = Number(p.syncedAt || Date.now());
+        structuredSources.push({
+          sourceId: 'spotify:liked:migrated-library',
+          serviceId: 'spotify',
+          kind: 'liked',
+          name: p.userDisplayName && p.userDisplayName !== 'Manual Profile' ? `${p.userDisplayName} (Migrated)` : 'Migrated Library',
+          fileName: 'migrated',
+          format: 'generic',
+          enabled: true,
+          updatedAt: ts,
+          rev: CC.newRev(),
+          items: legacyItems,
+          itemCount: legacyItems.length,
+          trackCount: legacyItems.filter(x => x.t).length
+        });
+        if (!p.serviceSettings.spotify) {
+          p.serviceSettings.spotify = { enabled: true, added: true, updatedAt: ts, rev: CC.newRev() };
+        }
+      }
+    }
+
+    p.importedSources = structuredSources;
+    p.libraryVersion = 2;
+    p.provenanceVersion = 2;
+    p.libraryUpdatedAt = Number(p.libraryUpdatedAt || p.syncedAt || 0);
+    return p;
+  };
+
+  // Compute Exportify taste_analysis statistical fingerprint across ALL enabled services & enabled playlists
+  CC.computeLibraryTasteFingerprint = (profile) => {
+    const p = CC.normalizeMusicLibraryProfile(profile);
+    const activeBuckets = p.importedSources.filter(b =>
+      b && b.enabled !== false && p.serviceSettings?.[b.serviceId]?.enabled !== false
+    );
+    if (!activeBuckets.length) return null;
+
+    const genreCounts = new Map();
+    const artistUniqueTracks = new Map(); // normArtist -> { name, tracks: Set, count }
+    const decades = {};
+    const yearCounts = new Map();
+    const oldestList = [];
+    const seenTrackKey = new Set();
+    const popularities = [];
+    let durSum = 0, durCnt = 0;
+
+    // Audio features accumulators: [dance, energy, key, loud, mode, acoust, instr, val, tempo]
+    const afSum = { dance: 0, energy: 0, acoust: 0, instr: 0, val: 0, tempo: 0 };
+    const afCnt = { dance: 0, energy: 0, acoust: 0, instr: 0, val: 0, tempo: 0 };
+    let majorCnt = 0, minorCnt = 0;
+    let audioFeatureTracks = 0;
+    let totalEnabledRows = 0;
+
+    for (const b of activeBuckets) {
+      for (const it of (b.items || [])) {
+        if (!it) continue;
+        const artists = Array.isArray(it.a) ? it.a : [];
+        const track = String(it.t || '').trim();
+        const firstArt = artists[0] || '';
+        const dedupKey = track
+          ? `${CC.norm(firstArt)}|${CC.normTrackLoose(track) || CC.norm(track)}`
+          : (it.al ? `alb:${CC.norm(firstArt)}|${CC.norm(it.al)}` : `art:${CC.norm(firstArt)}`);
+
+        // Track artist frequency (unique tracks per artist)
+        for (const aName of artists) {
+          const na = CC.norm(aName).replace(/^the\s+/, '').trim();
+          if (!na) continue;
+          if (!artistUniqueTracks.has(na)) {
+            artistUniqueTracks.set(na, { name: aName, tracks: new Set(), extraCount: 0 });
+          }
+          const rec = artistUniqueTracks.get(na);
+          if (track) rec.tracks.add(CC.normTrackLoose(track) || CC.norm(track));
+          else rec.extraCount++;
+        }
+
+        if (dedupKey && seenTrackKey.has(dedupKey)) continue;
+        if (dedupKey) seenTrackKey.add(dedupKey);
+        totalEnabledRows++;
+
+        // Genres
+        if (Array.isArray(it.g)) {
+          for (const g of it.g) {
+            const gn = String(g || '').trim().toLowerCase();
+            if (gn) genreCounts.set(gn, (genreCounts.get(gn) || 0) + 1);
+          }
+        }
+
+        // Era / Release Date
+        const yrNum = it.y ? Number(it.y) : 0;
+        if (yrNum >= 1920 && yrNum <= 2035) {
+          const dec = `${Math.floor(yrNum / 10) * 10}s`;
+          decades[dec] = (decades[dec] || 0) + 1;
+          yearCounts.set(yrNum, (yearCounts.get(yrNum) || 0) + 1);
+          if (track && firstArt) {
+            oldestList.push({ year: yrNum, label: `${firstArt} - ${track} (${yrNum})` });
+          }
+        }
+
+        // Popularity
+        if (typeof it.p === 'number' && Number.isFinite(it.p)) {
+          popularities.push(it.p);
+        }
+
+        // Duration
+        if (typeof it.d === 'number' && it.d > 0) {
+          durSum += it.d;
+          durCnt++;
+        }
+
+        // Audio Features
+        if (Array.isArray(it.af) && it.af.length >= 9) {
+          const [dance, energy, , , mode, acoust, instr, val, tempo] = it.af;
+          let hasAnyAf = false;
+          if (typeof dance === 'number') { afSum.dance += dance; afCnt.dance++; hasAnyAf = true; }
+          if (typeof energy === 'number') { afSum.energy += energy; afCnt.energy++; hasAnyAf = true; }
+          if (typeof acoust === 'number') { afSum.acoust += acoust; afCnt.acoust++; hasAnyAf = true; }
+          if (typeof instr === 'number') { afSum.instr += instr; afCnt.instr++; hasAnyAf = true; }
+          if (typeof val === 'number') { afSum.val += val; afCnt.val++; hasAnyAf = true; }
+          if (typeof tempo === 'number') { afSum.tempo += tempo; afCnt.tempo++; hasAnyAf = true; }
+          if (mode === 1) majorCnt++;
+          else if (mode === 0) minorCnt++;
+          if (hasAnyAf) audioFeatureTracks++;
+        }
+      }
+    }
+
+    // 1. Genre Distribution: Top 25 core + distinct niche/long-tail genres
+    const sortedGenres = Array.from(genreCounts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const totalGenreMentions = sortedGenres.reduce((s, [, c]) => s + c, 0);
+    const topGenres = sortedGenres.slice(0, 25).map(([genre, count]) => ({
+      genre,
+      count,
+      pct: totalGenreMentions ? Math.round((count / totalGenreMentions) * 1000) / 10 : 0
+    }));
+    const nicheGenres = sortedGenres
+      .slice(25)
+      .filter(([, c]) => c >= 1)
+      .slice(0, 35)
+      .map(([genre, count]) => ({ genre, count }));
+
+    // 2. Artist Frequency Transform (Eclecticness)
+    const artistEntries = Array.from(artistUniqueTracks.values()).map(r => ({
+      name: r.name,
+      count: r.tracks.size || r.extraCount || 1
+    })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
+    const coreArtists = artistEntries.filter(a => a.count >= 10);
+    const regularArtists = artistEntries.filter(a => a.count >= 3 && a.count <= 9);
+    const discoveryArtists = artistEntries.filter(a => a.count <= 2);
+    const totalUniqueArtists = artistEntries.length;
+    const oneOffSharePct = totalUniqueArtists ? Math.round((discoveryArtists.length / totalUniqueArtists) * 100) : 0;
+    const eclecticLabel = oneOffSharePct >= 75
+      ? 'Highly Eclectic / Crate-Digger'
+      : (oneOffSharePct >= 50 ? 'Balanced Explorer' : 'Deep-Discography Loyalist');
+
+    // 3. Era / Release Date Curve
+    const peakYears = Array.from(yearCounts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0] - b[0])
+      .slice(0, 5)
+      .map(([year, count]) => ({ year, count }));
+    oldestList.sort((a, b) => a.year - b.year || a.label.localeCompare(b.label));
+    const oldestFavorites = [];
+    const seenOld = new Set();
+    for (const o of oldestList) {
+      if (oldestFavorites.length >= 5) break;
+      if (seenOld.has(o.label)) continue;
+      seenOld.add(o.label);
+      oldestFavorites.push(o.label);
+    }
+
+    // 4. Popularity Profile
+    let popularity = null;
+    if (popularities.length > 0) {
+      popularities.sort((a, b) => a - b);
+      const sumP = popularities.reduce((s, v) => s + v, 0);
+      const avg = Math.round((sumP / popularities.length) * 10) / 10;
+      const mid = Math.floor(popularities.length / 2);
+      const median = popularities.length % 2 === 0
+        ? Math.round((popularities[mid - 1] + popularities[mid]) / 2)
+        : popularities[mid];
+      const underPct = Math.round((popularities.filter(v => v <= 35).length / popularities.length) * 100);
+      const mainPct = Math.round((popularities.filter(v => v >= 70).length / popularities.length) * 100);
+      popularity = {
+        sampleSize: popularities.length,
+        avg,
+        median,
+        undergroundSharePct: underPct,
+        mainstreamSharePct: mainPct,
+        label: avg <= 40 ? 'Underground / Deep-Cut Lean' : (avg >= 62 ? 'Classic Hits / Mainstream Lean' : 'Balanced Classics & Deep Cuts')
+      };
+    }
+
+    // 5. Sonic Audio Feature Fingerprint
+    let sonic = null;
+    const modeTotal = majorCnt + minorCnt;
+    if (audioFeatureTracks > 0 || durCnt > 0) {
+      const avgDurSec = durCnt ? Math.round((durSum / durCnt) / 1000) : null;
+      const avgDurFmt = avgDurSec !== null
+        ? `${Math.floor(avgDurSec / 60)}:${String(avgDurSec % 60).padStart(2, '0')}`
+        : '';
+      sonic = {
+        sampleSize: audioFeatureTracks,
+        energy: afCnt.energy ? roundN(afSum.energy / afCnt.energy, 2) : null,
+        valence: afCnt.val ? roundN(afSum.val / afCnt.val, 2) : null,
+        danceability: afCnt.dance ? roundN(afSum.dance / afCnt.dance, 2) : null,
+        acousticness: afCnt.acoust ? roundN(afSum.acoust / afCnt.acoust, 2) : null,
+        instrumentalness: afCnt.instr ? roundN(afSum.instr / afCnt.instr, 2) : null,
+        tempoBpm: afCnt.tempo ? Math.round(afSum.tempo / afCnt.tempo) : null,
+        majorPct: modeTotal ? Math.round((majorCnt / modeTotal) * 100) : null,
+        minorPct: modeTotal ? Math.round((minorCnt / modeTotal) * 100) : null,
+        avgDurationSec: avgDurSec,
+        avgDurationFormatted: avgDurFmt
+      };
+    }
+
+    return {
+      computedAt: Date.now(),
+      uniqueItemsAnalyzed: totalEnabledRows,
+      topGenres,
+      nicheGenres,
+      artistTiers: {
+        totalUniqueArtists,
+        coreCount: coreArtists.length,
+        regularCount: regularArtists.length,
+        discoveryCount: discoveryArtists.length,
+        oneOffSharePct,
+        eclecticLabel,
+        topCore: coreArtists.slice(0, 40),
+        sampleRegular: regularArtists.slice(0, 40)
+      },
+      era: {
+        decades,
+        peakYears,
+        oldestFavorites
+      },
+      popularity,
+      sonic
+    };
+  };
+
+  CC.formatTasteFingerprintForPrompt = (fp, compact = false) => {
+    if (!fp || typeof fp !== 'object') return '';
+    const lines = [];
+
+    if (fp.topGenres?.length) {
+      const lim = compact ? 12 : 25;
+      lines.push(`TOP GENRES: ${fp.topGenres.slice(0, lim).map(g => `${g.genre} (${g.count})`).join(', ')}`);
+    }
+    if (fp.nicheGenres?.length) {
+      const lim = compact ? 14 : 30;
+      lines.push(`NICHE / LONG-TAIL GENRE POCKETS: ${fp.nicheGenres.slice(0, lim).map(g => g.genre).join(', ')}`);
+    }
+    if (fp.artistTiers?.totalUniqueArtists) {
+      const at = fp.artistTiers;
+      lines.push(`ARTIST DEPTH / ECLECTICNESS: ${at.eclecticLabel} — ${at.coreCount} Core Favorites (>=10 songs), ${at.regularCount} Familiar (3–9 songs), ${at.discoveryCount} 1–2 Song Discoveries (${at.oneOffSharePct}% one-off share across ${at.totalUniqueArtists} artists)`);
+    }
+    if (fp.era) {
+      const decStr = Object.entries(fp.era.decades || {})
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, compact ? 5 : 8)
+        .map(([d, c]) => `${d}: ${c}`)
+        .join(', ');
+      const peakStr = (fp.era.peakYears || []).map(y => `${y.year} (${y.count})`).join(', ');
+      if (decStr) lines.push(`ERA CURVE: ${decStr}${peakStr ? ` · Peak Years: ${peakStr}` : ''}`);
+      if (!compact && fp.era.oldestFavorites?.length) {
+        lines.push(`OLDEST FAVORITES: ${fp.era.oldestFavorites.join(' | ')}`);
+      }
+    }
+    if (fp.popularity) {
+      const pop = fp.popularity;
+      lines.push(`POPULARITY PROFILE (${pop.sampleSize} tracks): avg ${pop.avg}/100, median ${pop.median}/100 (${pop.label}; ${pop.undergroundSharePct}% underground <=35, ${pop.mainstreamSharePct}% mainstream >=70)`);
+    }
+    if (fp.sonic && (fp.sonic.sampleSize > 0 || fp.sonic.avgDurationFormatted)) {
+      const s = fp.sonic;
+      const parts = [];
+      if (s.energy !== null) parts.push(`Energy ${Math.round(s.energy * 100)}%`);
+      if (s.valence !== null) parts.push(`Mood/Valence ${Math.round(s.valence * 100)}%`);
+      if (s.danceability !== null) parts.push(`Danceability ${Math.round(s.danceability * 100)}%`);
+      if (s.acousticness !== null) parts.push(`Acoustic ${Math.round(s.acousticness * 100)}%`);
+      if (s.instrumentalness !== null) parts.push(`Instrumental ${Math.round(s.instrumentalness * 100)}%`);
+      if (s.tempoBpm !== null) parts.push(`Avg Tempo ${s.tempoBpm} BPM`);
+      if (s.majorPct !== null) parts.push(`Key ${s.majorPct}% Major / ${s.minorPct}% Minor`);
+      if (s.avgDurationFormatted) parts.push(`Avg Track ${s.avgDurationFormatted}`);
+      if (parts.length) lines.push(`SONIC FINGERPRINT: ${parts.join(' · ')}`);
+    }
+    return lines.join('\n');
+  };
+
+  // Rebuild local matching indexes strictly from ENABLED services & ENABLED playlist buckets
+  CC.rebuildMusicLibraryIndex = (rawProfile) => {
+    const profile = CC.normalizeMusicLibraryProfile(rawProfile);
     const normArtistBase = (name) => CC.norm(name).replace(/^the\s+/, '').trim();
 
-    let artistMap = {};
-    let trackPairs = new Set();
-    let trackTitles = new Set();
-    let trackSourcesMap = {};
-    let decades = {};
-    let playlistSummaries = [];
-    // Per-source deduplication sets (using Spotify track ID when available, else normalized artist|title)
-    let seenBySource = {
-      liked: new Set(),
-      top: new Set(),
-      album: new Set(),
-      playlistById: {}
-    };
+    const artistMap = {};
+    const trackPairs = new Set();
+    const trackTitles = new Set();
+    const trackSourcesMap = {};
+    const decades = {};
+    const playlistSummaries = [];
+    const enabledServices = new Set();
+    let enabledBucketCount = 0;
 
     const ensureArtist = (name) => {
       const n = CC.norm(name);
       if (!n) return null;
       if (!artistMap[n]) {
         artistMap[n] = {
-          name,
+          name: String(name).trim(),
           count: 0,
           isTopArtist: false,
           isFollowed: false,
@@ -2925,7 +3448,10 @@
           topTracks: new Set(),
           albumTracks: new Set(),
           playlistTracks: new Set(),
+          albums: new Set(),
+          genres: new Set(),
           playlists: new Set(),
+          services: new Set(),
           playlistTrackMap: {}
         };
       }
@@ -2943,577 +3469,298 @@
           top: false,
           album: false,
           playlists: new Set(),
-          playlistIds: new Set(),
-          playlistEntries: new Map(),
-          trackIds: new Set()
+          services: new Set()
         };
       }
       return trackSourcesMap[key];
     };
 
-    const addDecade = (dateStr) => {
-      const m = String(dateStr || '').match(/^(\d{4})/);
-      if (!m) return;
-      const dec = `${Math.floor(Number(m[1]) / 10) * 10}s`;
-      decades[dec] = (decades[dec] || 0) + 1;
-    };
+    for (const bucket of profile.importedSources) {
+      if (!bucket || bucket.enabled === false) continue;
+      if (profile.serviceSettings?.[bucket.serviceId]?.enabled === false) continue;
 
-    const getSourceDedupKey = (tr) => {
-      const id = String(tr?.id || '').trim();
-      if (id) return `id:${id}`;
-      const firstArt = normArtistBase(tr?.artists?.[0]?.name || '');
-      const nt = CC.norm(tr?.name || '');
-      return (firstArt || nt) ? `nt:${firstArt}|${nt}` : '';
-    };
+      enabledBucketCount++;
+      enabledServices.add(bucket.serviceId);
+      const svcMeta = CC.getMusicServiceMeta(bucket.serviceId);
+      const plDisplay = bucket.name || 'Playlist';
+      let bucketTrackHits = 0;
 
-    const addTrack = (tr, sourceType = 'playlist', weight = 1, playlistInfo = null) => {
-      if (!tr || !tr.name) return false;
-      const cleanTitle = tr.name.trim();
-      const nt = CC.norm(cleanTitle);
-      if (!nt) return false;
+      for (const it of (bucket.items || [])) {
+        if (!it) continue;
+        const artists = Array.isArray(it.a) ? it.a : [];
+        const cleanTitle = String(it.t || '').trim();
+        const nt = cleanTitle ? CC.norm(cleanTitle) : '';
+        const album = String(it.al || '').trim();
+        const genres = Array.isArray(it.g) ? it.g : [];
 
-      const plId = typeof playlistInfo === 'object' && playlistInfo ? String(playlistInfo.id || '') : '';
-      const plName = typeof playlistInfo === 'object' && playlistInfo ? String(playlistInfo.name || '') : String(playlistInfo || '');
-
-      // Deduplicate repeated entries WITHIN the same source so duplicates never inflate weighting!
-      const dedupKey = getSourceDedupKey(tr);
-      if (dedupKey) {
-        if (sourceType === 'playlist') {
-          const bucketKey = plId || plName || '_default';
-          if (!seenBySource.playlistById[bucketKey]) seenBySource.playlistById[bucketKey] = new Set();
-          if (seenBySource.playlistById[bucketKey].has(dedupKey)) return false;
-          seenBySource.playlistById[bucketKey].add(dedupKey);
-        } else {
-          if (!seenBySource[sourceType]) seenBySource[sourceType] = new Set();
-          if (seenBySource[sourceType].has(dedupKey)) return false;
-          seenBySource[sourceType].add(dedupKey);
-        }
-      }
-
-      trackTitles.add(nt);
-      if (tr.album?.release_date) addDecade(tr.album.release_date);
-      (tr.artists || []).forEach(a => {
-        const rec = ensureArtist(a.name);
-        if (!rec) return;
-        rec.count += weight;
-        rec.tracks.add(cleanTitle);
-        if (sourceType === 'liked') rec.likedTracks.add(cleanTitle);
-        else if (sourceType === 'top') rec.topTracks.add(cleanTitle);
-        else if (sourceType === 'album') rec.albumTracks.add(cleanTitle);
-        else if (sourceType === 'playlist') {
-          rec.playlistTracks.add(cleanTitle);
-          if (plName) {
-            rec.playlists.add(plName);
-            if (!rec.playlistTrackMap) rec.playlistTrackMap = {};
-            if (!rec.playlistTrackMap[plName]) rec.playlistTrackMap[plName] = new Set();
-            rec.playlistTrackMap[plName].add(cleanTitle);
+        if (it.y) {
+          const yrNum = Number(it.y);
+          if (yrNum >= 1920 && yrNum <= 2035) {
+            const dec = `${Math.floor(yrNum / 10) * 10}s`;
+            decades[dec] = (decades[dec] || 0) + 1;
           }
         }
 
-        const na = CC.norm(a.name);
-        if (na && nt) trackPairs.add(`${na}|${nt}`);
-        const srcRec = ensureTrackSource(a.name, cleanTitle);
-        if (srcRec) {
-          if (tr.id) srcRec.trackIds.add(String(tr.id));
-          if (sourceType === 'liked') srcRec.liked = true;
-          else if (sourceType === 'top') srcRec.top = true;
-          else if (sourceType === 'album') srcRec.album = true;
-          else if (sourceType === 'playlist') {
-            if (plName) srcRec.playlists.add(plName);
-            if (plId) srcRec.playlistIds.add(plId);
-            if (plId || plName) srcRec.playlistEntries.set(plId || plName, { id: plId, name: plName });
-          }
+        if (cleanTitle && nt && bucket.kind !== 'artist') {
+          trackTitles.add(nt);
+          bucketTrackHits++;
         }
-      });
-      return true;
-    };
 
-    const serializeAccumulated = () => {
-      const allArtists = {};
-      Object.entries(artistMap).forEach(([k, v]) => {
-        const plTrackMapOut = {};
-        Object.entries(v.playlistTrackMap || {}).forEach(([pl, setOrArr]) => {
-          plTrackMapOut[pl] = Array.from(setOrArr || []);
-        });
-        allArtists[k] = {
-          name: v.name,
-          count: v.count,
-          isTopArtist: Boolean(v.isTopArtist),
-          isFollowed: Boolean(v.isFollowed),
-          tracks: Array.from(v.tracks),
-          likedTracks: Array.from(v.likedTracks),
-          topTracks: Array.from(v.topTracks),
-          albumTracks: Array.from(v.albumTracks),
-          playlistTracks: Array.from(v.playlistTracks),
-          playlists: Array.from(v.playlists),
-          playlistTrackMap: plTrackMapOut
-        };
-      });
-      const trackSources = {};
-      Object.entries(trackSourcesMap).forEach(([k, v]) => {
-        trackSources[k] = {
-          liked: Boolean(v.liked),
-          top: Boolean(v.top),
-          album: Boolean(v.album),
-          playlists: Array.from(v.playlists),
-          playlistIds: Array.from(v.playlistIds),
-          playlistEntries: Array.from(v.playlistEntries.values()),
-          trackIds: Array.from(v.trackIds)
-        };
-      });
-      const playlistSeenOut = {};
-      Object.entries(seenBySource.playlistById || {}).forEach(([k, s]) => {
-        playlistSeenOut[k] = Array.from(s);
-      });
-      return {
-        allArtists,
-        trackSources,
-        trackPairs: Array.from(trackPairs),
-        trackTitles: Array.from(trackTitles),
-        playlistSummaries,
-        decades,
-        seenBySource: {
-          liked: Array.from(seenBySource.liked || []),
-          top: Array.from(seenBySource.top || []),
-          album: Array.from(seenBySource.album || []),
-          playlistById: playlistSeenOut
-        }
-      };
-    };
+        for (const aName of artists) {
+          const rec = ensureArtist(aName);
+          if (!rec) continue;
+          rec.services.add(svcMeta.name);
+          genres.forEach(g => rec.genres.add(g));
+          if (album) rec.albums.add(album);
 
-    const hydrateAccumulated = (acc) => {
-      if (!acc) return;
-      artistMap = {};
-      Object.entries(acc.allArtists || {}).forEach(([k, v]) => {
-        const plTrackMapHydrated = {};
-        Object.entries(v.playlistTrackMap || {}).forEach(([pl, arr]) => {
-          plTrackMapHydrated[pl] = new Set(Array.isArray(arr) ? arr : []);
-        });
-        artistMap[k] = {
-          name: v.name,
-          count: Number(v.count || 0),
-          isTopArtist: Boolean(v.isTopArtist),
-          isFollowed: Boolean(v.isFollowed),
-          tracks: new Set(v.tracks || []),
-          likedTracks: new Set(v.likedTracks || []),
-          topTracks: new Set(v.topTracks || []),
-          albumTracks: new Set(v.albumTracks || []),
-          playlistTracks: new Set(v.playlistTracks || []),
-          playlists: new Set(v.playlists || []),
-          playlistTrackMap: plTrackMapHydrated
-        };
-      });
-      trackSourcesMap = {};
-      Object.entries(acc.trackSources || {}).forEach(([k, v]) => {
-        const entryMap = new Map();
-        (v.playlistEntries || []).forEach(pe => {
-          if (pe) entryMap.set(pe.id || pe.name, { id: pe.id || '', name: pe.name || '' });
-        });
-        (v.playlists || []).forEach(pn => {
-          if (pn && !Array.from(entryMap.values()).some(e => e.name === pn)) {
-            entryMap.set(pn, { id: '', name: pn });
+          if (bucket.kind === 'artist') {
+            rec.isFollowed = true;
+            rec.count += 4;
+            continue;
           }
-        });
-        trackSourcesMap[k] = {
-          liked: Boolean(v.liked),
-          top: Boolean(v.top),
-          album: Boolean(v.album),
-          playlists: new Set(v.playlists || []),
-          playlistIds: new Set(v.playlistIds || []),
-          playlistEntries: entryMap,
-          trackIds: new Set(v.trackIds || [])
-        };
-      });
-      trackPairs = new Set(acc.trackPairs || []);
-      trackTitles = new Set(acc.trackTitles || []);
-      playlistSummaries = Array.isArray(acc.playlistSummaries) ? acc.playlistSummaries.slice() : [];
-      decades = Object.assign({}, acc.decades || {});
 
-      const sb = acc.seenBySource || {};
-      const plSeen = {};
-      Object.entries(sb.playlistById || {}).forEach(([k, arr]) => { plSeen[k] = new Set(arr || []); });
-      seenBySource = {
-        liked: new Set(sb.liked || []),
-        top: new Set(sb.top || []),
-        album: new Set(sb.album || []),
-        playlistById: plSeen
-      };
-    };
-
-    let cp = null;
-    let activeStageLabel = 'Connecting';
-    let activePlaylistName = '';
-    let activeRequestUrl = '';
-
-    const saveCheckpoint = async () => {
-      if (!cp) return;
-      cp.updatedAt = Date.now();
-      cp.accumulated = serializeAccumulated();
-      await CC.idbPut('meta', { key: SP_CHECKPOINT_KEY, value: cp });
-    };
-
-    const spFetchStage = (url, stageName, stageLabel, plName = '') => {
-      activeStageLabel = stageLabel;
-      activePlaylistName = plName;
-      activeRequestUrl = url;
-      return spFetch(url, signal, {
-        maxRetries: maxRetriesPerPage,
-        failFastOnCooldown: true,
-        backoffAttempt: Number(cp?.retryAttempt || 0),
-        stage: stageName
-      });
-    };
-
-    try {
-      statusCb('Connecting to Spotify...', true, { cancellable: true });
-      const me = await spFetchStage('https://api.spotify.com/v1/me', 'connect', 'Connecting to Spotify');
-      const accountId = String(me.id || '');
-      const displayName = me.display_name || me.id || 'Spotify';
-
-      const savedCp = resume ? existingCpBefore : null;
-      if (savedCp && (!savedCp.accountId || savedCp.accountId === accountId) && (requestedMode === 'resume' || savedCp.mode === requestedMode)) {
-        cp = CC.normalizeSpotifyCheckpoint(savedCp);
-        cp.accountId = accountId;
-        cp.userDisplayName = displayName;
-        cp.lastError = null;
-        cp.cooldownUntil = 0;
-        hydrateAccumulated(cp.accumulated);
-      } else {
-        const mode = requestedMode === 'full' ? 'full' : 'liked';
-        cp = CC.normalizeSpotifyCheckpoint({
-          version: 3,
-          accountId,
-          userDisplayName: displayName,
-          mode,
-          stage: mode === 'full' ? 'top' : 'liked',
-          topDone: mode !== 'full',
-          topRangeIdx: 0,
-          likedDone: false,
-          likedPage: 0,
-          likedOffset: 0,
-          scannedLiked: 0,
-          albumsDone: mode !== 'full',
-          albumsPage: 0,
-          albumsOffset: 0,
-          scannedAlbums: 0,
-          playlistsListDone: mode !== 'full',
-          playlistsListPage: 0,
-          nextUrl: mode === 'full' ? '' : 'https://api.spotify.com/v1/me/tracks?limit=50',
-          pageNum: 0,
-          ownedPlaylists: [],
-          playlistIdx: 0,
-          playlistPage: 0,
-          playlistNextUrl: '',
-          playlistTracksScanned: 0,
-          skippedPlaylists: [],
-          retryAttempt: 0,
-          cooldownUntil: 0,
-          lastError: null,
-          updatedAt: Date.now()
-        });
-      }
-
-      // Stage 1 (full only): Top Artists & Tracks
-      if (cp.stage === 'top') {
-        const ranges = ['long_term', 'medium_term', 'short_term'];
-        while (cp.topRangeIdx < ranges.length) {
-          const range = ranges[cp.topRangeIdx];
-          statusCb(`Top Artists & Tracks (${cp.topRangeIdx + 1}/3 · ${range})...`, true, { cancellable: true });
-          const topA = await spFetchStage(`https://api.spotify.com/v1/me/top/artists?limit=50&time_range=${range}`, 'top', `Top Artists (${range})`);
-          (topA.items || []).forEach((a, i) => {
-            const rec = ensureArtist(a.name);
-            if (rec) {
-              rec.isTopArtist = true;
-              rec.count += Math.max(8, 26 - Math.floor(i / 2));
+          if (bucket.kind === 'album') {
+            rec.count += cleanTitle ? 2 : 3;
+            if (cleanTitle && nt) {
+              rec.tracks.add(cleanTitle);
+              rec.albumTracks.add(cleanTitle);
+              const na = CC.norm(aName);
+              if (na) trackPairs.add(`${na}|${nt}`);
+              const srcRec = ensureTrackSource(aName, cleanTitle);
+              if (srcRec) {
+                srcRec.album = true;
+                srcRec.services.add(svcMeta.name);
+              }
             }
-          });
-          const topT = await spFetchStage(`https://api.spotify.com/v1/me/top/tracks?limit=50&time_range=${range}`, 'top', `Top Tracks (${range})`);
-          (topT.items || []).forEach(t => addTrack(t, 'top', 6));
-          cp.topRangeIdx++;
-          cp.retryAttempt = 0;
-          await saveCheckpoint();
-        }
-        // Optional graceful fetch of Followed Artists (skips cleanly on 403 if older token lacks user-follow-read)
-        try {
-          let folUrl = 'https://api.spotify.com/v1/me/following?type=artist&limit=50';
-          let folPages = 0;
-          while (folUrl && folPages < 10) {
-            const folRes = await spFetchStage(folUrl, 'top', 'Followed Artists');
-            const items = folRes?.artists?.items || [];
-            items.forEach(a => {
-              const rec = ensureArtist(a.name);
-              if (rec) {
-                rec.isFollowed = true;
-                rec.count += 6;
+            continue;
+          }
+
+          if (bucket.kind === 'liked') {
+            rec.count += 4;
+            if (cleanTitle && nt) {
+              rec.tracks.add(cleanTitle);
+              rec.likedTracks.add(cleanTitle);
+              const na = CC.norm(aName);
+              if (na) trackPairs.add(`${na}|${nt}`);
+              const srcRec = ensureTrackSource(aName, cleanTitle);
+              if (srcRec) {
+                srcRec.liked = true;
+                srcRec.services.add(svcMeta.name);
               }
-            });
-            folUrl = folRes?.artists?.next || '';
-            folPages++;
+            }
+            continue;
           }
-        } catch (folErr) {
-          if (folErr?.code === 'SPOTIFY_RATE_LIMIT' || folErr?.code === 'SPOTIFY_AUTH_EXPIRED' || folErr?.name === 'AbortError') {
-            throw folErr;
-          }
-          // Ignore 403 scope-missing gracefully so existing tokens never break
-        }
-        cp.topDone = true;
-        cp.stage = 'liked';
-        cp.nextUrl = 'https://api.spotify.com/v1/me/tracks?limit=50';
-        cp.likedPage = 0;
-        cp.likedOffset = 0;
-        cp.pageNum = 0;
-        await saveCheckpoint();
-      }
 
-      // Stage 2 (liked & full): Liked Songs (/me/tracks is the SOLE source of Liked Songs)
-      if (cp.stage === 'liked') {
-        if (!cp.nextUrl && !cp.likedDone) {
-          cp.nextUrl = 'https://api.spotify.com/v1/me/tracks?limit=50';
-        }
-        while (cp.nextUrl) {
-          const nextPageNum = cp.likedPage + 1;
-          cp.likedOffset = parseOffsetFromUrl(cp.nextUrl);
-          statusCb(`Liked Songs: ${cp.scannedLiked.toLocaleString()} scanned (page ${nextPageNum}, offset ${cp.likedOffset.toLocaleString()})...`, true, { cancellable: true });
-          const d = await spFetchStage(cp.nextUrl, 'liked', `Liked Songs (page ${nextPageNum})`);
-          (d.items || []).forEach(it => addTrack(it.track, 'liked', 5));
-          cp.scannedLiked += (d.items || []).length;
-          cp.likedPage = nextPageNum;
-          cp.pageNum = nextPageNum;
-          cp.nextUrl = d.next || '';
-          cp.likedOffset = cp.nextUrl ? parseOffsetFromUrl(cp.nextUrl) : cp.scannedLiked;
-          cp.retryAttempt = 0;
-          await saveCheckpoint();
-        }
-        cp.likedDone = true;
-        if (cp.mode === 'full') {
-          cp.stage = 'albums';
-          cp.nextUrl = 'https://api.spotify.com/v1/me/albums?limit=50';
-          cp.albumsPage = 0;
-          cp.albumsOffset = 0;
-          cp.pageNum = 0;
-          await saveCheckpoint();
-        } else {
-          cp.stage = 'done';
-        }
-      }
-
-      // Stage 3 (full only): Saved Albums
-      if (cp.stage === 'albums') {
-        if (!cp.nextUrl && !cp.albumsDone) {
-          cp.nextUrl = 'https://api.spotify.com/v1/me/albums?limit=50';
-        }
-        while (cp.nextUrl) {
-          const nextPageNum = cp.albumsPage + 1;
-          cp.albumsOffset = parseOffsetFromUrl(cp.nextUrl);
-          statusCb(`Liked Songs complete (${cp.scannedLiked.toLocaleString()}) · Saved Albums page ${nextPageNum} (${cp.scannedAlbums} scanned)...`, true, { cancellable: true });
-          const d = await spFetchStage(cp.nextUrl, 'albums', `Saved Albums (page ${nextPageNum})`);
-          (d.items || []).forEach(it => {
-            if (it.album?.release_date) addDecade(it.album.release_date);
-            (it.album?.artists || []).forEach(a => {
-              const rec = ensureArtist(a.name);
-              if (rec) rec.count += 4;
-            });
-            (it.album?.tracks?.items || []).forEach(t => addTrack(t, 'album', 3));
-          });
-          cp.scannedAlbums += (d.items || []).length;
-          cp.albumsPage = nextPageNum;
-          cp.pageNum = nextPageNum;
-          cp.nextUrl = d.next || '';
-          cp.albumsOffset = cp.nextUrl ? parseOffsetFromUrl(cp.nextUrl) : cp.scannedAlbums;
-          cp.retryAttempt = 0;
-          await saveCheckpoint();
-        }
-        cp.albumsDone = true;
-        cp.stage = 'playlists_list';
-        cp.nextUrl = 'https://api.spotify.com/v1/me/playlists?limit=50';
-        cp.playlistsListPage = 0;
-        cp.ownedPlaylists = [];
-        await saveCheckpoint();
-      }
-
-      // Stage 4 (full only): Listing accessible playlists (real user playlist named "Liked Songs" stays eligible!)
-      if (cp.stage === 'playlists_list') {
-        if (!cp.nextUrl && !cp.playlistsListDone) {
-          cp.nextUrl = 'https://api.spotify.com/v1/me/playlists?limit=50';
-        }
-        const seenIds = new Set((cp.ownedPlaylists || []).map(p => p.id));
-        while (cp.nextUrl) {
-          const nextPageNum = cp.playlistsListPage + 1;
-          statusCb(`Liked Songs complete (${cp.scannedLiked.toLocaleString()}) · ${cp.scannedAlbums} saved albums · Listing playlists (page ${nextPageNum})...`, true, { cancellable: true });
-          const pls = await spFetchStage(cp.nextUrl, 'playlists_list', `Listing playlists (page ${nextPageNum})`);
-          (pls.items || []).forEach(p => {
-            if (!p || !p.id || seenIds.has(p.id)) return;
-            if (!(p.owner?.id === accountId || p.collaborative)) return;
-            const reportedTotal = p.tracks?.total ?? p.items?.total;
-            if (reportedTotal === 0) return;
-            seenIds.add(p.id);
-            cp.ownedPlaylists.push({ id: p.id, name: p.name || 'Playlist' });
-          });
-          cp.playlistsListPage = nextPageNum;
-          cp.nextUrl = pls.next || '';
-          cp.retryAttempt = 0;
-          await saveCheckpoint();
-        }
-        cp.playlistsListDone = true;
-        cp.stage = 'playlist_items';
-        cp.playlistIdx = 0;
-        cp.playlistPage = 0;
-        cp.playlistNextUrl = cp.ownedPlaylists[0] ? `https://api.spotify.com/v1/playlists/${cp.ownedPlaylists[0].id}/items?limit=50` : '';
-        cp.playlistTracksScanned = 0;
-        await saveCheckpoint();
-      }
-
-      // Stage 5 (full only): Playlist items (403/404 on an individual playlist skips it & continues with remaining!)
-      if (cp.stage === 'playlist_items') {
-        while (cp.playlistIdx < cp.ownedPlaylists.length) {
-          const pl = cp.ownedPlaylists[cp.playlistIdx];
-          if (!cp.playlistNextUrl) {
-            cp.playlistNextUrl = `https://api.spotify.com/v1/playlists/${pl.id}/items?limit=50`;
-            cp.playlistTracksScanned = 0;
-            cp.playlistPage = 0;
-          }
-          let skippedThisPlaylist = false;
-          while (cp.playlistNextUrl) {
-            const nextPg = cp.playlistPage + 1;
-            statusCb(
-              `Liked Songs complete (${cp.scannedLiked.toLocaleString()}) · ${cp.scannedAlbums} saved albums · Opening playlist ${cp.playlistIdx + 1} of ${cp.ownedPlaylists.length} (${pl.name}${nextPg > 1 ? `, page ${nextPg}` : ''})...`,
-              true,
-              { cancellable: true }
-            );
-            try {
-              const pd = await spFetchStage(cp.playlistNextUrl, 'playlist_items', `Playlist ${cp.playlistIdx + 1} of ${cp.ownedPlaylists.length}`, pl.name);
-              (pd.items || []).forEach(e => addTrack(e.item || e.track, 'playlist', 1, pl));
-              cp.playlistTracksScanned += (pd.items || []).length;
-              cp.playlistPage = nextPg;
-              cp.playlistNextUrl = pd.next || '';
-              cp.retryAttempt = 0;
-              await saveCheckpoint();
-            } catch (plErr) {
-              if (plErr?.status === 403 || plErr?.status === 404) {
-                // Record inaccessible playlist as skipped & continue with remaining playlists!
-                if (!cp.skippedPlaylists.some(s => s.id === pl.id)) {
-                  cp.skippedPlaylists.push({ id: pl.id, name: pl.name, status: plErr.status });
-                }
-                skippedThisPlaylist = true;
-                break;
-              }
-              throw plErr;
+          // Playlist bucket
+          rec.count += 1;
+          if (cleanTitle && nt) {
+            rec.tracks.add(cleanTitle);
+            rec.playlistTracks.add(cleanTitle);
+            rec.playlists.add(plDisplay);
+            if (!rec.playlistTrackMap[plDisplay]) rec.playlistTrackMap[plDisplay] = new Set();
+            rec.playlistTrackMap[plDisplay].add(cleanTitle);
+            const na = CC.norm(aName);
+            if (na) trackPairs.add(`${na}|${nt}`);
+            const srcRec = ensureTrackSource(aName, cleanTitle);
+            if (srcRec) {
+              srcRec.playlists.add(plDisplay);
+              srcRec.services.add(svcMeta.name);
             }
           }
-          if (!skippedThisPlaylist && cp.playlistTracksScanned > 0) {
-            playlistSummaries.push({ id: pl.id, name: pl.name, count: cp.playlistTracksScanned });
-          }
-          cp.playlistIdx++;
-          cp.playlistTracksScanned = 0;
-          cp.playlistPage = 0;
-          cp.playlistNextUrl = cp.ownedPlaylists[cp.playlistIdx]
-            ? `https://api.spotify.com/v1/playlists/${cp.ownedPlaylists[cp.playlistIdx].id}/items?limit=50`
-            : '';
-          await saveCheckpoint();
         }
-        cp.stage = 'done';
       }
 
-      const finalAcc = serializeAccumulated();
-      const topArtists = Object.values(finalAcc.allArtists).sort((a, b) => b.count - a.count).map(x => x.name);
-
-      const profile = {
-        provenanceVersion: 3,
-        syncMode: cp.mode,
-        accountId,
-        syncedAt: Date.now(),
-        userDisplayName: displayName,
-        topArtists,
-        allArtists: finalAcc.allArtists,
-        trackSources: finalAcc.trackSources,
-        trackPairs: finalAcc.trackPairs,
-        trackTitles: finalAcc.trackTitles,
-        playlistSummaries: finalAcc.playlistSummaries,
-        skippedPlaylists: cp.skippedPlaylists.slice(),
-        decades: finalAcc.decades,
-        totalTracks: finalAcc.trackPairs.length || finalAcc.trackTitles.length,
-        totalArtists: Object.keys(finalAcc.allArtists).length,
-        totalPlaylists: finalAcc.playlistSummaries.length,
-        tasteDna: existingDna || '',
-        softSpots: existingSoftSpots || '',
-        dnaUpdatedAt: existingDna ? Date.now() : 0
-      };
-
-      // Keep checkpoint until completed profile is atomically saved to IndexedDB!
-      if (autoCommitProfile) {
-        await CC.commitLocalMutation({
-          metaPuts: [{ key: 'spotify_profile', value: profile }],
-          metaDeletes: [SP_CHECKPOINT_KEY],
-          extraOps: [{ type: 'spotify_profile', profile }],
-          queueOutbox: true
-        });
-      } else {
-        await CC.idbPut('meta', { key: 'spotify_profile', value: profile });
-        await CC.clearSpotifyCheckpoint();
-      }
-      CC.clearSpotifyCooldown();
-
-      return {
-        completed: true,
-        paused: false,
-        profile,
-        skippedPlaylists: cp.skippedPlaylists.slice()
-      };
-    } catch (err) {
-      if (cp) {
-        if (err?.code === 'SPOTIFY_RATE_LIMIT') {
-          cp.cooldownUntil = Number(err.cooldownUntil || CC.getSpotifyCooldownUntil() || 0);
-          cp.retryAttempt = Number(cp.retryAttempt || 0) + 1;
-        }
-        if (err?.name !== 'AbortError') {
-          cp.lastError = {
-            stage: cp.stage,
-            stageLabel: activeStageLabel,
-            status: Number(err?.status || (err?.code === 'SPOTIFY_RATE_LIMIT' ? 429 : 0)),
-            code: err?.code || '',
-            playlistName: activePlaylistName || '',
-            url: activeRequestUrl || '',
-            message: err?.message || 'Paused',
-            needsReconnect: err?.code === 'SPOTIFY_AUTH_EXPIRED' || err?.status === 401,
-            at: Date.now()
-          };
-        }
-        try { await saveCheckpoint(); } catch (_) {}
-      }
-
-      if (err?.code === 'SPOTIFY_RATE_LIMIT' || err?.code === 'SPOTIFY_AUTH_EXPIRED' || err?.name === 'AbortError' || err?.status) {
-        const reason = err?.code === 'SPOTIFY_RATE_LIMIT'
-          ? 'rate_limit'
-          : err?.code === 'SPOTIFY_AUTH_EXPIRED'
-            ? 'auth_expired'
-            : err?.name === 'AbortError'
-              ? 'cancelled'
-              : 'http_error';
-        return {
-          completed: false,
-          paused: true,
-          reason,
-          status: Number(err?.status || 0),
-          retryAfterSec: Number(err?.retryAfterSec || CC.getSpotifyCooldownRemainingSec() || 0),
-          cooldownUntil: Number(err?.cooldownUntil || CC.getSpotifyCooldownUntil() || 0),
-          stage: cp?.stage || '',
-          stageLabel: activeStageLabel,
-          playlistName: activePlaylistName,
-          message: err?.message || 'Paused',
-          checkpoint: cp
-        };
-      }
-      throw err;
-    } finally {
-      spSyncInFlight = false;
-      if (activeSpCtrl === ctrl) activeSpCtrl = null;
+      playlistSummaries.push({
+        sourceId: bucket.sourceId,
+        serviceId: bucket.serviceId,
+        serviceName: svcMeta.name,
+        kind: bucket.kind,
+        name: plDisplay,
+        count: bucket.kind === 'artist' ? bucket.itemCount : (bucketTrackHits || bucket.itemCount || 0)
+      });
     }
+
+    const allArtists = {};
+    Object.entries(artistMap).forEach(([k, v]) => {
+      const plMapOut = {};
+      Object.entries(v.playlistTrackMap || {}).forEach(([pl, setVal]) => {
+        plMapOut[pl] = Array.from(setVal);
+      });
+      const uniqueTrackCount = v.tracks.size;
+      const depthTier = uniqueTrackCount >= 10
+        ? `Core Favorite: ${uniqueTrackCount} songs`
+        : uniqueTrackCount >= 3
+          ? `Familiar: ${uniqueTrackCount} songs`
+          : uniqueTrackCount >= 1
+            ? `${uniqueTrackCount === 1 ? '1-off' : '2-song'} discovery`
+            : (v.isFollowed ? 'Followed Artist' : (v.albums.size ? 'Saved Album' : '1-off discovery'));
+
+      allArtists[k] = {
+        name: v.name,
+        count: v.count,
+        uniqueTrackCount,
+        depthTier,
+        isTopArtist: Boolean(v.isTopArtist || uniqueTrackCount >= 10),
+        isFollowed: Boolean(v.isFollowed),
+        tracks: Array.from(v.tracks),
+        likedTracks: Array.from(v.likedTracks),
+        topTracks: Array.from(v.topTracks),
+        albumTracks: Array.from(v.albumTracks),
+        playlistTracks: Array.from(v.playlistTracks),
+        albums: Array.from(v.albums),
+        genres: Array.from(v.genres).slice(0, 12),
+        playlists: Array.from(v.playlists),
+        services: Array.from(v.services),
+        playlistTrackMap: plMapOut
+      };
+    });
+
+    const trackSources = {};
+    Object.entries(trackSourcesMap).forEach(([k, v]) => {
+      trackSources[k] = {
+        liked: Boolean(v.liked),
+        top: Boolean(v.top),
+        album: Boolean(v.album),
+        playlists: Array.from(v.playlists),
+        services: Array.from(v.services)
+      };
+    });
+
+    const topArtists = Object.values(allArtists)
+      .sort((a, b) => (b.uniqueTrackCount - a.uniqueTrackCount) || (b.count - a.count) || a.name.localeCompare(b.name))
+      .map(x => x.name);
+
+    profile.allArtists = allArtists;
+    profile.topArtists = topArtists;
+    profile.trackPairs = Array.from(trackPairs);
+    profile.trackTitles = Array.from(trackTitles);
+    profile.trackSources = trackSources;
+    profile.playlistSummaries = playlistSummaries.sort((a, b) => b.count - a.count);
+    profile.decades = decades;
+    profile.totalTracks = trackPairs.size || trackTitles.size;
+    profile.totalArtists = Object.keys(allArtists).length;
+    profile.totalPlaylists = playlistSummaries.length;
+    profile.enabledServiceCount = enabledServices.size;
+    profile.enabledBucketCount = enabledBucketCount;
+    profile.tasteFingerprint = CC.computeLibraryTasteFingerprint(profile);
+    profile.provenanceVersion = 2;
+    profile.userDisplayName = enabledServices.size
+      ? `${enabledServices.size} Service${enabledServices.size === 1 ? '' : 's'}`
+      : (profile.tasteDna ? 'Manual Profile' : '');
+
+    return profile;
   };
 
-  CC.syncSpotifyAll = async (existingDna = '', existingSoftSpots = '') => {
-    const r = await CC.syncSpotifyResumable({ mode: 'full', existingDna, existingSoftSpots });
-    if (!r.completed) throw new Error(r.message || 'Spotify sync paused');
-    return r.profile;
+  // Deterministic Per-Service / Per-Playlist Library CRDT Merge (commutative, associative, idempotent!)
+  // Merges each sourceId using (updatedAt, rev) and deletedSourceIds tombstones ({ ts, rev }).
+  CC.mergeMusicLibrariesDeterministic = (localLib, remoteLib) => {
+    const loc = (localLib && typeof localLib === 'object') ? localLib : {};
+    const rem = (remoteLib && typeof remoteLib === 'object') ? remoteLib : {};
+
+    const normDel = (entry) => {
+      if (!entry) return { ts: 0, rev: '' };
+      if (typeof entry === 'number') return { ts: entry, rev: '' };
+      return { ts: Number(entry.ts || 0), rev: String(entry.rev || '') };
+    };
+
+    // 1. Merge tombstones (latest (ts, rev) wins)
+    const mergedDeleted = {};
+    const foldDelMap = (mapObj) => {
+      if (!mapObj || typeof mapObj !== 'object') return;
+      for (const [sid, raw] of Object.entries(mapObj)) {
+        if (!sid) continue;
+        const next = normDel(raw);
+        if (!next.ts && !next.rev) continue;
+        const prev = mergedDeleted[sid];
+        if (!prev || compareRevMeta(next.ts, next.rev, prev.ts, prev.rev) > 0) {
+          mergedDeleted[sid] = next;
+        }
+      }
+    };
+    foldDelMap(loc.deletedSourceIds);
+    foldDelMap(rem.deletedSourceIds);
+
+    // 2. Merge per-service settings (enabled/added) by (updatedAt, rev)
+    const mergedServices = {};
+    const locSvc = (loc.serviceSettings && typeof loc.serviceSettings === 'object') ? loc.serviceSettings : {};
+    const remSvc = (rem.serviceSettings && typeof rem.serviceSettings === 'object') ? rem.serviceSettings : {};
+    const allSvcIds = new Set([...Object.keys(locSvc), ...Object.keys(remSvc)]);
+    for (const svcId of allSvcIds) {
+      const a = locSvc[svcId];
+      const b = remSvc[svcId];
+      if (!a) { mergedServices[svcId] = { ...b }; continue; }
+      if (!b) { mergedServices[svcId] = { ...a }; continue; }
+      const cmp = compareRevMeta(Number(a.updatedAt || 0), String(a.rev || ''), Number(b.updatedAt || 0), String(b.rev || ''));
+      const win = cmp >= 0 ? { ...a } : { ...b };
+      win.added = Boolean(a.added || b.added);
+      mergedServices[svcId] = win;
+    }
+
+    // 3. Merge importedSources per stable sourceId using (updatedAt, rev) + tombstones
+    const locSources = new Map();
+    const remSources = new Map();
+    const indexSrc = (arr, targetMap) => {
+      if (!Array.isArray(arr)) return;
+      for (const s of arr) {
+        if (!s || typeof s !== 'object' || !s.sourceId || !Array.isArray(s.items)) continue;
+        const prev = targetMap.get(s.sourceId);
+        if (!prev || compareRevMeta(Number(s.updatedAt || 0), String(s.rev || ''), Number(prev.updatedAt || 0), String(prev.rev || '')) > 0) {
+          targetMap.set(s.sourceId, s);
+        }
+      }
+    };
+    indexSrc(loc.importedSources, locSources);
+    indexSrc(rem.importedSources, remSources);
+
+    const allSourceIds = new Set([...locSources.keys(), ...remSources.keys()]);
+    const mergedSources = [];
+
+    for (const sid of allSourceIds) {
+      const a = locSources.get(sid);
+      const b = remSources.get(sid);
+      let win = null;
+      if (!a) win = b;
+      else if (!b) win = a;
+      else {
+        const cmp = compareRevMeta(Number(a.updatedAt || 0), String(a.rev || ''), Number(b.updatedAt || 0), String(b.rev || ''));
+        if (cmp !== 0) win = cmp > 0 ? a : b;
+        else {
+          // Strict deterministic tie-breaker
+          const ah = `${a.contentHash || ''}|${a.enabled !== false ? 1 : 0}|${a.itemCount || 0}`;
+          const bh = `${b.contentHash || ''}|${b.enabled !== false ? 1 : 0}|${b.itemCount || 0}`;
+          win = ah.localeCompare(bh) >= 0 ? a : b;
+        }
+      }
+      if (!win) continue;
+
+      const del = mergedDeleted[sid];
+      if (del && compareRevMeta(del.ts, del.rev, Number(win.updatedAt || 0), String(win.rev || '')) >= 0) {
+        // Tombstone is newer or equal — keep deleted!
+        continue;
+      }
+      if (del) {
+        // Source was re-imported strictly AFTER deletion — prune obsolete tombstone
+        delete mergedDeleted[sid];
+      }
+      mergedSources.push({ ...win });
+      // Ensure owning service is marked present
+      if (win.serviceId && !mergedServices[win.serviceId]) {
+        mergedServices[win.serviceId] = { enabled: true, added: true, updatedAt: Number(win.updatedAt || 0), rev: String(win.rev || '') };
+      }
+    }
+
+    mergedSources.sort((a, b) =>
+      String(a.serviceId || '').localeCompare(String(b.serviceId || '')) ||
+      String(a.kind || '').localeCompare(String(b.kind || '')) ||
+      String(a.sourceId || '').localeCompare(String(b.sourceId || ''))
+    );
+
+    return {
+      serviceSettings: mergedServices,
+      importedSources: mergedSources,
+      deletedSourceIds: mergedDeleted,
+      libraryUpdatedAt: Math.max(Number(loc.libraryUpdatedAt || 0), Number(rem.libraryUpdatedAt || 0))
+    };
   };
 
   CC.parseDelimitedText = (rawText, forcedDelimiter = '') => {
@@ -3567,6 +3814,7 @@
   const GDRIVE_V2_SNAPSHOT_RX = /^ss_v2_snapshot_([a-z0-9_-]+)\.json$/i;
   const GDRIVE_V2_BATCH_RX = /^ss_v2_batch_([a-z0-9_-]+)\.json$/i;
   const GDRIVE_V2_SECRETS_RX = /^ss_v2_secrets_([a-z0-9_-]+)\.json$/i;
+  const GDRIVE_V2_LIBRARY_RX = /^ss_v2_library_([a-z0-9_-]+)\.json$/i;
   const GDRIVE_LEGACY_STATE_NAMES = ['softspot_state.json', 'cratecheck_state.json'];
   const GDRIVE_LEGACY_DELTA_RX = /^delta_\d+_[a-z0-9]+\.json$/i;
   const GDRIVE_SESSION_KEY = 'cratecheck_gdrive_sess_v1';
@@ -3578,11 +3826,12 @@
     'theme', 'geminiModel', 'geminiTier', 'autoPlayHighlight', 'autoDetective', 'autoGradeOnScan',
     'autoCropPhotos', 'photoQuality',
     'homeCountry', 'fetchVgSuggestions', 'threshold', 'voice',
-    'showSpotify', 'showApple', 'showDeezer', 'showYoutube'
+    'showSpotify', 'showApple', 'showTidal', 'showYoutubeMusic', 'showAmazonMusic',
+    'showDeezer', 'showSoundCloud', 'showQobuz', 'showPandora', 'showLastFm', 'showYoutube'
   ];
   const SECRET_KEYS = [
     'geminiKey', 'discogsToken', 'discogsUser', 'discogsFolderId',
-    'discogsFolders', 'discogsFields', 'spotifyClientId'
+    'discogsFolders', 'discogsFields'
   ];
   CC.PREF_KEYS = PREF_KEYS;
   CC.SECRET_KEYS = SECRET_KEYS;
@@ -4317,8 +4566,10 @@
     const v2Batches = new Map();     // batchId -> file
     const allV2BatchFiles = [];      // every ss_v2_batch_*.json file
     const v2Secrets = new Map();     // batchId -> file
+    const v2Libraries = new Map();   // batchId -> file
+    const allV2LibraryFiles = [];    // every ss_v2_library_*.json file (sorted oldest -> newest)
     const legacyDeltas = [];
-    const snapshotFiles = [];        // ALL softspot_state.json / cratecheck_state.json files (sorted oldest -> newest)
+    const snapshotFiles = [];        // ALL ss_v2_snapshot_*.json / legacy snapshot files (sorted oldest -> newest)
     let pageToken = '';
     const seenTokens = new Set();
 
@@ -4354,6 +4605,14 @@
         if (mSec && !v2Secrets.has(mSec[1])) {
           v2Secrets.set(mSec[1], { ...f, batchId: mSec[1] });
         }
+        const mLib = f.name.match(GDRIVE_V2_LIBRARY_RX);
+        if (mLib) {
+          const libEntry = { ...f, batchId: mLib[1] };
+          allV2LibraryFiles.push(libEntry);
+          if (!v2Libraries.has(mLib[1])) {
+            v2Libraries.set(mLib[1], libEntry);
+          }
+        }
         if (GDRIVE_LEGACY_DELTA_RX.test(f.name)) {
           legacyDeltas.push(f);
         }
@@ -4370,8 +4629,12 @@
       String(a.modifiedTime || '').localeCompare(String(b.modifiedTime || '')) ||
       String(a.id || '').localeCompare(String(b.id || ''))
     );
+    allV2LibraryFiles.sort((a, b) =>
+      String(a.modifiedTime || '').localeCompare(String(b.modifiedTime || '')) ||
+      String(a.batchId || '').localeCompare(String(b.batchId || ''))
+    );
 
-    return { map, snapshotFiles, v2Batches, allV2BatchFiles, v2Secrets, legacyDeltas };
+    return { map, snapshotFiles, v2Batches, allV2BatchFiles, v2Secrets, v2Libraries, allV2LibraryFiles, legacyDeltas };
   }
 
   async function uploadAppDataMultipart(name, contentBlob, mimeType, existingFileId = null) {
@@ -5282,7 +5545,12 @@
     const preLocalStash = await CC.idbGetAll('stash');
     const preLocalSpotify = (await CC.idbGet('meta', 'spotify_profile'))?.value || null;
     const preOutboxQueue = await CC.getCloudOutbox();
-    const hasLocalDataPre = preLocalStash.length > 0 || preOutboxQueue.length > 0 || Boolean(preLocalSpotify?.tasteDna || preLocalSpotify?.softSpots || preLocalSpotify?.totalTracks);
+    const hasLocalDataPre = preLocalStash.length > 0 || preOutboxQueue.length > 0 || Boolean(
+      preLocalSpotify?.tasteDna ||
+      preLocalSpotify?.softSpots ||
+      preLocalSpotify?.totalTracks ||
+      (Array.isArray(preLocalSpotify?.importedSources) && preLocalSpotify.importedSources.length > 0)
+    );
 
     // Account switch protection: pause and warn before mixing two different Google accounts
     if (CC.cfg.googleBoundEmail && CC.cfg.googleBoundEmail !== email && hasLocalDataPre) {
@@ -5297,12 +5565,18 @@
     report('☁️ Checking Google Drive appDataFolder...');
     const listing = _prefetchedListing || await listAppDataFiles();
     const { map: fileMap, v2Batches, v2Secrets, legacyDeltas } = listing;
+    const allV2LibraryFiles = Array.isArray(listing.allV2LibraryFiles) ? listing.allV2LibraryFiles : [];
 
-    // Read ALL present snapshot files (including multiple softspot_state.json / cratecheck_state.json files, oldest -> newest!)
+    // Read ALL present snapshot files (including multiple ss_v2_snapshot_*.json / legacy files, oldest -> newest!)
     const legacySnapshotFiles = Array.isArray(listing.snapshotFiles) && listing.snapshotFiles.length
       ? listing.snapshotFiles
       : GDRIVE_LEGACY_STATE_NAMES.map(n => fileMap.get(n)).filter(Boolean);
-    const hasCloudData = Boolean(legacySnapshotFiles.length > 0 || v2Batches.size > 0 || legacyDeltas.length > 0);
+    const hasCloudData = Boolean(
+      legacySnapshotFiles.length > 0 ||
+      v2Batches.size > 0 ||
+      allV2LibraryFiles.length > 0 ||
+      legacyDeltas.length > 0
+    );
     const hasRemoteSecrets = v2Secrets.size > 0;
     const preSyncMeta = await CC.getCloudSyncMeta();
     const alreadyAppliedIds = preSyncMeta?.appliedBatchIds || {};
@@ -5374,11 +5648,25 @@
     const cloudDeleted = {};
     const cloudAliases = {};
     let cloudSpotify = null;
+    let cloudLibrary = null;
     let cloudDiscogsIdx = null;
     let cloudPrefs = null;
     let cloudSecrets = null;
     const partialErrors = [];
     const seenRemoteBatchIds = [];
+
+    const foldRemoteLibrary = (libObj) => {
+      if (!libObj || typeof libObj !== 'object') return;
+      const hasAny = Boolean(
+        (Array.isArray(libObj.importedSources) && libObj.importedSources.length) ||
+        (libObj.deletedSourceIds && Object.keys(libObj.deletedSourceIds).length) ||
+        (libObj.serviceSettings && Object.keys(libObj.serviceSettings).length)
+      );
+      if (!hasAny) return;
+      cloudLibrary = cloudLibrary
+        ? CC.mergeMusicLibrariesDeterministic(cloudLibrary, libObj)
+        : CC.mergeMusicLibrariesDeterministic({}, libObj);
+    };
 
     const foldRemoteTombstone = (sid, entry) => {
       if (!sid) return;
@@ -5404,13 +5692,19 @@
     };
 
     const foldRemoteSpotify = (sp) => {
-      if (!sp) return;
+      if (!sp || typeof sp !== 'object') return;
+      // Fold any structured library data carried in legacy snapshots/batches via deterministic CRDT
+      if (Array.isArray(sp.importedSources) && sp.importedSources.some(s => s && typeof s === 'object' && s.sourceId)) {
+        foldRemoteLibrary(sp);
+      }
       if (!cloudSpotify) { cloudSpotify = { ...sp }; return; }
       const base = Number(sp.syncedAt || 0) > Number(cloudSpotify.syncedAt || 0) ? { ...sp } : { ...cloudSpotify };
       if (Number(sp.dnaUpdatedAt || 0) >= Number(cloudSpotify.dnaUpdatedAt || 0)) {
         base.tasteDna = sp.tasteDna || '';
+        base.tasteProfileOrigin = sp.tasteProfileOrigin || base.tasteProfileOrigin || 'manual';
+        base.tasteManualSeed = typeof sp.tasteManualSeed === 'string' ? sp.tasteManualSeed : (base.tasteManualSeed || '');
         base.softSpots = sp.softSpots || '';
-        base.dnaUpdatedAt = sp.dnaUpdatedAt || 0;
+        base.dnaUpdatedAt = Number(sp.dnaUpdatedAt || 0);
       }
       cloudSpotify = base;
     };
@@ -5505,6 +5799,8 @@
           foldRemoteSpotify({
             ...(cloudSpotify || {}),
             tasteDna: op.tasteDna ?? '',
+            tasteProfileOrigin: op.tasteProfileOrigin || 'manual',
+            tasteManualSeed: typeof op.tasteManualSeed === 'string' ? op.tasteManualSeed : '',
             softSpots: op.softSpots ?? '',
             dnaUpdatedAt: Number(op.dnaUpdatedAt || b.createdAt)
           });
@@ -5520,7 +5816,23 @@
       }
     }
 
-    // D. Separate opt-in secrets batches (ONLY when user explicitly opted in!)
+    // C2. Dedicated Music Library sync files (fold ALL ss_v2_library_*.json oldest -> newest via CRDT so concurrent uploads converge losslessly!)
+    for (let i = 0; i < allV2LibraryFiles.length; i++) {
+      const lf = allV2LibraryFiles[i];
+      if (!lf?.id) continue;
+      report(`☁️ Reading music library (${i + 1}/${allV2LibraryFiles.length})...`);
+      try {
+        const res = await gdriveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(lf.id)}?alt=media`);
+        const lJson = await res.json();
+        if (lJson && typeof lJson === 'object') {
+          foldRemoteLibrary(lJson);
+        }
+      } catch (e) {
+        partialErrors.push(`Failed reading library file ${lf.name}: ${e.message}`);
+      }
+    }
+
+    // D. Separate opt-out secrets batches (ON by default, skipped if user turned OFF)
     if (CC.cfg.googleSyncSecrets && v2Secrets.size > 0) {
       const sortedSec = Array.from(v2Secrets.values()).sort((a, b) =>
         String(a.modifiedTime || '').localeCompare(String(b.modifiedTime || '')) || a.batchId.localeCompare(b.batchId)
@@ -5805,24 +6117,42 @@
               }
 
               let mergedSpotify = localSpotify;
-              if (cloudSpotify) {
-                if (!localSpotify) {
-                  mergedSpotify = { ...cloudSpotify };
-                } else {
-                  const base = Number(cloudSpotify.syncedAt || 0) > Number(localSpotify.syncedAt || 0)
-                    ? { ...cloudSpotify }
-                    : { ...localSpotify };
-                  if (Number(cloudSpotify.dnaUpdatedAt || 0) > Number(localSpotify.dnaUpdatedAt || 0)) {
-                    base.tasteDna = cloudSpotify.tasteDna || '';
-                    base.softSpots = cloudSpotify.softSpots || '';
-                    base.dnaUpdatedAt = cloudSpotify.dnaUpdatedAt || 0;
-                  } else {
-                    base.tasteDna = localSpotify.tasteDna || '';
-                    base.softSpots = localSpotify.softSpots || '';
-                    base.dnaUpdatedAt = localSpotify.dnaUpdatedAt || 0;
-                  }
-                  mergedSpotify = base;
+              if (cloudSpotify || cloudLibrary) {
+                const normLocal = localSpotify ? CC.normalizeMusicLibraryProfile(localSpotify) : CC.normalizeMusicLibraryProfile(null);
+                const normCloud = cloudSpotify ? CC.normalizeMusicLibraryProfile(cloudSpotify) : null;
+                let nextProf = { ...normLocal };
+
+                // Merge Taste Profile text & origin metadata by dnaUpdatedAt
+                if (normCloud && Number(normCloud.dnaUpdatedAt || 0) > Number(normLocal.dnaUpdatedAt || 0)) {
+                  nextProf.tasteDna = normCloud.tasteDna || '';
+                  nextProf.tasteProfileOrigin = normCloud.tasteProfileOrigin || 'manual';
+                  nextProf.tasteManualSeed = typeof normCloud.tasteManualSeed === 'string' ? normCloud.tasteManualSeed : '';
+                  nextProf.softSpots = normCloud.softSpots || '';
+                  nextProf.dnaUpdatedAt = Number(normCloud.dnaUpdatedAt || 0);
                 }
+
+                // Deterministic per-service / per-playlist CRDT library merge
+                const remoteLibMerged = cloudLibrary
+                  ? (normCloud && normCloud.importedSources?.length
+                    ? CC.mergeMusicLibrariesDeterministic(normCloud, cloudLibrary)
+                    : cloudLibrary)
+                  : (normCloud && (normCloud.importedSources?.length || Object.keys(normCloud.deletedSourceIds || {}).length)
+                    ? normCloud
+                    : null);
+
+                if (remoteLibMerged) {
+                  const crdtLib = CC.mergeMusicLibrariesDeterministic(normLocal, remoteLibMerged);
+                  nextProf.serviceSettings = crdtLib.serviceSettings;
+                  nextProf.importedSources = crdtLib.importedSources;
+                  nextProf.deletedSourceIds = crdtLib.deletedSourceIds;
+                  nextProf.libraryUpdatedAt = crdtLib.libraryUpdatedAt;
+                  nextProf.syncedAt = Math.max(Number(normLocal.syncedAt || 0), Number(crdtLib.libraryUpdatedAt || 0));
+                  nextProf = CC.rebuildMusicLibraryIndex(nextProf);
+                } else {
+                  nextProf = CC.rebuildMusicLibraryIndex(nextProf);
+                }
+
+                mergedSpotify = nextProf;
               }
 
               const mergedDiscogsIdx = Number(cloudDiscogsIdx?.syncedAt || 0) > Number(localDiscogsIdx?.syncedAt || 0)
@@ -5925,6 +6255,7 @@
     if (!latestSec) return { ok: false, found: false, loadedKeys: [] };
 
     CC.cfg.googleSyncSecrets = true;
+    CC.cfg.googleSyncSecretsUserSet = true;
     const loadedKeys = [];
     SECRET_KEYS.forEach(k => {
       const rVal = latestSec[k];
@@ -6000,8 +6331,21 @@
                 ops.push({ type: 'delete_stash', sync_id: sid, deleted: entry });
               }
             });
-            if (localSpotify && !queuedTypes.has('spotify_profile')) {
-              ops.push({ type: 'spotify_profile', profile: localSpotify });
+            if (localSpotify && !queuedTypes.has('taste_profile') && !queuedTypes.has('spotify_profile')) {
+              const normSp = CC.normalizeMusicLibraryProfile(localSpotify);
+              if (normSp.tasteDna || normSp.dnaUpdatedAt) {
+                ops.push({
+                  type: 'taste_profile',
+                  tasteDna: normSp.tasteDna || '',
+                  tasteProfileOrigin: normSp.tasteProfileOrigin || 'manual',
+                  tasteManualSeed: normSp.tasteManualSeed || '',
+                  softSpots: '',
+                  dnaUpdatedAt: Number(normSp.dnaUpdatedAt || Date.now())
+                });
+              }
+              if ((normSp.importedSources?.length > 0) || Object.keys(normSp.deletedSourceIds || {}).length > 0) {
+                CC.cfg.libraryDirty = true;
+              }
             }
             if (localDiscogsIdx && !queuedTypes.has('discogs_index')) {
               ops.push({ type: 'discogs_index', index: localDiscogsIdx });
@@ -6067,6 +6411,7 @@
     const legacyDeltaFiles = Array.isArray(pullRes.listing.legacyDeltas) ? pullRes.listing.legacyDeltas : [];
     const existingSnapshotFiles = Array.isArray(pullRes.listing.snapshotFiles) ? pullRes.listing.snapshotFiles : [];
     const existingV2Secrets = pullRes.listing.v2Secrets || new Map();
+    const existingV2LibraryFiles = Array.isArray(pullRes.listing.allV2LibraryFiles) ? pullRes.listing.allV2LibraryFiles : [];
 
     if (pullRes.emptyCloud) {
       if (!publishInitialLocal && pullRes.hasLocalData && !CC.cfg.googleBoundEmail) {
@@ -6219,11 +6564,63 @@
       uploadedBatches++;
     }
 
-    // Optional separate secrets batch whenever opt-in is ON and secretsDirty OR batches uploaded OR initial seed OR Drive has no secrets yet
+    // Dedicated Music Library sync file (ss_v2_library_<batchId>.json):
+    // Keeps heavy CSV/ZIP buckets completely out of normal Stash sync batches, with safe cleanup of ONLY known prior files!
+    let uploadedLibrary = false;
+    let uploadedLibFileId = '';
+    try {
+      const curSpRaw = (await CC.idbGet('meta', 'spotify_profile'))?.value || null;
+      const curSp = curSpRaw ? CC.normalizeMusicLibraryProfile(curSpRaw) : null;
+      const hasLocalLibrary = Boolean(
+        curSp && (
+          (Array.isArray(curSp.importedSources) && curSp.importedSources.length > 0) ||
+          Object.keys(curSp.deletedSourceIds || {}).length > 0
+        )
+      );
+      const shouldUploadLibrary = Boolean(
+        CC.cfg.libraryDirty ||
+        (hasLocalLibrary && (existingV2LibraryFiles.length === 0 || publishInitialLocal)) ||
+        (existingV2LibraryFiles.length > 1 && hasLocalLibrary)
+      );
+      if (shouldUploadLibrary && curSp) {
+        report('☁️ Uploading music library sync file...');
+        const libBatchId = CC.newBatchId();
+        const libName = `ss_v2_library_${libBatchId}.json`;
+        const libPayload = {
+          formatVersion: 2,
+          batchId: libBatchId,
+          deviceId: CC.getDeviceId(),
+          libraryUpdatedAt: Number(curSp.libraryUpdatedAt || Date.now()),
+          serviceSettings: curSp.serviceSettings || {},
+          importedSources: Array.isArray(curSp.importedSources) ? curSp.importedSources : [],
+          deletedSourceIds: curSp.deletedSourceIds || {}
+        };
+        const libCreated = await uploadAppDataMultipart(
+          libName,
+          new Blob([JSON.stringify(libPayload)], { type: 'application/json' }),
+          'application/json'
+        );
+        if (libCreated?.id) {
+          uploadedLibrary = true;
+          uploadedLibFileId = libCreated.id;
+          CC.cfg.libraryDirty = false;
+          CC.persistCfg();
+          // Delete ONLY older library files that were already read/folded in pullRes (never touching concurrent uploads!)
+          for (const oldLib of existingV2LibraryFiles) {
+            if (oldLib?.id && oldLib.id !== libCreated.id) {
+              await deleteAppDataFile(oldLib.id);
+            }
+          }
+        }
+      }
+    } catch (libErr) {
+      console.warn('Library sync upload deferred:', libErr?.message || libErr);
+    }
+
+    // Separate secrets batch (ON by default, opt-out in Settings #1)
     const hasAnyLocalSecret = Boolean(
       String(CC.cfg.geminiKey || '').trim() ||
-      String(CC.cfg.discogsToken || '').trim() ||
-      String(CC.cfg.spotifyClientId || '').trim()
+      String(CC.cfg.discogsToken || '').trim()
     );
     const shouldUploadSecrets = Boolean(
       CC.cfg.googleSyncSecrets && (
@@ -6233,6 +6630,7 @@
         (existingV2Secrets.size === 0 && hasAnyLocalSecret)
       )
     );
+    let uploadedSecrets = false;
     if (shouldUploadSecrets) {
       const secretsObj = {};
       SECRET_KEYS.forEach(k => { secretsObj[k] = CC.cfg[k]; });
@@ -6245,6 +6643,7 @@
       })], { type: 'application/json' });
       const secCreated = await uploadAppDataMultipart(`ss_v2_secrets_${secBatchId}.json`, secBlob, 'application/json');
       if (secCreated?.id) {
+        uploadedSecrets = true;
         CC.cfg.secretsDirty = false;
         CC.persistCfg();
         // Clean up older superseded secrets files after confirming new upload
@@ -6259,6 +6658,7 @@
     // 3. Atomically acknowledge ONLY uploaded batchIds inside ONE readwrite transaction, preserving ANY batch queued mid-upload or from another tab!
     let remainingQueue = [];
     let finalStashCount = 0;
+    let localAppliedIdsAfterUpload = {};
     await withLocalCommitLock(async () => {
       await CC.idbAtomicWrite(({ stashStore, metaStore }) => {
         readMetaInTx(metaStore, [CLOUD_OUTBOX_KEY, CLOUD_META_KEY], (m) => {
@@ -6271,6 +6671,7 @@
             deviceId: v.deviceId || CC.getDeviceId()
           };
           acknowledgedBatchIds.forEach(bid => { syncMeta.appliedBatchIds[bid] = Date.now(); });
+          localAppliedIdsAfterUpload = Object.assign({}, syncMeta.appliedBatchIds);
 
           metaStore.put({ key: CLOUD_OUTBOX_KEY, value: { queue: remaining } });
           metaStore.put({ key: CLOUD_META_KEY, value: syncMeta });
@@ -6282,7 +6683,10 @@
       CC.setPendingCloudChanges(remainingQueue.length);
     });
 
-    // 4. Google Drive Auto-Compaction (Max 5 sync files: 1 immutable snapshot + up to 4 recent batches)
+    // 4. Safe Google Drive Auto-Compaction (Max 5 sync files: 1 immutable snapshot + up to 4 recent batches)
+    // NEVER deletes any remote batch file that wasn't explicitly included in compactedBatchIds!
+    let uploadedSnapFileId = '';
+    const nextCompactedSet = new Set(Array.isArray(pullRes.compactedBatchIds) ? pullRes.compactedBatchIds : []);
     try {
       const priorCompacted = new Set(Array.isArray(pullRes.compactedBatchIds) ? pullRes.compactedBatchIds : []);
       const uncompactedBatchFiles = [];
@@ -6295,13 +6699,24 @@
         }
       });
 
-      if (uncompactedBatchFiles.length >= 5) {
-        report(`☁️ Compacting ${uncompactedBatchFiles.length} Drive batches into 1 snapshot...`);
+      const shouldCompact = uncompactedBatchFiles.length >= 5 || existingSnapshotFiles.length >= 2;
+      if (shouldCompact) {
+        report(`☁️ Compacting ${uncompactedBatchFiles.length} Drive batch(es) into 1 snapshot...`);
         const latestStash = await CC.idbGetAll('stash');
         const latestDeleted = (await CC.idbGet('meta', 'deleted_sync_ids'))?.value || {};
         const latestAliases = (await CC.idbGet('meta', SYNC_ID_ALIASES_KEY))?.value || {};
-        const latestSpotify = (await CC.idbGet('meta', 'spotify_profile'))?.value || null;
+        const latestSpRaw = (await CC.idbGet('meta', 'spotify_profile'))?.value || null;
         const latestDiscogsIdx = (await CC.idbGet('meta', 'discogs_collection_index'))?.value || null;
+
+        // Keep snapshot lean: store compact Taste Profile metadata (heavy CSV library lives in ss_v2_library_*.json!)
+        const compactTasteProfile = latestSpRaw ? {
+          tasteDna: latestSpRaw.tasteDna || '',
+          tasteProfileOrigin: latestSpRaw.tasteProfileOrigin || 'manual',
+          tasteManualSeed: latestSpRaw.tasteManualSeed || '',
+          softSpots: '',
+          dnaUpdatedAt: Number(latestSpRaw.dnaUpdatedAt || 0),
+          libraryUpdatedAt: Number(latestSpRaw.libraryUpdatedAt || 0)
+        } : null;
 
         const dehydratedStash = [];
         for (const rec of latestStash) {
@@ -6310,10 +6725,9 @@
         const snapPrefs = { cfgUpdatedAt: Number(CC.cfg.cfgUpdatedAt || Date.now()) };
         PREF_KEYS.forEach(k => { snapPrefs[k] = CC.cfg[k]; });
 
-        const nextCompactedIds = Array.from(new Set([
-          ...priorCompacted,
-          ...uncompactedBatchFiles.map(b => b.batchId).filter(Boolean)
-        ]));
+        const includedBatchIds = uncompactedBatchFiles.map(b => b.batchId).filter(Boolean);
+        includedBatchIds.forEach(bid => nextCompactedSet.add(bid));
+        const nextCompactedIds = Array.from(nextCompactedSet);
         const snapBatchId = CC.newBatchId();
         const snapName = `ss_v2_snapshot_${snapBatchId}.json`;
         const snapPayload = {
@@ -6324,7 +6738,7 @@
           stash: dehydratedStash,
           tombstones: latestDeleted,
           sync_id_aliases: latestAliases,
-          spotify_profile: latestSpotify,
+          spotify_profile: compactTasteProfile,
           discogs_index: latestDiscogsIdx,
           prefs: snapPrefs,
           compactedBatchIds: nextCompactedIds
@@ -6337,8 +6751,12 @@
           'application/json'
         );
         if (snapCreated?.id) {
+          uploadedSnapFileId = snapCreated.id;
+          // STRICT SAFETY: Only delete batches whose batchId is explicitly in nextCompactedSet,
+          // and only snapshots that existed in pullRes.listing (never a concurrent snapshot from another device!)
+          const safeBatchesToDelete = uncompactedBatchFiles.filter(bf => bf?.batchId && nextCompactedSet.has(bf.batchId));
           const filesToDelete = [
-            ...uncompactedBatchFiles,
+            ...safeBatchesToDelete,
             ...existingSnapshotFiles.filter(sf => sf?.id && sf.id !== snapCreated.id),
             ...legacyDeltaFiles
           ];
@@ -6355,28 +6773,59 @@
       console.warn('Drive auto-compaction deferred:', compactErr?.message || compactErr);
     }
 
+    // 5. Post-Upload Verification Pull: if another device concurrently uploaded a batch, library, or snapshot mid-upload,
+    // run 1 automatic follow-up pull+merge pass so both devices finish strictly converged!
+    let finalPullRes = pullRes;
+    if (uploadedBatches > 0 || uploadedLibrary || uploadedSecrets || compactedBatches > 0) {
+      try {
+        const postList = await listAppDataFiles();
+        const knownOldLibIds = new Set(existingV2LibraryFiles.map(f => f.id));
+        if (uploadedLibFileId) knownOldLibIds.add(uploadedLibFileId);
+        const knownOldSnapIds = new Set(existingSnapshotFiles.map(f => f.id));
+        if (uploadedSnapFileId) knownOldSnapIds.add(uploadedSnapFileId);
+
+        const hasUnappliedConcurrentBatch = Array.from(postList.v2Batches.values()).some(bf =>
+          !localAppliedIdsAfterUpload[bf.batchId] && !nextCompactedSet.has(bf.batchId)
+        );
+        const hasConcurrentLibrary = (postList.allV2LibraryFiles || []).some(lf => lf?.id && !knownOldLibIds.has(lf.id));
+        const hasConcurrentSnapshot = (postList.snapshotFiles || []).some(sf => sf?.id && !knownOldSnapIds.has(sf.id));
+
+        if (hasUnappliedConcurrentBatch || hasConcurrentLibrary || hasConcurrentSnapshot) {
+          report('☁️ Merging concurrent remote update...');
+          const followup = await CC.pullFromGoogleDrive({ quiet, skipAccountBindOnEmpty: true, _prefetchedListing: postList });
+          if (followup?.ok) {
+            finalPullRes = followup;
+            finalStashCount = followup.stashCount ?? finalStashCount;
+          }
+        }
+      } catch (verifyErr) {
+        console.warn('Post-upload verification pull skipped:', verifyErr?.message || verifyErr);
+      }
+    }
+
     CC.cfg.googleLastSyncAt = Date.now();
     CC.persistCfg();
 
     return {
       ok: true,
-      status: pullRes.partialErrors?.length ? 'partial' : 'synced',
+      status: finalPullRes.partialErrors?.length ? 'partial' : 'synced',
       email,
-      hasRemoteSecrets: Boolean(pullRes.hasRemoteSecrets || shouldUploadSecrets),
+      hasRemoteSecrets: Boolean(finalPullRes.hasRemoteSecrets || shouldUploadSecrets),
       stashCount: finalStashCount,
-      mergedDuplicateCount: pullRes.mergedDuplicateCount || 0,
-      discogsCopyCount: pullRes.discogsCopyCount || 0,
-      repairSummary: pullRes.repairSummary || '',
-      appliedBatches: pullRes.appliedBatches || 0,
+      mergedDuplicateCount: finalPullRes.mergedDuplicateCount || 0,
+      discogsCopyCount: finalPullRes.discogsCopyCount || 0,
+      repairSummary: finalPullRes.repairSummary || '',
+      appliedBatches: (pullRes.appliedBatches || 0) + (finalPullRes !== pullRes ? (finalPullRes.appliedBatches || 0) : 0),
       uploadedBatches,
+      uploadedLibrary,
       compactedBatches,
       uploadedPhotos,
-      downloadedPhotos: pullRes.downloadedPhotos || 0,
+      downloadedPhotos: (pullRes.downloadedPhotos || 0) + (finalPullRes !== pullRes ? (finalPullRes.downloadedPhotos || 0) : 0),
       remainingPending: remainingQueue.length,
-      conflicts: pullRes.conflicts || [],
-      partialErrors: pullRes.partialErrors || [],
-      spotifyProfile: pullRes.spotifyProfile || null,
-      discogsCollectionIndex: pullRes.discogsCollectionIndex || null
+      conflicts: finalPullRes.conflicts || [],
+      partialErrors: finalPullRes.partialErrors || [],
+      spotifyProfile: finalPullRes.spotifyProfile || null,
+      discogsCollectionIndex: finalPullRes.discogsCollectionIndex || null
     };
   };
 
@@ -6616,37 +7065,73 @@
             }
           });
 
-          // 6. Merge spotifyProfile by syncedAt / dnaUpdatedAt
-          let nextSpotify = liveSpotify ? { ...liveSpotify } : null;
+          // 6. Merge spotifyProfile via deterministic CRDT (library) + dnaUpdatedAt (Taste Profile)
+          let nextSpotify = liveSpotify ? CC.normalizeMusicLibraryProfile(liveSpotify) : null;
           let spotifyChanged = false;
+          let libraryChanged = false;
           if (incomingSpotify) {
+            const normInc = CC.normalizeMusicLibraryProfile(incomingSpotify);
             if (!nextSpotify) {
-              nextSpotify = { ...incomingSpotify };
+              nextSpotify = CC.rebuildMusicLibraryIndex(normInc);
               spotifyChanged = true;
+              libraryChanged = Boolean(nextSpotify.importedSources?.length || Object.keys(nextSpotify.deletedSourceIds || {}).length);
             } else {
-              const incSync = Number(incomingSpotify.syncedAt || 0);
-              const curSync = Number(nextSpotify.syncedAt || 0);
-              const incDna = Number(incomingSpotify.dnaUpdatedAt || 0);
+              const prevJson = JSON.stringify({
+                dna: nextSpotify.tasteDna,
+                orig: nextSpotify.tasteProfileOrigin,
+                seed: nextSpotify.tasteManualSeed,
+                src: nextSpotify.importedSources,
+                del: nextSpotify.deletedSourceIds,
+                svc: nextSpotify.serviceSettings
+              });
+              const crdtLib = CC.mergeMusicLibrariesDeterministic(nextSpotify, normInc);
+              let base = {
+                ...nextSpotify,
+                serviceSettings: crdtLib.serviceSettings,
+                importedSources: crdtLib.importedSources,
+                deletedSourceIds: crdtLib.deletedSourceIds,
+                libraryUpdatedAt: crdtLib.libraryUpdatedAt,
+                syncedAt: Math.max(Number(nextSpotify.syncedAt || 0), Number(crdtLib.libraryUpdatedAt || 0))
+              };
+              const incDna = Number(normInc.dnaUpdatedAt || 0);
               const curDna = Number(nextSpotify.dnaUpdatedAt || 0);
-              const base = incSync > curSync ? { ...incomingSpotify } : { ...nextSpotify };
               if (incDna > curDna) {
-                base.tasteDna = incomingSpotify.tasteDna || '';
-                base.softSpots = incomingSpotify.softSpots || '';
+                base.tasteDna = normInc.tasteDna || '';
+                base.tasteProfileOrigin = normInc.tasteProfileOrigin || 'manual';
+                base.tasteManualSeed = normInc.tasteManualSeed || '';
+                base.softSpots = normInc.softSpots || '';
                 base.dnaUpdatedAt = incDna;
-              } else if (curDna >= incDna) {
-                base.tasteDna = nextSpotify.tasteDna || '';
-                base.softSpots = nextSpotify.softSpots || '';
-                base.dnaUpdatedAt = curDna;
               }
-              if (JSON.stringify(base) !== JSON.stringify(nextSpotify)) {
+              base = CC.rebuildMusicLibraryIndex(base);
+              const nextJson = JSON.stringify({
+                dna: base.tasteDna,
+                orig: base.tasteProfileOrigin,
+                seed: base.tasteManualSeed,
+                src: base.importedSources,
+                del: base.deletedSourceIds,
+                svc: base.serviceSettings
+              });
+              if (nextJson !== prevJson) {
                 nextSpotify = base;
                 spotifyChanged = true;
+                libraryChanged = Boolean(base.importedSources?.length || Object.keys(base.deletedSourceIds || {}).length);
               }
             }
           }
           if (spotifyChanged && nextSpotify) {
             metaStore.put({ key: 'spotify_profile', value: nextSpotify });
-            ops.push({ type: 'spotify_profile', profile: nextSpotify });
+            ops.push({
+              type: 'taste_profile',
+              tasteDna: nextSpotify.tasteDna || '',
+              tasteProfileOrigin: nextSpotify.tasteProfileOrigin || 'manual',
+              tasteManualSeed: nextSpotify.tasteManualSeed || '',
+              softSpots: '',
+              dnaUpdatedAt: Number(nextSpotify.dnaUpdatedAt || Date.now())
+            });
+            if (libraryChanged) {
+              CC.cfg.libraryDirty = true;
+              CC.persistCfg();
+            }
           }
 
           metaStore.put({ key: 'deleted_sync_ids', value: mergedDeleted });

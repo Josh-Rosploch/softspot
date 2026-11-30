@@ -9,7 +9,7 @@
   <link rel="icon" type="image/svg+xml" href="logo/favicon.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="logo/favicon-32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="logo/apple-touch-icon.png" />
-  <link rel="stylesheet" href="src/style.css?v=2.5.0" />
+  <link rel="stylesheet" href="src/style.css?v=2.5.5" />
   <style>
     .legal-main { max-width: 720px; margin: 0 auto; padding: 18px 14px 48px; }
     .legal-card { background: var(--card); padding: 18px; margin-bottom: 12px; border-radius: 0px; }
@@ -28,7 +28,7 @@
 <body>
 
 <header>
-  <div class="brand"><img class="brand-logo" src="logo/logo.svg" alt="Soft Spot" /> <span class="ver-tag">v2.5.0</span></div>
+  <div class="brand"><img class="brand-logo" src="logo/logo.svg" alt="Soft Spot" /> <span class="ver-tag">v2.5.5</span></div>
   <div class="status-pills">
     <a class="pill" href="./index.html" style="text-decoration:none;">← Back to App</a>
     <a class="pill" href="./terms.html" style="text-decoration:none;">Terms</a>
@@ -38,21 +38,21 @@
 <main class="legal-main">
   <div class="legal-card">
     <h1>Privacy Policy</h1>
-    <div class="legal-meta">Effective Date: 2026-11-29 · softspot.k1s.co · Version 2.5.0</div>
+    <div class="legal-meta">Effective Date: 2026-11-29 · softspot.k1s.co · Version 2.5.5</div>
     <p>
       Soft Spot is a <strong>100% client-side, zero-backend Progressive Web App (PWA)</strong> for scanning, verifying, grading, pricing, and cataloging physical media. We operate no backend server, no cloud database, no user accounts, no advertising SDKs, and no behavioral analytics.
     </p>
     <div class="legal-callout">
-      <strong>Short version:</strong> Your photos, Stash, grades, Taste Profile, imported music CSVs, and API keys live strictly in your own browser storage and, if you choose to connect Google Drive, inside your own private Google Drive sandbox folder.
+      <strong>Short version:</strong> Your photos, Stash, grades, Taste Profile, imported music <code>.zip</code>/<code>.csv</code> libraries, and API keys live strictly in your own browser storage and, if you connect Google Drive, inside your own private Google Drive sandbox folder.
     </div>
   </div>
 
   <div class="legal-card">
     <h2>1. Data Stored Locally on Your Device</h2>
     <ul>
-      <li><strong>IndexedDB (<code>CrateCheckDB</code>):</strong> Stores your Stash records, item photos and cropped spines, unified Taste Profile, Discogs collection mirror, local music library index (from optional Spotify sync or local CSV/TSV file imports), and Drive sync outbox directly inside your browser.</li>
-      <li><strong>Local Storage (<code>cratecheck_*</code>):</strong> Stores your app preferences (including Dark/Light theme), Gemini API key &amp; daily usage counter, Discogs Personal Access Token, optional Spotify Client ID/PKCE tokens, and active Google Drive OAuth session token.</li>
-      <li><strong>Universal CSV / TSV Imports:</strong> When you import playlists or library exports from Tidal, Apple Music, YouTube Music, Deezer, or Spotify (Exportify, TuneMyMusic, Soundiiz, or Google Takeout), files are parsed <strong>100% locally in your browser</strong> and never uploaded to any Soft Spot server.</li>
+      <li><strong>IndexedDB (<code>CrateCheckDB</code>):</strong> Stores your Stash records, item photos and cropped spines, unified Taste Profile, Discogs collection mirror, local multi-service music library index &amp; statistical taste fingerprint, and Drive sync outbox directly inside your browser.</li>
+      <li><strong>Local Storage (<code>cratecheck_*</code>):</strong> Stores your app preferences (including Dark/Light theme and Mini-Player platform links), Gemini API key &amp; daily usage counter, Discogs Personal Access Token, and active Google Drive OAuth session token.</li>
+      <li><strong>Local Multi-Service <code>.zip</code> / <code>.csv</code> / <code>.tsv</code> Imports:</strong> When you upload library exports from Spotify (Exportify <code>.zip</code>/<code>.csv</code>), Apple Music, YouTube Music, Amazon Music, Tidal, Last.fm, or any of the other supported music services (via TuneMyMusic, Exportify, or <code>lastfm-to-csv</code>), files are unpacked and parsed <strong>100% locally in your browser</strong>. Soft Spot does not connect to the Spotify OAuth API.</li>
     </ul>
   </div>
 
@@ -63,7 +63,8 @@
     </p>
     <ul>
       <li><strong>Strict Sandbox:</strong> Soft Spot cannot see, list, read, modify, or delete any of your regular Google Drive files or folders.</li>
-      <li><strong>Opt-In Key Sync:</strong> Syncing API keys and tokens across your devices is <strong>OFF by default</strong>. When explicitly enabled, keys are written only to a separate <code>ss_v2_secrets_*.json</code> file inside your private <code>appDataFolder</code>.</li>
+      <li><strong>Opt-Out API Key Sync (ON by Default):</strong> When Google Drive Cloud Sync is connected, syncing your personal Gemini API key and Discogs token across your own devices is <strong>enabled by default</strong> in a separate private <code>ss_v2_secrets_*.json</code> file inside your <code>appDataFolder</code>. You can turn this <strong>OFF</strong> anytime under <strong>Settings → 1. Google Drive Cloud Sync</strong> (recommended on shared or public computers).</li>
+      <li><strong>Dedicated Music Library Sync File:</strong> Imported music library sources and playlist toggle states are synced in a separate private <code>ss_v2_library_*.json</code> file inside your <code>appDataFolder</code> so your libraries converge cleanly across devices.</li>
       <li><strong>Google API Services User Data Policy:</strong> Soft Spot's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener">Google API Services User Data Policy ↗</a>, including the <strong>Limited Use</strong> requirements. Soft Spot does not sell Google user data, does not use Google user data for advertising, and never transfers Google Drive data to any Soft Spot server (none exists).</li>
     </ul>
   </div>
@@ -72,10 +73,9 @@
     <h2>3. Third-Party APIs You Connect Directly</h2>
     <p>Because Soft Spot runs entirely in your browser, all external API requests travel directly from your device to the services you configure:</p>
     <ul>
-      <li><strong>Google Gemini API:</strong> Receives photos and metadata prompts you scan/grade/expand using your own Gemini API key.</li>
+      <li><strong>Google Gemini API:</strong> Receives photos and metadata prompts you scan/grade/draft/expand using your own Gemini API key.</li>
       <li><strong>Discogs API:</strong> Receives search queries, catalog lookups, and collection updates you trigger using your own Personal Access Token.</li>
-      <li><strong>Spotify Web API (Optional):</strong> Contacted <strong>only</strong> when you explicitly tap Sync Liked Songs, Sync Full Library, or Resume in Settings using your own Spotify Client ID (PKCE OAuth). Normal scanning, inspecting, and audio previews never contact the Spotify API.</li>
-      <li><strong>iTunes Search API &amp; Deezer JSONP:</strong> Used keyless to look up 30-second audio highlight clips and platform links.</li>
+      <li><strong>iTunes Search API &amp; Deezer JSONP:</strong> Used keyless to look up 30-second audio highlight clips and direct track links. Mini-Player "Open In" links to Spotify, Apple Music, Tidal, YouTube Music, Amazon Music, Deezer, SoundCloud, Qobuz, Pandora, Last.fm, and YouTube are keyless search/direct links opened only when you click them.</li>
     </ul>
     <p style="margin-top:8px;">Each third-party service processes requests under its own privacy policy and terms.</p>
   </div>
@@ -83,9 +83,9 @@
   <div class="legal-card">
     <h2>4. Data Retention &amp; Deletion</h2>
     <ol>
-      <li><strong>Delete Local Data:</strong> Clear site storage / IndexedDB for this origin in your browser settings to erase all local Stash items, photos, and tokens immediately.</li>
+      <li><strong>Delete Local Data:</strong> Clear site storage / IndexedDB for this origin in your browser settings to erase all local Stash items, photos, music libraries, and tokens immediately.</li>
       <li><strong>Delete Cloud Sync Data:</strong> Open <a href="https://drive.google.com/drive/settings" target="_blank" rel="noopener">Google Drive Settings → Manage Apps ↗</a>, locate Soft Spot, and choose <strong>Delete hidden app data</strong>, or revoke access at <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener">Google Account Permissions ↗</a>.</li>
-      <li><strong>Revoke API Credentials:</strong> You may revoke or delete your Gemini API key, Discogs token, or Spotify app credentials directly in each provider's dashboard at any time.</li>
+      <li><strong>Revoke API Credentials:</strong> You may revoke or delete your Gemini API key or Discogs token directly in each provider's dashboard at any time.</li>
     </ol>
   </div>
 
@@ -97,7 +97,7 @@
   </div>
 
   <div class="legal-footer">
-    <span>Soft Spot v2.5.0 · Zero-Backend PWA</span>
+    <span>Soft Spot v2.5.5 · Zero-Backend PWA</span>
     <div class="inline-actions" style="gap:10px;">
       <a href="./terms.html" style="color:var(--accent-text); font-weight:700; text-decoration:none;">Terms of Service</a>
       <a href="./index.html" style="color:var(--text); font-weight:800; text-decoration:none;">← Return to Soft Spot</a>

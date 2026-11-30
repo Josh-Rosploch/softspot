@@ -12,7 +12,7 @@
     const m = {
       name: 'Soft Spot — Media Scanner',
       short_name: 'Soft Spot',
-      start_url: CC.REDIRECT_URI,
+      start_url: CC.APP_URL,
       display: 'standalone',
       background_color: '#0a0a0a',
       theme_color: '#0a0a0a',
@@ -38,14 +38,15 @@
   const STASH_SORT_KEY = 'cratecheck_stash_sort_v1';
   const ONBOARDING_DONE_KEY = 'cratecheck_onboarding_done_v1';
   const THEME_KEY = 'cratecheck_theme_v1';
-  const TASTE_CACHE_VER = 'v250';
+  const TASTE_CACHE_VER = 'v255';
   const RAW_EXT_RX = /\.(arw|dng|cr2|cr3|nef|nrw|orf|raf|rw2|pef|srw|raw)$/i;
   const RAW_MIME_RX = /(raw|x-sony-arw|x-canon-cr2|x-nikon-nef|x-adobe-dng)/i;
 
   let spotifyProfile = null;
-  let spotifyCheckpoint = null;
-  let spotifyCooldownTimer = null;
-  let spotifySyncActive = false;
+  let pendingSvcUpload = { serviceId: 'spotify', mode: 'add' };
+  let obSelectedServiceId = 'spotify';
+  const autoSaveFieldTimers = {};
+  let tasteAutoSaveTimer = null;
   let discogsCollectionIndex = null;
   let stashCache = [];
   let currentView = 'scan';
@@ -378,7 +379,6 @@
     recalibratingStash = false;
     batchAutoCropCancelled = true;
     CC.cancelAI();
-    CC.cancelSpotifySync();
     CC.cancelDiscogsEnrich();
     setStatus('', false);
     toast('Cancelled');
@@ -3592,22 +3592,30 @@ Return ONLY valid JSON:
     if (!menu.classList.contains('hidden')) { closeOpenInMenu(); return; }
     if (!activePlatforms) { toast('Still checking platform links...'); return; }
 
+    const platformDefs = [
+      { cfgKey: 'showSpotify', key: 'spotify', icon: '🟢' },
+      { cfgKey: 'showApple', key: 'apple', icon: '🍎' },
+      { cfgKey: 'showTidal', key: 'tidal', icon: '◼' },
+      { cfgKey: 'showYoutubeMusic', key: 'youtubeMusic', icon: '🔴' },
+      { cfgKey: 'showAmazonMusic', key: 'amazonMusic', icon: '🔷' },
+      { cfgKey: 'showDeezer', key: 'deezer', icon: '💜' },
+      { cfgKey: 'showSoundCloud', key: 'soundCloud', icon: '🟠' },
+      { cfgKey: 'showQobuz', key: 'qobuz', icon: '💿' },
+      { cfgKey: 'showPandora', key: 'pandora', icon: '🔵' },
+      { cfgKey: 'showLastFm', key: 'lastFm', icon: '📻' },
+      { cfgKey: 'showYoutube', key: 'youtube', icon: '▶️' }
+    ];
+
     const rows = [];
-    if (cfg.showSpotify && activePlatforms.spotify) {
-      rows.push(`<a class="open-in-link" target="_blank" rel="noopener" onclick="closeOpenInMenu()" href="${esc(activePlatforms.spotify.url)}"><span>🟢 ${esc(activePlatforms.spotify.label)}</span><span>↗</span></a>`);
-    }
-    if (cfg.showApple && activePlatforms.apple) {
-      rows.push(`<a class="open-in-link" target="_blank" rel="noopener" onclick="closeOpenInMenu()" href="${esc(activePlatforms.apple.url)}"><span>🍎 ${esc(activePlatforms.apple.label)}</span><span>↗</span></a>`);
-    }
-    if (cfg.showDeezer && activePlatforms.deezer) {
-      rows.push(`<a class="open-in-link" target="_blank" rel="noopener" onclick="closeOpenInMenu()" href="${esc(activePlatforms.deezer.url)}"><span>💜 ${esc(activePlatforms.deezer.label)}</span><span>↗</span></a>`);
-    }
-    if (cfg.showYoutube && activePlatforms.youtube) {
-      rows.push(`<a class="open-in-link" target="_blank" rel="noopener" onclick="closeOpenInMenu()" href="${esc(activePlatforms.youtube.url)}"><span>🔴 ${esc(activePlatforms.youtube.label)}</span><span>↗</span></a>`);
+    for (const def of platformDefs) {
+      if (cfg[def.cfgKey] && activePlatforms[def.key]?.url) {
+        const p = activePlatforms[def.key];
+        rows.push(`<a class="open-in-link" target="_blank" rel="noopener" onclick="closeOpenInMenu()" href="${esc(p.url)}"><span>${def.icon} ${esc(p.label)}</span><span>↗</span></a>`);
+      }
     }
 
     menu.innerHTML = `<div class="open-in-header">Open Track In</div>` +
-      (rows.length ? rows.join('') : `<div style="padding:8px; font-size:0.8rem; color:var(--muted);">Enable platforms in Settings → Music Services.</div>`);
+      (rows.length ? rows.join('') : `<div style="padding:8px; font-size:0.8rem; color:var(--muted);">Enable platforms in Settings → Music Library &amp; Taste.</div>`);
     menu.classList.remove('hidden');
     btn.classList.add('open');
   };
@@ -6083,12 +6091,12 @@ Return ONLY valid JSON:
 
   function buildSpotifyHowYouKnowHtml(item, localMatch, includeSetupHint = false) {
     const wrap = (bodyHtml) => `<div class="spotify-know-card"><div class="spotify-know-title">💚 HOW YOU KNOW THEM</div><div class="spotify-know-body">${bodyHtml}</div></div>`;
-    if (!spotifyProfile) {
+    if (!spotifyProfile || !(spotifyProfile.totalArtists > 0)) {
       const hasDna = Boolean(document.getElementById('cfgTasteDna')?.value?.trim());
       if (includeSetupHint && !hasDna) {
-        return wrap('Connect Spotify or add a Taste Profile in Settings to see how this release connects to your library.');
+        return wrap('Import a music library (.zip/.csv) or add a Taste Profile in Settings to see how this release connects to your library.');
       }
-      return wrap('Not synced with Spotify yet — score is based on your Taste Profile, genre, and era.');
+      return wrap('No active music library enabled — score is based on your Taste Profile, genre, and era.');
     }
 
     const lm = localMatch || {};
@@ -6096,7 +6104,7 @@ Return ONLY valid JSON:
     const albumHits = Array.isArray(lm.albumTrackHits) ? lm.albumTrackHits : [];
 
     if (!artistMatches.length && !albumHits.length) {
-      return wrap('Not in your Spotify library yet — score is based on genre and era match.');
+      return wrap('Not in your enabled music libraries yet — score is based on genre, era &amp; sonic fingerprint match.');
     }
 
     const q = (s) => `&ldquo;${esc(s)}&rdquo;`;
@@ -6405,10 +6413,19 @@ Return ONLY valid JSON:
         if (rec && !seenArt.has(key)) {
           seenArt.add(key);
           const displayName = rec.name || part.trim();
-          const trCount = Array.isArray(rec.tracks) ? rec.tracks.length : (rec.count || 0);
+          const trCount = Array.isArray(rec.tracks) ? rec.tracks.length : (rec.uniqueTrackCount || rec.count || 0);
+          const depthTier = rec.depthTier || (
+            trCount >= 10
+              ? `Core Favorite: ${trCount} songs`
+              : trCount >= 3
+                ? `Familiar: ${trCount} songs`
+                : trCount >= 1
+                  ? `${trCount === 1 ? '1-off' : '2-song'} discovery`
+                  : (rec.isFollowed ? 'Followed Artist' : 'Saved Album')
+          );
           const pls = Array.isArray(rec.playlists) && rec.playlists.length ? rec.playlists.slice(0, 6) : [];
           const plsTag = pls.length ? ` [in: ${pls.slice(0, 3).join(', ')}]` : '';
-          matchedArtists.push(`${displayName} (${trCount} songs${plsTag})`);
+          matchedArtists.push(`${displayName} (${depthTier}${plsTag})`);
 
           const likedArr = Array.isArray(rec.likedTracks) ? rec.likedTracks : [];
           const topArr = Array.isArray(rec.topTracks) ? rec.topTracks : [];
@@ -6422,6 +6439,7 @@ Return ONLY valid JSON:
 
           artistMatches.push({
             name: displayName,
+            depthTier,
             isFollowed: Boolean(rec.isFollowed),
             isTopArtist: Boolean(rec.isTopArtist),
             likedSongs,
@@ -6440,14 +6458,14 @@ Return ONLY valid JSON:
             const albCnt = albArr.length;
             const isCore = Boolean(rec.isTopArtist || rec.isFollowed || likedCnt > 0 || topCnt > 0 || albCnt > 0);
             if (isCore) {
-              const tags = [];
-              if (rec.isTopArtist) tags.push('Top Artist');
-              if (rec.isFollowed) tags.push('Followed');
+              const tags = [depthTier];
+              if (rec.isTopArtist && !depthTier.startsWith('Core')) tags.push('Top Artist');
+              if (rec.isFollowed && depthTier !== 'Followed Artist') tags.push('Followed');
               if (likedCnt > 0) tags.push(`${likedCnt} liked`);
               if (albCnt > 0) tags.push(`${albCnt} saved-album`);
-              likedArtistDetails.push(`${displayName} (${tags.join(', ') || `${trCount} tracks`})`);
+              likedArtistDetails.push(`${displayName} (${tags.join(', ')})`);
             } else {
-              playlistOnlyArtistDetails.push(`${displayName} (0 liked; playlists: ${pls.slice(0, 3).join(', ') || 'playlist only'})`);
+              playlistOnlyArtistDetails.push(`${displayName} (${depthTier}; 0 liked; playlists: ${pls.slice(0, 3).join(', ') || 'playlist only'})`);
             }
           }
         }
@@ -6811,12 +6829,16 @@ Return ONLY valid JSON:
   function buildTasteEvaluationPrompt(itemsOrSingle, opts = {}) {
     const isBatch = Array.isArray(itemsOrSingle);
     const dna = String(spotifyProfile?.tasteDna || '').trim() || 'No written Taste Profile yet.';
+    const fpObj = spotifyProfile?.tasteFingerprint || (spotifyProfile?.importedSources?.length ? CC.computeLibraryTasteFingerprint(spotifyProfile) : null);
+    const compactFp = CC.formatTasteFingerprintForPrompt(fpObj, true);
+    const fpBlock = compactFp ? `\nLibrary Statistical Fingerprint (Enabled Services):\n${compactFp}\n` : '';
     const hardRules = `HARD RULES:
 0. PRIORITY #1 — ON-RELEASE LIKED SONGS: If 1 or more of the user's exact/remaster Liked Songs (or Top Tracks) is literally on this physical release's tracklist, treat that as the #1 highest-priority KEEP signal (strong 9–10 KEEP when it aligns with their taste/favorite artists, or solid 7–8+ KEEP even on compilations) and explicitly name the matched on-release Liked Song(s) in "summary"! (Note: alt-version matches like live/acoustic/remix are a helpful positive signal, slightly softer than exact studio matches.)
-1. PROVENANCE WEIGHTING (LIKED SONGS > SAVED ALBUMS > PLAYLIST-ONLY):
-   - Liked Songs, Top Tracks, Top Artists, and Saved Albums are STRONG personal favorites — boost the score and NEVER dismiss them as outside the user's taste!
-   - Playlist-Only matches (0 Liked Songs / 0 Top / 0 Saved Albums) indicate CASUAL familiarity, NOT a core obsession. State this honestly in "summary" and judge the album fairly against the Taste Profile instead of inflating it to an automatic 9–10.
-2. NICHE POCKETS & GUILTY PLEASURES EQUAL WEIGHT: Treat ANY secondary genre, guilty pleasure, soundtrack, or niche pocket mentioned anywhere in the user's Taste Profile with EQUAL first-class weight to their main genres so smaller favorite pockets are NEVER averaged out.
+1. PROVENANCE & DEPTH WEIGHTING (LIKED SONGS & CORE FAVORITES > FAMILIAR / SAVED ALBUMS > 1-OFF / PLAYLIST-ONLY):
+   - Liked Songs, Core Favorites (>=10 songs), Saved Albums, and Followed Artists are STRONG personal favorites — boost the score and NEVER dismiss them as outside the user's taste!
+   - 1-off discoveries & Playlist-Only matches (0 Liked Songs / 0 Saved Albums) indicate CASUAL familiarity, NOT a core obsession. State this honestly in "summary" and judge the album fairly against the Taste Profile & Sonic/Genre/Era Fingerprint instead of inflating it to an automatic 9–10.
+   - For UNFAMILIAR artists, use the Library Statistical Fingerprint (genres, niche pockets, era curve, popularity lean, sonic energy/mood/tempo) so artists matching the user's exact sonic/genre/era sweet spot score accurately!
+2. NICHE POCKETS & GUILTY PLEASURES EQUAL WEIGHT: Treat ANY secondary genre, guilty pleasure, soundtrack, or niche pocket mentioned anywhere in the user's Taste Profile or Niche Genre Pockets with EQUAL first-class weight to their main genres so smaller favorite pockets are NEVER averaged out.
 3. LIVE-ALBUM ACCURACY: Whenever "is_live_album" is true, NEVER refer to tracks on this live album as "studio cuts" or "studio recordings" — describe them accurately as live performances.
 Verdict rules: "KEEP" if score >= 7, "LISTEN" if 5-6, "SELL / SKIP" if <= 4.`;
 
@@ -6837,11 +6859,11 @@ Verdict rules: "KEEP" if score >= 7, "LISTEN" if 5-6, "SELL / SKIP" if <= 4.`;
         playlist_only_artists: lm.hasProvenance ? lm.playlistOnlyArtistDetails : [],
         playlist_only_tracks: lm.hasProvenance ? lm.playlistOnlyTrackMatches : []
       }));
-      return `Batch-recalibrate personal taste scores for these ${payload.length} saved music releases based on the user's Taste Profile and exact local music library matches. Speak directly to "you".
+      return `Batch-recalibrate personal taste scores for these ${payload.length} saved music releases based on the user's Taste Profile, statistical library fingerprint, and exact local music library matches. Speak directly to "you".
 
 User's Taste Profile:
 ${dna}
-
+${fpBlock}
 ${hardRules}
 4. Evaluate BOTH the specific album/release (era, genre, studio vs live album vs compilation) AND the artist.
 5. For each release, provide brief musical/pop-culture context ("context_note", 1 short sentence or ""), the best preview track ("litmus_track" & "litmus_artist"), and up to 4 standout/recognizable songs in "notable_songs" (or [] if none).
@@ -6877,8 +6899,8 @@ Return ONLY valid JSON:
     const spEvidenceBlock = sm.hasProvenance
       ? `- PRIORITY #1 EXACT/REMASTER LIKED / TOP SONGS ON THIS RELEASE: ${onReleaseLiked.join(', ') || 'None'}
 - ALT-VERSION LIKED / TOP SONGS ON THIS RELEASE: ${onReleaseAlt.join(', ') || 'None'}
-- HIGH-WEIGHT Liked / Top / Saved-Album Artists: ${(sm.likedArtistDetails || []).join('; ') || 'None'}
-- HIGH-WEIGHT Liked / Top / Saved-Album Songs: ${(sm.likedTrackMatches || []).join(', ') || 'None'}
+- HIGH-WEIGHT Liked / Core / Saved-Album Artists: ${(sm.likedArtistDetails || []).join('; ') || 'None'}
+- HIGH-WEIGHT Liked / Saved-Album Songs: ${(sm.likedTrackMatches || []).join(', ') || 'None'}
 - CASUAL Playlist-Only Artists (0 Liked Songs): ${(sm.playlistOnlyArtistDetails || []).join('; ') || 'None'}
 - CASUAL Playlist-Only Songs (0 Liked Songs): ${(sm.playlistOnlyTrackMatches || []).join(', ') || 'None'}`
       : `- Matching Artists in Library: ${sm.details || 'None'}
@@ -6888,12 +6910,12 @@ Return ONLY valid JSON:
 
 Release: "${item.artist} - ${item.title}" (${item.year || '?'}, ${item.format}, is_live_album: ${isLiveAlbum}, Genres: ${(item.genres || []).join(', ') || 'unknown'}).
 Full Tracklist: ${tracksStr || 'Unknown'}.
-Exact Local Matches Across ALL ${spotifyProfile?.totalTracks || 0} Library Tracks / ${spotifyProfile?.totalArtists || 0} Artists:
+Exact Local Matches Across ALL ${spotifyProfile?.totalTracks || 0} Enabled Library Tracks / ${spotifyProfile?.totalArtists || 0} Artists:
 ${spEvidenceBlock}
 
 User's Taste Profile:
 ${dna}
-
+${fpBlock}
 ${hardRules}
 
 Return ONLY valid JSON:
@@ -7024,75 +7046,172 @@ Include up to 6 genuinely recognizable songs in notable_songs (or empty array if
     }
   }
 
-  // ==================== MUSIC LIBRARY -> TASTE PROFILE AUTO-DRAFTER & AI EXPANDER ====================
+  // ==================== MUSIC LIBRARY -> TASTE PROFILE AUTO-DRAFTER, ANTI-DOUBLE-EXPAND & AUTO-SAVE ====================
+  function updateTasteExpandButtons() {
+    const origin = spotifyProfile?.tasteProfileOrigin || 'manual';
+    const hasSeed = Boolean(String(spotifyProfile?.tasteManualSeed || '').trim());
+    const pairs = [
+      { expId: 'btnExpandTaste', rawId: 'btnEditRawTaste' },
+      { expId: 'obBtnExpandTaste', rawId: 'obBtnEditRawTaste' }
+    ];
+    for (const { expId, rawId } of pairs) {
+      const expBtn = document.getElementById(expId);
+      const rawBtn = document.getElementById(rawId);
+      if (expBtn) {
+        if (origin === 'ai_expanded') {
+          expBtn.disabled = true;
+          expBtn.textContent = '✅ AI-Expanded Profile';
+        } else if (origin === 'ai_drafted') {
+          expBtn.disabled = true;
+          expBtn.textContent = '✅ Auto-Drafted from Library';
+        } else {
+          expBtn.disabled = Boolean(rebuildWorkflowActive);
+          expBtn.textContent = '✨ Expand with AI';
+        }
+      }
+      if (rawBtn) {
+        rawBtn.classList.toggle('hidden', !(origin === 'ai_expanded' && hasSeed));
+      }
+    }
+  }
+
+  function setAutoSaveIndicator(elId, text, isSaving = false) {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle('is-saving', Boolean(isSaving));
+  }
+
+  window.onTasteDnaInput = (source = 'settings') => {
+    const srcId = source === 'onboarding' ? 'obTasteDna' : 'cfgTasteDna';
+    const otherId = source === 'onboarding' ? 'cfgTasteDna' : 'obTasteDna';
+    const val = (document.getElementById(srcId)?.value || '');
+    const trimmed = val.trim();
+    const otherEl = document.getElementById(otherId);
+    if (otherEl && otherEl.value !== val) otherEl.value = val;
+
+    if (spotifyProfile && spotifyProfile.tasteProfileOrigin && spotifyProfile.tasteProfileOrigin !== 'manual') {
+      const savedAiText = String(spotifyProfile.tasteDna || '').trim();
+      if (!trimmed || (trimmed.length < 350 && trimmed !== savedAiText)) {
+        spotifyProfile.tasteProfileOrigin = 'manual';
+        updateTasteExpandButtons();
+      }
+    }
+
+    if (source === 'settings') {
+      setAutoSaveIndicator('tasteSaveState', 'Saving...', true);
+      clearTimeout(tasteAutoSaveTimer);
+      tasteAutoSaveTimer = setTimeout(() => {
+        flushTasteDnaAutoSave();
+      }, 650);
+    }
+  };
+
+  window.flushTasteDnaAutoSave = async () => {
+    clearTimeout(tasteAutoSaveTimer);
+    const val = (document.getElementById('cfgTasteDna')?.value || '').trim();
+    const prev = String(spotifyProfile?.tasteDna || '').trim();
+    if (val === prev && spotifyProfile) {
+      setAutoSaveIndicator('tasteSaveState', val ? '✓ Auto-saved' : '');
+      return;
+    }
+    await saveTasteDnaManual(true);
+    setAutoSaveIndicator('tasteSaveState', val ? '✓ Auto-saved' : '');
+  };
+
+  window.restoreRawTasteNotes = async (source = 'settings') => {
+    if (!spotifyProfile?.tasteManualSeed) return;
+    const rawSeed = spotifyProfile.tasteManualSeed;
+    const cfgDna = document.getElementById('cfgTasteDna');
+    const obDna = document.getElementById('obTasteDna');
+    if (cfgDna) cfgDna.value = rawSeed;
+    if (obDna) obDna.value = rawSeed;
+    spotifyProfile.tasteProfileOrigin = 'manual';
+    spotifyProfile.tasteDna = rawSeed;
+    await saveTasteDnaManual(true);
+    updateTasteExpandButtons();
+    setAutoSaveIndicator('tasteSaveState', '✓ Auto-saved');
+    const stEl = source === 'onboarding' ? document.getElementById('obManualStatus') : null;
+    if (stEl) { stEl.style.color = 'var(--muted)'; stEl.textContent = 'Restored your raw notes — edit and re-expand anytime.'; }
+    toast('↩️ Restored raw notes — ready to edit or re-expand');
+  };
+
   window.analyzeFullSpotifyDNA = async (opts = {}) => {
     const { suppressAutoSync = false } = (opts && typeof opts === 'object') ? opts : {};
     if (!CC.isAiReady()) { toast('Add your Gemini API Key in Settings first'); guideUserToSetting('gemini'); return false; }
-    if (!spotifyProfile || !spotifyProfile.totalArtists) { toast('Sync Spotify or import a music CSV first'); return false; }
+    if (spotifyProfile) {
+      spotifyProfile = CC.rebuildMusicLibraryIndex(spotifyProfile);
+    }
+    if (!spotifyProfile || !(spotifyProfile.totalArtists > 0)) {
+      toast('Import & enable at least one music library (.zip or .csv) first');
+      return false;
+    }
 
     const btn = document.getElementById('btnAnalyzeDna');
     if (btn) btn.disabled = true;
 
     try {
-      const artistsList = Object.values(spotifyProfile.allArtists || {}).sort((a, b) => (b.count || 0) - (a.count || 0));
-      const playlistsText = (spotifyProfile.playlistSummaries || []).map(p => `${p.name} (${p.count})`).join(', ') || 'None';
-      const decadesText = Object.entries(spotifyProfile.decades || {}).sort((a, b) => b[1] - a[1]).map(([d, c]) => `${d}: ${c}`).join(', ') || 'N/A';
+      const fp = spotifyProfile.tasteFingerprint || CC.computeLibraryTasteFingerprint(spotifyProfile);
+      const fpText = CC.formatTasteFingerprintForPrompt(fp, false) || 'No extended audio metadata available.';
+      const artistsList = Object.values(spotifyProfile.allArtists || {})
+        .sort((a, b) => (b.uniqueTrackCount || b.count || 0) - (a.uniqueTrackCount || a.count || 0));
 
-      const lines = artistsList.map(a => {
-        const tracks = Array.isArray(a.tracks) && a.tracks.length ? `: ${a.tracks.join(' | ')}` : '';
-        return `${a.name} (${a.count || 1})${tracks}`;
+      const playlistsText = (spotifyProfile.playlistSummaries || [])
+        .slice(0, 45)
+        .map(p => `${p.name} [${p.serviceName || p.serviceId}] (${p.count})`)
+        .join(', ') || 'None';
+
+      // Token-efficient, data-backed artist summary: top 120 core/regular artists + representative niche/discovery sample
+      const coreAndRegular = artistsList.slice(0, 120).map(a => {
+        const sampleTr = Array.isArray(a.tracks) && a.tracks.length ? `: ${a.tracks.slice(0, 5).join(' | ')}` : '';
+        const gTag = Array.isArray(a.genres) && a.genres.length ? ` {${a.genres.slice(0, 3).join(', ')}}` : '';
+        return `${a.name} [${a.depthTier || `${a.uniqueTrackCount || 1} songs`}]${gTag}${sampleTr}`;
+      });
+      const longTailSample = artistsList.slice(120, 260).map(a => {
+        const gTag = Array.isArray(a.genres) && a.genres.length ? ` (${a.genres[0]})` : '';
+        return `${a.name}${gTag}`;
       });
 
-      const hasPerArtistTracks = artistsList.some(a => Array.isArray(a.tracks) && a.tracks.length);
-      if (!hasPerArtistTracks && Array.isArray(spotifyProfile.trackTitles) && spotifyProfile.trackTitles.length) {
-        lines.push('\nALL TRACK TITLES:\n' + spotifyProfile.trackTitles.join(' | '));
-      }
+      setStatus(`🧠 Drafting Taste Profile from ${spotifyProfile.enabledServiceCount || 1} service(s) · ${spotifyProfile.totalTracks.toLocaleString()} tracks...`, true, { cancellable: true });
 
-      const fullDump = lines.join('\n');
-      const MAX_CHUNK_CHARS = 360000;
-      const chunks = [];
-      for (let i = 0; i < fullDump.length; i += MAX_CHUNK_CHARS) {
-        chunks.push(fullDump.slice(i, i + MAX_CHUNK_CHARS));
-      }
+      const prompt = `You are a sharp musicologist building a permanent, hyper-accurate "Taste Profile" for a physical media collector from their enabled music libraries & statistical Exportify taste fingerprint.
 
-      let finalDna = '';
-      if (chunks.length === 1) {
-        setStatus(`🧠 Drafting Taste Profile from ${spotifyProfile.totalArtists} artists & ${spotifyProfile.totalTracks} tracks...`, true, { cancellable: true });
-        const prompt = `You are a musicologist building a permanent, hyper-accurate "Taste Profile" for a physical media collector from 100% of their music library (EVERY artist, EVERY song, and EVERY playlist — nothing skipped).
+LIBRARY OVERVIEW: ${spotifyProfile.enabledServiceCount || 1} enabled service(s) · ${spotifyProfile.totalArtists.toLocaleString()} unique artists · ${spotifyProfile.totalTracks.toLocaleString()} unique tracks · ${spotifyProfile.totalPlaylists || 0} enabled playlists/buckets.
 
-LIBRARY STATS: ${spotifyProfile.totalArtists} unique artists · ${spotifyProfile.totalTracks} tracks · ${spotifyProfile.totalPlaylists || 0} playlists.
-DECADES: ${decadesText}
-ALL PLAYLISTS: ${playlistsText}
+STATISTICAL TASTE FINGERPRINT:
+${fpText}
 
-COMPLETE ARTIST & TRACK LIBRARY:
-${chunks[0]}
+ENABLED PLAYLISTS & BUCKETS:
+${playlistsText}
 
-Write a dense, super-specific ~450-word Taste Profile dossier with these exact sections (plain text, no markdown bloat):
-1. CORE OBSESSIONS: Primary genres, sub-genres, bands, and exact sonic traits (guitar tone, synths, vocals, rhythm).
-2. SECONDARY & NICHE POCKETS: Smaller but real pockets & guilty pleasures across the full library (e.g. Italo Disco, Euro-dance, synthwave, movie/game soundtracks, funk, comedy/novelty, specific deep-cut eras) so we NEVER underrate a release that fits a smaller playlist or 1-song artist.
-3. ERA & PRODUCTION SWEET SPOTS: Favorite decades and production aesthetics.
-4. CLEAR BLIND SPOTS / LIKELY SKIPS: Genres/styles noticeably absent or rare in the library (NEVER list anything present in their library as a blind spot).`;
+TOP ARTISTS (WITH DEPTH TIERS & SAMPLE TRACKS):
+${coreAndRegular.join('\n')}
+${longTailSample.length ? `\nLONG-TAIL / DISCOVERY ARTISTS SAMPLE:\n${longTailSample.join(', ')}` : ''}
 
-        finalDna = await CC.callAI([{ text: prompt }], 'MEDIUM', { expectJSON: false, retryLabel: 'Taste Profile Draft' });
-      } else {
-        const partials = [];
-        for (let i = 0; i < chunks.length; i++) {
-          setStatus(`🧠 Analyzing library chunk ${i + 1}/${chunks.length}...`, true, { cancellable: true });
-          const p = `Analyze chunk ${i + 1} of ${chunks.length} of a user's complete music library. List EVERY distinct genre, sub-genre, era, sonic trait, and notable artist pocket present in this chunk (250 words max).\n\n${chunks[i]}`;
-          partials.push(await CC.callAI([{ text: p }], 'MEDIUM', { expectJSON: false, retryLabel: `Taste Draft (${i + 1}/${chunks.length})` }));
-          if (i < chunks.length - 1) await CC.sleep(4000);
-        }
-        setStatus(`🧠 Merging ${partials.length} chunks into master Taste Profile...`, true, { cancellable: true });
-        const mergeP = `Merge these ${partials.length} library chunk analyses + playlists (${playlistsText}) + decades (${decadesText}) into one cohesive ~450-word Taste Profile dossier covering: 1. CORE OBSESSIONS, 2. SECONDARY & NICHE POCKETS (guilty pleasures & smaller scenes), 3. ERA & PRODUCTION SWEET SPOTS, 4. CLEAR BLIND SPOTS / LIKELY SKIPS.\n\n${partials.join('\n\n---\n\n')}`;
-        finalDna = await CC.callAI([{ text: mergeP }], 'MEDIUM', { expectJSON: false, retryLabel: 'Taste Draft Merge' });
-      }
+Write a dense, super-specific ~400-word Taste Profile dossier with these exact 4 numbered sections (plain text, no markdown asterisks or bold formatting):
+1. CORE OBSESSIONS: Primary genres, sub-genres, Core Favorite artists, and exact sonic traits (incorporating energy, mood/valence, danceability, tempo, acousticness/instrumentalness, and key bias when present).
+2. SECONDARY & NICHE POCKETS: Distinct niche/long-tail genres, guilty pleasures, soundtracks, and smaller playlist pockets so we NEVER underrate a release that fits an obscure corner of their taste.
+3. ERA, POPULARITY & PRODUCTION SWEET SPOTS: Favorite decades/peak years, underground vs. mainstream lean, and production aesthetics.
+4. CLEAR BLIND SPOTS / LIKELY SKIPS: Genres/styles noticeably absent or rare in the library (NEVER list anything present in their library or niche genres as a blind spot).`;
+
+      const finalDna = (await CC.callAI([{ text: prompt }], 'MEDIUM', { expectJSON: false, retryLabel: 'Taste Profile Draft' })).trim();
+      if (!finalDna) throw new Error('Empty Taste Profile response from Gemini');
 
       spotifyProfile.tasteDna = finalDna;
+      spotifyProfile.tasteProfileOrigin = 'ai_drafted';
+      spotifyProfile.tasteManualSeed = '';
       spotifyProfile.softSpots = '';
       spotifyProfile.dnaUpdatedAt = Date.now();
       await CC.commitLocalMutation({
         metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
-        extraOps: [{ type: 'taste_profile', tasteDna: finalDna, softSpots: '', dnaUpdatedAt: spotifyProfile.dnaUpdatedAt }],
+        extraOps: [{
+          type: 'taste_profile',
+          tasteDna: finalDna,
+          tasteProfileOrigin: 'ai_drafted',
+          tasteManualSeed: '',
+          softSpots: '',
+          dnaUpdatedAt: spotifyProfile.dnaUpdatedAt
+        }],
         queueOutbox: true
       });
       tasteCache.clear();
@@ -7100,19 +7219,19 @@ Write a dense, super-specific ~450-word Taste Profile dossier with these exact s
       if (cfgDna) cfgDna.value = finalDna;
       const obDna = document.getElementById('obTasteDna');
       if (obDna) obDna.value = finalDna;
+      setAutoSaveIndicator('tasteSaveState', '✓ Auto-saved');
       updateSpotifyUI();
-      updateSettingsDirtyButtons();
       setStatus('', false);
       updateCloudUI();
       if (!suppressAutoSync) scheduleGoogleAutoSync();
-      toast(`🧠 Taste Profile drafted from ${spotifyProfile.totalArtists} artists & ${spotifyProfile.totalTracks} tracks!`, 4200);
+      toast(`🧠 Taste Profile drafted from ${spotifyProfile.totalArtists.toLocaleString()} artists & ${spotifyProfile.totalTracks.toLocaleString()} tracks!`, 4200);
       return true;
     } catch (err) {
       setStatus('', false);
       if (err.name !== 'AbortError') toast('Taste Profile error: ' + err.message, 4500);
       return false;
     } finally {
-      if (btn && !rebuildWorkflowActive) btn.disabled = false;
+      updateSpotifyUI();
     }
   };
 
@@ -7121,6 +7240,14 @@ Write a dense, super-specific ~450-word Taste Profile dossier with these exact s
     const btnId = isOnboarding ? 'obBtnExpandTaste' : 'btnExpandTaste';
     const srcEl = document.getElementById(isOnboarding ? 'obTasteDna' : 'cfgTasteDna');
     const stEl = isOnboarding ? document.getElementById('obManualStatus') : null;
+
+    // Anti-double-expand guard
+    const curOrigin = spotifyProfile?.tasteProfileOrigin || 'manual';
+    if (curOrigin === 'ai_expanded' || curOrigin === 'ai_drafted') {
+      toast('Profile is already AI-generated — tap Edit Raw Notes or enter fresh short notes first.', 3600);
+      updateTasteExpandButtons();
+      return false;
+    }
 
     return runButtonGuarded(btnId, '⏳ Expanding...', async () => {
       if (!CC.isAiReady()) {
@@ -7151,14 +7278,19 @@ Expand this cleanly into these exact 4 numbered sections while staying 100% fait
         const expanded = (await CC.callAI([{ text: prompt }], null, { expectJSON: false, retryLabel: 'Expand Taste Profile' })).trim();
         if (!expanded) throw new Error('Empty response from Gemini');
 
+        if (!spotifyProfile) spotifyProfile = CC.normalizeMusicLibraryProfile(null);
+        spotifyProfile.tasteManualSeed = rawInput;
+        spotifyProfile.tasteProfileOrigin = 'ai_expanded';
+
         const cfgDna = document.getElementById('cfgTasteDna');
         const obDna = document.getElementById('obTasteDna');
         if (cfgDna) cfgDna.value = expanded;
         if (obDna) obDna.value = expanded;
         await saveTasteDnaManual(true);
+        setAutoSaveIndicator('tasteSaveState', '✓ Auto-saved');
         setStatus('', false);
-        if (stEl) { stEl.style.color = 'var(--green-text)'; stEl.textContent = `✅ Expanded & saved (${expanded.length} chars)! Edit anytime.`; }
-        toast('✨ Taste Profile expanded & saved!', 3200);
+        if (stEl) { stEl.style.color = 'var(--green-text)'; stEl.textContent = `✅ Expanded & auto-saved (${expanded.length} chars)!`; }
+        toast('✨ Taste Profile expanded & auto-saved!', 3200);
         return true;
       } catch (err) {
         setStatus('', false);
@@ -7166,25 +7298,35 @@ Expand this cleanly into these exact 4 numbered sections while staying 100% fait
         if (err.name !== 'AbortError') toast('Expand failed: ' + err.message, 4200);
         return false;
       }
-    });
+    }, () => updateTasteExpandButtons());
   };
 
   window.saveTasteDnaManual = async (silent = false) => {
     if (!spotifyProfile) {
-      spotifyProfile = { syncedAt: 0, userDisplayName: 'Manual Profile', topArtists: [], allArtists: {}, trackPairs: [], trackTitles: [], playlistSummaries: [], decades: {}, importedSources: [], totalTracks: 0, totalArtists: 0, totalPlaylists: 0, tasteDna: '', softSpots: '' };
+      spotifyProfile = CC.normalizeMusicLibraryProfile(null);
     }
     spotifyProfile.tasteDna = (document.getElementById('cfgTasteDna')?.value || '').trim();
     spotifyProfile.softSpots = '';
     spotifyProfile.dnaUpdatedAt = Date.now();
+    if (!spotifyProfile.tasteDna) {
+      spotifyProfile.tasteProfileOrigin = 'manual';
+      spotifyProfile.tasteManualSeed = '';
+    }
     await CC.commitLocalMutation({
       metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
-      extraOps: [{ type: 'taste_profile', tasteDna: spotifyProfile.tasteDna, softSpots: '', dnaUpdatedAt: spotifyProfile.dnaUpdatedAt }],
+      extraOps: [{
+        type: 'taste_profile',
+        tasteDna: spotifyProfile.tasteDna,
+        tasteProfileOrigin: spotifyProfile.tasteProfileOrigin || 'manual',
+        tasteManualSeed: spotifyProfile.tasteManualSeed || '',
+        softSpots: '',
+        dnaUpdatedAt: spotifyProfile.dnaUpdatedAt
+      }],
       queueOutbox: true
     });
     tasteCache.clear();
     updateSpotifyUI();
     updateCloudUI();
-    updateSettingsDirtyButtons();
     scheduleGoogleAutoSync();
     if (!silent) toast('Taste Profile saved!');
   };
@@ -11070,14 +11212,17 @@ Return ONLY valid JSON:
 
     const signedIn = CC.isGoogleSignedIn();
     const hasClient = Boolean(CC.getGoogleClientId());
-    const pending = CC.getPendingCloudChanges();
+    const pendingBatches = CC.getPendingCloudChanges();
     const secretsNeedUpload = Boolean(cfg.googleSyncSecrets && cfg.secretsDirty);
+    const libraryNeedsUpload = Boolean(cfg.libraryDirty);
+    const pendingTotal = pendingBatches + (libraryNeedsUpload ? 1 : 0) + (secretsNeedUpload ? 1 : 0);
     const lastLoadStr = cfg.googleLastLoadAt ? new Date(cfg.googleLastLoadAt).toLocaleString() : 'Never';
     const lastSyncStr = cfg.googleLastSyncAt ? new Date(cfg.googleLastSyncAt).toLocaleString() : 'Never';
     const activeEmail = cfg.googleEmail || cfg.googleBoundEmail || '';
 
     if (secBanner) {
-      const showSecBanner = Boolean(signedIn && hasRemoteCloudSecrets && (!CC.isAiReady() || !cfg.discogsToken));
+      const bothKeysLocal = Boolean(CC.isAiReady() && String(cfg.discogsToken || '').trim());
+      const showSecBanner = Boolean(signedIn && hasRemoteCloudSecrets && !bothKeysLocal);
       secBanner.classList.toggle('hidden', !showSecBanner);
     }
 
@@ -11117,38 +11262,45 @@ Return ONLY valid JSON:
     }
 
     if (customLabel) {
-      if (hPill) { hPill.textContent = customLabel; hPill.className = 'pill warn'; }
-      if (aPill) { aPill.textContent = 'Working'; aPill.className = 'pill warn'; }
+      if (hPill) {
+        hPill.textContent = customLabel;
+        hPill.className = 'pill warn pill-syncing';
+        hPill.title = 'Google Drive Sync in progress...';
+      }
+      if (aPill) { aPill.textContent = 'Syncing'; aPill.className = 'pill warn'; }
       return;
     }
 
     if (signedIn) {
       if (cloudAccountMismatch) {
-        if (hPill) { hPill.textContent = '☁️ Account Check'; hPill.className = 'pill warn'; }
+        if (hPill) { hPill.textContent = '☁️ Account Check'; hPill.className = 'pill warn'; hPill.title = 'Google account mismatch — open Settings #1'; }
         if (aPill) { aPill.textContent = 'Paused'; aPill.className = 'pill warn'; }
         if (sum) sum.textContent = `⚠️ Signed in as ${cfg.googleEmail || 'new account'} · Paused until you reconnect ${cloudAccountMismatch.previousEmail} or import your local profile.`;
       } else if (cloudEmptyAwaitingPublish) {
-        if (hPill) { hPill.textContent = '☁️ Ready to Sync'; hPill.className = 'pill warn'; }
+        if (hPill) { hPill.textContent = `☁️ Pending (${Math.max(1, pendingTotal)})`; hPill.className = 'pill warn'; hPill.title = 'Ready to publish local profile to Google Drive'; }
         if (aPill) { aPill.textContent = 'Empty Cloud'; aPill.className = 'pill warn'; }
-        if (sum) sum.textContent = `✅ Connected as ${activeEmail} · No Soft Spot cloud profile found yet. Tap Sync Now when you're ready to publish your local profile (${stashCache.length} items).`;
+        if (sum) sum.textContent = `✅ Connected as ${activeEmail} · No Soft Spot cloud profile found yet. Tap Force Resync when you're ready to publish your local profile (${stashCache.length} items).`;
       } else {
         if (hPill) {
-          hPill.textContent = pending > 0 ? `☁️ Sync (${pending})` : '☁️ Synced';
-          hPill.className = pending > 0 ? 'pill warn' : 'pill ok';
+          hPill.textContent = pendingTotal > 0 ? `☁️ Pending (${pendingTotal})` : '☁️ Synced';
+          hPill.className = pendingTotal > 0 ? 'pill warn' : 'pill ok';
+          hPill.title = pendingTotal > 0
+            ? `${pendingTotal} queued change(s) awaiting sync · Tap to Force Resync`
+            : `Google Drive Synced · Last synced: ${lastSyncStr} · Tap to Force Resync`;
         }
         if (aPill) {
-          aPill.textContent = pending > 0 ? `${pending} pending` : 'Connected';
-          aPill.className = pending > 0 ? 'pill warn' : 'pill ok';
+          aPill.textContent = pendingTotal > 0 ? `${pendingTotal} pending` : 'Synced';
+          aPill.className = pendingTotal > 0 ? 'pill warn' : 'pill ok';
         }
         if (sum) {
-          sum.textContent = `✅ Connected as ${activeEmail || 'Google'} · Pending: ${pending} · Last load: ${lastLoadStr} · Last sync: ${lastSyncStr}`;
+          sum.textContent = `✅ Connected as ${activeEmail || 'Google'} · Pending: ${pendingTotal} · Last load: ${lastLoadStr} · Last sync: ${lastSyncStr}`;
         }
       }
       if (btnIn) btnIn.classList.add('hidden');
       if (signedInRow) signedInRow.classList.remove('hidden');
       if (btnSync) {
         btnSync.classList.remove('hidden');
-        btnSync.disabled = Boolean(googleSyncInFlight || (pending === 0 && !cloudEmptyAwaitingPublish && !secretsNeedUpload));
+        btnSync.disabled = Boolean(googleSyncInFlight || cloudAccountMismatch);
       }
       if (btnOut) btnOut.classList.remove('hidden');
     } else if (hasClient) {
@@ -11161,21 +11313,21 @@ Return ONLY valid JSON:
       if (btnSync) btnSync.classList.add('hidden');
       if (btnOut) btnOut.classList.add('hidden');
 
-      if (pending > 0) {
-        if (hPill) { hPill.textContent = `☁️ Reconnect (${pending})`; hPill.className = 'pill warn'; }
-        if (aPill) { aPill.textContent = `Reconnect (${pending})`; aPill.className = 'pill warn'; }
-        if (sum) sum.textContent = `Session expired${activeEmail ? ` (${activeEmail})` : ''} · ${pending} local change(s) queued safely offline · Last sync: ${lastSyncStr}. Tap Reconnect Google Drive.`;
+      if (pendingTotal > 0 && wasConnected) {
+        if (hPill) { hPill.textContent = '☁️ Reconnect'; hPill.className = 'pill warn'; hPill.title = `Session expired · ${pendingTotal} local change(s) queued — tap to reconnect`; }
+        if (aPill) { aPill.textContent = `Reconnect (${pendingTotal})`; aPill.className = 'pill warn'; }
+        if (sum) sum.textContent = `Session expired${activeEmail ? ` (${activeEmail})` : ''} · ${pendingTotal} local change(s) queued safely offline · Last sync: ${lastSyncStr}. Tap Reconnect Google Drive.`;
       } else if (wasConnected) {
-        if (hPill) { hPill.textContent = '☁️ Reconnect'; hPill.className = 'pill warn'; }
+        if (hPill) { hPill.textContent = '☁️ Reconnect'; hPill.className = 'pill warn'; hPill.title = 'Google token expired — tap to 1-tap refresh'; }
         if (aPill) { aPill.textContent = 'Reconnect'; aPill.className = 'pill warn'; }
         if (sum) sum.textContent = `Session expired${activeEmail ? ` (${activeEmail})` : ''} · Last load: ${lastLoadStr} · Last sync: ${lastSyncStr}. Tap Reconnect Google Drive to resume.`;
       } else {
-        if (hPill) { hPill.textContent = 'Cloud: Off'; hPill.className = 'pill'; }
+        if (hPill) { hPill.textContent = '☁️ Off'; hPill.className = 'pill'; hPill.title = 'Google Drive Cloud Sync not connected'; }
         if (aPill) { aPill.textContent = 'Connect'; aPill.className = 'pill'; }
         if (sum) sum.textContent = 'Not connected. Tap Connect Google Drive to sign in and immediately load your cloud profile.';
       }
     } else {
-      if (hPill) { hPill.textContent = 'Cloud: Off'; hPill.className = 'pill'; }
+      if (hPill) { hPill.textContent = '☁️ Off'; hPill.className = 'pill'; hPill.title = 'Google Drive Cloud Sync not connected'; }
       if (aPill) { aPill.textContent = 'Off'; aPill.className = 'pill'; }
       if (sum) sum.textContent = 'Not connected. Open Advanced below to set a Google OAuth Client ID.';
       if (btnIn) btnIn.classList.remove('hidden');
@@ -11187,6 +11339,8 @@ Return ONLY valid JSON:
 
   function applySyncedSettingsToUI() {
     applyThemeToDom(cfg.theme || 'dark');
+    const gSyncSecEl = document.getElementById('cfgGoogleSyncSecrets');
+    if (gSyncSecEl) gSyncSecEl.checked = cfg.googleSyncSecrets !== false;
     document.getElementById('cfgGeminiKey').value = cfg.geminiKey || '';
     document.getElementById('cfgGeminiModel').value = cfg.geminiModel || 'gemini-3.5-flash-lite';
     const tierEl = document.getElementById('cfgGeminiTier');
@@ -11204,12 +11358,27 @@ Return ONLY valid JSON:
     document.getElementById('cfgFetchVg').checked = cfg.fetchVgSuggestions !== false;
     document.getElementById('cfgThreshold').value = cfg.threshold ?? 20;
     document.getElementById('cfgVoice').checked = Boolean(cfg.voice);
-    document.getElementById('cfgSpotifyClientId').value = cfg.spotifyClientId || '';
-    document.getElementById('cfgShowSpotify').checked = cfg.showSpotify !== false;
-    document.getElementById('cfgShowApple').checked = cfg.showApple !== false;
-    document.getElementById('cfgShowDeezer').checked = cfg.showDeezer !== false;
-    document.getElementById('cfgShowYoutube').checked = cfg.showYoutube !== false;
-    document.getElementById('cfgTasteDna').value = spotifyProfile?.tasteDna || '';
+    const openInMap = [
+      ['cfgShowSpotify', cfg.showSpotify !== false],
+      ['cfgShowApple', cfg.showApple !== false],
+      ['cfgShowTidal', Boolean(cfg.showTidal)],
+      ['cfgShowYoutubeMusic', Boolean(cfg.showYoutubeMusic)],
+      ['cfgShowAmazonMusic', Boolean(cfg.showAmazonMusic)],
+      ['cfgShowDeezer', cfg.showDeezer !== false],
+      ['cfgShowSoundCloud', Boolean(cfg.showSoundCloud)],
+      ['cfgShowQobuz', Boolean(cfg.showQobuz)],
+      ['cfgShowPandora', Boolean(cfg.showPandora)],
+      ['cfgShowLastFm', Boolean(cfg.showLastFm)],
+      ['cfgShowYoutube', cfg.showYoutube !== false]
+    ];
+    openInMap.forEach(([id, val]) => {
+      const el = document.getElementById(id);
+      if (el) el.checked = val;
+    });
+    const cfgDna = document.getElementById('cfgTasteDna');
+    if (cfgDna) cfgDna.value = spotifyProfile?.tasteDna || '';
+    const obDna = document.getElementById('obTasteDna');
+    if (obDna) obDna.value = spotifyProfile?.tasteDna || '';
     populateFolders();
     updateDiscogsCollectionUI();
     updateSpotifyUI();
@@ -11266,15 +11435,22 @@ Return ONLY valid JSON:
   }
 
   async function refreshAllAfterCloudPull(res) {
-    if (res?.spotifyProfile) spotifyProfile = res.spotifyProfile;
+    if (res?.spotifyProfile) spotifyProfile = CC.normalizeMusicLibraryProfile(res.spotifyProfile);
     else {
       const spRec = await CC.idbGet('meta', 'spotify_profile');
-      if (spRec?.value) spotifyProfile = spRec.value;
+      if (spRec?.value) spotifyProfile = CC.normalizeMusicLibraryProfile(spRec.value);
     }
     if (spotifyProfile && migrateLegacySoftSpots(spotifyProfile)) {
       await CC.commitLocalMutation({
         metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
-        extraOps: [{ type: 'taste_profile', tasteDna: spotifyProfile.tasteDna, softSpots: '', dnaUpdatedAt: spotifyProfile.dnaUpdatedAt }],
+        extraOps: [{
+          type: 'taste_profile',
+          tasteDna: spotifyProfile.tasteDna,
+          tasteProfileOrigin: spotifyProfile.tasteProfileOrigin || 'manual',
+          tasteManualSeed: spotifyProfile.tasteManualSeed || '',
+          softSpots: '',
+          dnaUpdatedAt: spotifyProfile.dnaUpdatedAt
+        }],
         queueOutbox: true
       }).catch(() => {});
     }
@@ -11316,7 +11492,7 @@ Return ONLY valid JSON:
 
   // Single shared pull helper used by BOTH "Connect Google Drive" and "Load from Google Drive" (ZERO Drive writes!)
   async function performSharedGooglePull({ quiet = false } = {}) {
-    return runCloudSerialized('☁️ Loading...', async () => {
+    return runCloudSerialized('☁️ Syncing...', async () => {
       try {
         const res = await CC.pullFromGoogleDrive({ quiet, skipAccountBindOnEmpty: true });
         if (res.status === 'account_mismatch') {
@@ -11367,8 +11543,8 @@ Return ONLY valid JSON:
     });
   }
 
-  // One-tap load of saved API keys from Google Drive (fresh device helper in Settings #1)
-  window.loadRemoteSecretsFromUI = async () => runButtonGuarded('btnLoadCloudSecrets', '⏳ Loading Keys...', async () => {
+  // One-tap load of saved API keys from Google Drive (guarded against spam & immediately hides banner once loaded)
+  window.loadRemoteSecretsFromUI = async (silentToast = false) => runButtonGuarded('btnLoadCloudSecrets', '⏳ Loading Keys...', async () => {
     setStatus('🔑 Loading saved API keys from Google Drive...', true);
     try {
       const res = await CC.loadRemoteSecretsNow();
@@ -11376,18 +11552,23 @@ Return ONLY valid JSON:
       if (res?.ok && res.loadedKeys?.length) {
         const chk = document.getElementById('cfgGoogleSyncSecrets');
         if (chk) chk.checked = true;
+        hasRemoteCloudSecrets = false;
+        const secBanner = document.getElementById('googleRemoteSecretsBanner');
+        if (secBanner) secBanner.classList.add('hidden');
         applySyncedSettingsToUI();
-        updateSettingsDirtyButtons();
         updateCloudUI();
-        toast(`🔑 Loaded ${res.loadedKeys.length} saved credential(s) & enabled Key Sync!`, 4200);
-        return true;
+        if (!silentToast) toast(`🔑 Loaded ${res.loadedKeys.length} saved credential(s) from Drive!`, 4200);
+        return res;
       }
-      toast('No saved API keys found in Drive', 3200);
-      return false;
+      hasRemoteCloudSecrets = false;
+      const secBanner = document.getElementById('googleRemoteSecretsBanner');
+      if (secBanner) secBanner.classList.add('hidden');
+      if (!silentToast) toast('No saved API keys found in Drive', 3200);
+      return res || { ok: false, found: false, loadedKeys: [] };
     } catch (err) {
       setStatus('', false);
-      toast('Could not load saved keys: ' + (err?.message || 'Error'), 4500);
-      return false;
+      if (!silentToast) toast('Could not load saved keys: ' + (err?.message || 'Error'), 4500);
+      return null;
     }
   });
 
@@ -11698,25 +11879,35 @@ Return ONLY valid JSON:
   };
 
   window.updateSettingsDirtyButtons = () => {
-    const gKey = (document.getElementById('cfgGeminiKey')?.value || '').trim();
-    const geminiDirty = gKey !== String(cfg.geminiKey || '');
-    const btnG = document.getElementById('btnSaveGemini');
-    if (btnG) btnG.disabled = !geminiDirty;
+    // Auto-save replaces manual save buttons in v2.5.5; keep expand/raw buttons in sync
+    updateTasteExpandButtons();
+  };
 
-    const dTok = (document.getElementById('cfgDiscogsToken')?.value || '').trim();
-    const discogsDirty = dTok !== String(cfg.discogsToken || '');
-    const btnD = document.getElementById('btnSaveDiscogs');
-    if (btnD) btnD.disabled = !discogsDirty;
+  window.scheduleAutoSaveField = (scope) => {
+    const indId = scope === 'gemini' ? 'geminiSaveState' : (scope === 'discogs' ? 'discogsSaveState' : '');
+    if (indId) setAutoSaveIndicator(indId, 'Saving...', true);
+    clearTimeout(autoSaveFieldTimers[scope]);
+    autoSaveFieldTimers[scope] = setTimeout(() => {
+      flushAutoSaveField(scope);
+    }, 500);
+  };
 
-    const spCid = (document.getElementById('cfgSpotifyClientId')?.value || '').trim();
-    const spCidDirty = spCid !== String(cfg.spotifyClientId || '');
-    const btnSpCid = document.getElementById('btnSaveSpotifyClientId');
-    if (btnSpCid) btnSpCid.disabled = !spCidDirty;
+  window.flushAutoSaveField = (scope) => {
+    clearTimeout(autoSaveFieldTimers[scope]);
+    saveSettings(true, scope);
+    if (scope === 'gemini') {
+      const hasVal = Boolean(String(cfg.geminiKey || '').trim());
+      setAutoSaveIndicator('geminiSaveState', hasVal ? '✓ Auto-saved' : '');
+    } else if (scope === 'discogs') {
+      const hasVal = Boolean(String(cfg.discogsToken || '').trim());
+      setAutoSaveIndicator('discogsSaveState', hasVal ? '✓ Auto-saved' : '');
+    }
+  };
 
-    const tDna = (document.getElementById('cfgTasteDna')?.value || '').trim();
-    const tasteDirty = tDna !== String(spotifyProfile?.tasteDna || '').trim();
-    const btnT = document.getElementById('btnSaveTaste');
-    if (btnT) btnT.disabled = !tasteDirty;
+  window.onToggleGoogleSyncSecrets = (checked) => {
+    cfg.googleSyncSecretsUserSet = true;
+    cfg.googleSyncSecrets = Boolean(checked);
+    saveSettings(true, 'cloud');
   };
 
   function setRebuildLockdown(locked) {
@@ -11742,7 +11933,7 @@ Return ONLY valid JSON:
   }
 
   window.updateRebuildWorkflowBtn = () => {
-    const ids = ['rbStepDrivePre', 'rbStepSpotify', 'rbStepDraftTaste', 'rbStepDiscogs', 'rbStepRecalibrate', 'rbStepDrivePost'];
+    const ids = ['rbStepDraftTaste', 'rbStepDiscogs', 'rbStepRecalibrate', 'rbStepDriveSync'];
     const anyChecked = ids.some(id => Boolean(document.getElementById(id)?.checked));
     const runBtn = document.getElementById('btnRunRebuild');
     const cancelBtn = document.getElementById('btnCancelRebuild');
@@ -11758,7 +11949,6 @@ Return ONLY valid JSON:
     rebuildWorkflowCancelled = true;
     recalibratingStash = false;
     CC.cancelAI();
-    CC.cancelSpotifySync();
     CC.cancelDiscogsEnrich();
     toast('Cancelling maintenance workflow...', 2000);
   };
@@ -11766,15 +11956,12 @@ Return ONLY valid JSON:
   window.runMaintenanceWorkflow = async () => {
     if (rebuildWorkflowActive) return;
     const steps = [];
-    if (document.getElementById('rbStepDrivePre')?.checked) steps.push({ key: 'drive_pre', label: 'Syncing with Google Drive first...' });
-    if (document.getElementById('rbStepSpotify')?.checked) steps.push({ key: 'spotify', label: 'Syncing Spotify Library...' });
-    if (document.getElementById('rbStepDraftTaste')?.checked) steps.push({ key: 'draft_taste', label: 'Auto-Drafting Taste Profile from Spotify...' });
+    if (document.getElementById('rbStepDraftTaste')?.checked) steps.push({ key: 'draft_taste', label: 'Re-Drafting Taste Profile from Enabled Music Library...' });
     if (document.getElementById('rbStepDiscogs')?.checked) steps.push({ key: 'discogs', label: 'Syncing with Discogs...' });
     if (document.getElementById('rbStepRecalibrate')?.checked) steps.push({ key: 'recalibrate', label: 'Recalibrating Taste across Stash...' });
-    if (document.getElementById('rbStepDrivePost')?.checked) steps.push({ key: 'drive_post', label: 'Pushing final updates to Google Drive...' });
+    if (document.getElementById('rbStepDriveSync')?.checked) steps.push({ key: 'drive_sync', label: 'Force Syncing with Google Drive...' });
     if (!steps.length) return;
 
-    const spMode = document.getElementById('rbSpotifyMode')?.value === 'full' ? 'full' : 'liked';
     const recalScope = document.getElementById('rbRecalMode')?.value === 'all' ? 'all' : 'stale';
 
     rebuildWorkflowActive = true;
@@ -11808,9 +11995,8 @@ Return ONLY valid JSON:
 
     const stepResults = [];
     const stepOutcomes = {};
-    const hasDrivePre = steps.some(s => s.key === 'drive_pre');
-    const hasSpotify = steps.some(s => s.key === 'spotify');
     const hasDraftTaste = steps.some(s => s.key === 'draft_taste');
+    const hasMutatingLocalStep = steps.some(s => ['draft_taste', 'discogs', 'recalibrate'].includes(s.key));
     let drivePreCompleted = false;
     const notes = [];
 
@@ -11837,6 +12023,16 @@ Return ONLY valid JSON:
     let stoppedEarly = false;
 
     try {
+      // Automatic safe Google Drive pre-sync when connected before mutating Taste/Discogs/Stash so nothing is overwritten!
+      if (hasMutatingLocalStep && CC.isGoogleSignedIn() && !cloudAccountMismatch) {
+        setProg('Pre-syncing with Google Drive...', 5, 'running');
+        const preRes = await runGoogleSyncFlow({ interactive: false, quiet: true, publishInitialLocal: false });
+        if (abortIfCancelled()) return;
+        if (preRes?.ok && preRes.status !== 'account_mismatch' && preRes.status !== 'partial') {
+          drivePreCompleted = true;
+        }
+      }
+
       for (let i = 0; i < steps.length; i++) {
         if (abortIfCancelled()) return;
         const st = steps[i];
@@ -11845,100 +12041,10 @@ Return ONLY valid JSON:
         let status = 'completed';
         let stepNote = '';
 
-        if (st.key === 'drive_pre') {
-          if (!CC.isGoogleSignedIn() || cloudAccountMismatch) {
+        if (st.key === 'draft_taste') {
+          if (!CC.isAiReady() || !(spotifyProfile?.totalArtists > 0)) {
             status = 'skipped';
-            stepNote = 'Google Drive not connected';
-          } else {
-            const dRes = await runGoogleSyncFlow({ interactive: false, quiet: false, publishInitialLocal: false });
-            if (abortIfCancelled()) return;
-            if (dRes?.awaitingExplicitPublish) {
-              status = 'skipped';
-              stepNote = 'Google Drive empty — publish local profile first';
-            } else if (!dRes || !dRes.ok || dRes.status === 'account_mismatch' || dRes.status === 'partial') {
-              status = 'failed';
-              stepNote = dRes?.status === 'account_mismatch' ? 'Google Drive account mismatch' : 'Google Drive pre-sync failed';
-            } else {
-              drivePreCompleted = true;
-            }
-          }
-        } else if (st.key === 'spotify') {
-          if (!cfg.spotifyClientId) {
-            status = 'skipped';
-            stepNote = 'No Spotify Client ID configured';
-          } else {
-            const remCd = CC.getSpotifyCooldownRemainingSec();
-            if (remCd > 0) {
-              status = 'skipped';
-              stepNote = `Spotify rate limit cooldown (${remCd}s)`;
-              ensureSpotifyCooldownTicker();
-              toast(`⏸️ ${stepNote}`, 4800);
-            } else {
-              let canRunDirect = Boolean(cfg.spotifyAccessToken && Date.now() < Number(cfg.spotifyExpiresAt || 0));
-              if (cfg.spotifyRefreshToken) {
-                const refreshed = await CC.refreshSpotifyToken();
-                if (abortIfCancelled()) return;
-                if (refreshed) canRunDirect = true;
-              }
-              if (abortIfCancelled()) return;
-              if (!canRunDirect) {
-                status = 'failed';
-                stepNote = 'Spotify login expired — reconnect in Settings';
-                toast(`🔑 ${stepNote}`, 4800);
-              } else {
-                const prevDna = spotifyProfile?.tasteDna || document.getElementById('cfgTasteDna')?.value.trim() || '';
-                const useResume = Boolean(hasActiveSpotifyCheckpoint() && spotifyCheckpoint.mode === spMode);
-                if (abortIfCancelled()) return;
-                const spRes = await CC.syncSpotifyResumable({
-                  mode: useResume ? 'resume' : spMode,
-                  resume: useResume,
-                  existingDna: prevDna,
-                  existingSoftSpots: '',
-                  autoCommitProfile: true
-                });
-                if (abortIfCancelled()) return;
-                if (spRes?.completed && spRes.profile) {
-                  spotifyProfile = spRes.profile;
-                  spotifyCheckpoint = null;
-                  tasteCache.clear();
-                  updateSpotifyUI();
-                  status = 'completed';
-                } else if (spRes?.paused) {
-                  if (spRes.reason === 'cancelled' || rebuildWorkflowCancelled) {
-                    rebuildWorkflowCancelled = true;
-                    abortIfCancelled();
-                    return;
-                  }
-                  spotifyCheckpoint = spRes.checkpoint ? CC.normalizeSpotifyCheckpoint(spRes.checkpoint) : await CC.getSpotifyCheckpoint();
-                  if (abortIfCancelled()) return;
-                  updateSpotifyUI();
-                  status = 'failed';
-                  if (spRes.reason === 'auth_expired') {
-                    stepNote = 'Spotify login expired — reconnect in Settings';
-                    toast(`🔑 ${stepNote}`, 5200);
-                  } else if (spRes.reason === 'rate_limit') {
-                    const waitSec = spRes.retryAfterSec || CC.getSpotifyCooldownRemainingSec() || 90;
-                    stepNote = `Spotify rate limit cooldown (${waitSec}s)`;
-                    ensureSpotifyCooldownTicker();
-                    toast(`⏸️ ${stepNote}`, 5200);
-                  } else {
-                    stepNote = `Spotify sync paused (${spRes.reason || 'interrupted'})`;
-                    toast(`⏸️ ${stepNote}`, 4800);
-                  }
-                } else {
-                  status = 'failed';
-                  stepNote = 'Spotify sync failed';
-                }
-              }
-            }
-          }
-        } else if (st.key === 'draft_taste') {
-          if (hasSpotify && stepOutcomes.spotify !== 'completed') {
-            status = 'skipped';
-            stepNote = 'Skipped Taste Profile draft: Spotify sync did not complete';
-          } else if (!CC.isAiReady() || !(spotifyProfile?.totalArtists > 0)) {
-            status = 'skipped';
-            stepNote = 'Skipped Taste Profile draft: Gemini or Spotify library missing';
+            stepNote = 'Skipped Taste Profile draft: Gemini key or enabled Music Library missing';
           } else {
             const draftedOk = await analyzeFullSpotifyDNA({ suppressAutoSync: true });
             if (abortIfCancelled()) return;
@@ -11946,10 +12052,7 @@ Return ONLY valid JSON:
             if (!draftedOk) stepNote = 'Taste Profile draft failed';
           }
         } else if (st.key === 'discogs') {
-          if (hasDrivePre && !drivePreCompleted) {
-            status = 'skipped';
-            stepNote = 'Skipped Discogs: Drive sync required first';
-          } else if (!cfg.discogsToken || !cfg.discogsUser) {
+          if (!cfg.discogsToken || !cfg.discogsUser) {
             status = 'skipped';
             stepNote = 'Skipped Discogs: account not verified';
           } else {
@@ -11961,7 +12064,7 @@ Return ONLY valid JSON:
               const driveConfigured = Boolean(cfg.googleBoundEmail || cfg.googleEmail || cfg.googleLastSyncAt || cfg.googleLastLoadAt);
               if (!drivePreCompleted && driveConfigured && (!CC.isGoogleSignedIn() || cloudAccountMismatch)) {
                 status = 'skipped';
-                stepNote = 'Skipped Discogs: Drive sync required first';
+                stepNote = 'Skipped Discogs: reconnect Google Drive first';
               } else {
                 status = 'failed';
                 stepNote = 'Discogs sync failed';
@@ -11969,10 +12072,7 @@ Return ONLY valid JSON:
             }
           }
         } else if (st.key === 'recalibrate') {
-          if (hasSpotify && stepOutcomes.spotify !== 'completed') {
-            status = 'skipped';
-            stepNote = 'Skipped recalibration: Spotify sync did not complete';
-          } else if (hasDraftTaste && (stepOutcomes.draft_taste === 'failed' || stepOutcomes.draft_taste === 'skipped')) {
+          if (hasDraftTaste && (stepOutcomes.draft_taste === 'failed' || stepOutcomes.draft_taste === 'skipped')) {
             status = 'skipped';
             stepNote = 'Skipped recalibration: Taste Profile draft did not complete';
           } else if (!CC.isAiReady() || !stashCache.length) {
@@ -11992,18 +12092,15 @@ Return ONLY valid JSON:
               status = 'completed';
             }
           }
-        } else if (st.key === 'drive_post') {
-          if (hasDrivePre && !drivePreCompleted) {
+        } else if (st.key === 'drive_sync') {
+          if (!CC.isGoogleSignedIn() || cloudAccountMismatch) {
             status = 'skipped';
-            stepNote = 'Skipped Drive push: Google Drive pre-sync did not complete';
-          } else if (!CC.isGoogleSignedIn() || cloudAccountMismatch) {
-            status = 'skipped';
-            stepNote = 'Skipped Drive push: Google Drive not connected';
+            stepNote = 'Skipped Drive sync: Google Drive not connected';
           } else {
             const pRes = await runGoogleSyncFlow({ interactive: false, quiet: false, publishInitialLocal: true });
             if (abortIfCancelled()) return;
             status = (pRes && pRes.ok && pRes.status !== 'partial' && pRes.status !== 'account_mismatch') ? 'completed' : 'failed';
-            if (status === 'failed') stepNote = 'Final Google Drive push failed';
+            if (status === 'failed') stepNote = 'Google Drive Force Sync failed';
           }
         }
 
@@ -12041,7 +12138,6 @@ Return ONLY valid JSON:
       setStatus('', false);
       setRebuildLockdown(false);
       updateRebuildWorkflowBtn();
-      updateSettingsDirtyButtons();
       updateSpotifyUI();
       updateCloudUI();
       updateRecalibrateStashBtn();
@@ -12050,16 +12146,16 @@ Return ONLY valid JSON:
 
   window.saveSettings = (silent = false, scope = 'all') => {
     const sc = scope || 'all';
-    // Snapshot prior values of all synced preferences & secrets BEFORE mutating cfg so
-    // clicking Sync or saving unchanged settings NEVER advances cfgUpdatedAt and overwrites newer cloud prefs!
     const prefKeys = CC.PREF_KEYS || [
       'theme', 'geminiModel', 'geminiTier', 'autoPlayHighlight', 'autoDetective', 'autoGradeOnScan',
       'autoCropPhotos', 'photoQuality', 'homeCountry', 'fetchVgSuggestions',
-      'threshold', 'voice', 'showSpotify', 'showApple', 'showDeezer', 'showYoutube'
+      'threshold', 'voice',
+      'showSpotify', 'showApple', 'showTidal', 'showYoutubeMusic', 'showAmazonMusic',
+      'showDeezer', 'showSoundCloud', 'showQobuz', 'showPandora', 'showLastFm', 'showYoutube'
     ];
     const secretKeys = CC.SECRET_KEYS || [
       'geminiKey', 'discogsToken', 'discogsUser', 'discogsFolderId',
-      'discogsFolders', 'discogsFields', 'spotifyClientId'
+      'discogsFolders', 'discogsFields'
     ];
     const prevSyncSecrets = Boolean(cfg.googleSyncSecrets);
     const prevVals = {};
@@ -12069,15 +12165,16 @@ Return ONLY valid JSON:
     if (sc === 'all' || sc === 'cloud') {
       cfg.googleClientId = (document.getElementById('cfgGoogleClientId')?.value || '').trim();
       cfg.googleAutoSync = document.getElementById('cfgGoogleAutoSync')?.checked !== false;
-      cfg.googleSyncSecrets = Boolean(document.getElementById('cfgGoogleSyncSecrets')?.checked);
+      const secChk = document.getElementById('cfgGoogleSyncSecrets');
+      if (secChk) cfg.googleSyncSecrets = Boolean(secChk.checked);
     }
     if (sc === 'all' || sc === 'gemini') {
-      cfg.geminiKey = document.getElementById('cfgGeminiKey').value.trim();
-      cfg.geminiModel = document.getElementById('cfgGeminiModel').value;
+      cfg.geminiKey = (document.getElementById('cfgGeminiKey')?.value || '').trim();
+      cfg.geminiModel = document.getElementById('cfgGeminiModel')?.value || cfg.geminiModel;
       const tierEl = document.getElementById('cfgGeminiTier');
       if (tierEl) cfg.geminiTier = tierEl.value === 'paid' ? 'paid' : 'free';
-      cfg.autoPlayHighlight = document.getElementById('cfgAutoPlay').checked;
-      cfg.autoDetective = document.getElementById('cfgAutoDetective').checked;
+      cfg.autoPlayHighlight = document.getElementById('cfgAutoPlay')?.checked !== false;
+      cfg.autoDetective = document.getElementById('cfgAutoDetective')?.checked !== false;
       cfg.autoGradeOnScan = Boolean(document.getElementById('cfgAutoGradeOnScan')?.checked);
       const scanChk = document.getElementById('scanAutoGradeChk');
       if (scanChk) scanChk.checked = cfg.autoGradeOnScan;
@@ -12087,19 +12184,29 @@ Return ONLY valid JSON:
       if (pqEl) cfg.photoQuality = pqEl.value || 'medium';
     }
     if (sc === 'all' || sc === 'discogs') {
-      cfg.discogsToken = document.getElementById('cfgDiscogsToken').value.trim();
-      cfg.discogsFolderId = document.getElementById('cfgDiscogsFolder').value || '1';
-      cfg.homeCountry = document.getElementById('cfgHomeCountry').value;
-      cfg.fetchVgSuggestions = document.getElementById('cfgFetchVg').checked;
-      cfg.threshold = Number(document.getElementById('cfgThreshold').value) || 20;
-      cfg.voice = document.getElementById('cfgVoice').checked;
+      cfg.discogsToken = (document.getElementById('cfgDiscogsToken')?.value || '').trim();
+      cfg.discogsFolderId = document.getElementById('cfgDiscogsFolder')?.value || '1';
+      cfg.homeCountry = document.getElementById('cfgHomeCountry')?.value ?? 'US';
+      cfg.fetchVgSuggestions = document.getElementById('cfgFetchVg')?.checked !== false;
+      cfg.threshold = Number(document.getElementById('cfgThreshold')?.value) || 20;
+      cfg.voice = Boolean(document.getElementById('cfgVoice')?.checked);
     }
     if (sc === 'all' || sc === 'music') {
-      cfg.spotifyClientId = document.getElementById('cfgSpotifyClientId').value.trim();
-      cfg.showSpotify = document.getElementById('cfgShowSpotify').checked;
-      cfg.showApple = document.getElementById('cfgShowApple').checked;
-      cfg.showDeezer = document.getElementById('cfgShowDeezer').checked;
-      cfg.showYoutube = document.getElementById('cfgShowYoutube').checked;
+      const readChk = (id, def) => {
+        const el = document.getElementById(id);
+        return el ? Boolean(el.checked) : def;
+      };
+      cfg.showSpotify = readChk('cfgShowSpotify', true);
+      cfg.showApple = readChk('cfgShowApple', true);
+      cfg.showTidal = readChk('cfgShowTidal', false);
+      cfg.showYoutubeMusic = readChk('cfgShowYoutubeMusic', false);
+      cfg.showAmazonMusic = readChk('cfgShowAmazonMusic', false);
+      cfg.showDeezer = readChk('cfgShowDeezer', true);
+      cfg.showSoundCloud = readChk('cfgShowSoundCloud', false);
+      cfg.showQobuz = readChk('cfgShowQobuz', false);
+      cfg.showPandora = readChk('cfgShowPandora', false);
+      cfg.showLastFm = readChk('cfgShowLastFm', false);
+      cfg.showYoutube = readChk('cfgShowYoutube', true);
     }
 
     const prefsChanged = prefKeys.some(k => JSON.stringify(cfg[k]) !== prevVals[k]);
@@ -12114,7 +12221,6 @@ Return ONLY valid JSON:
     CC.persistCfg(syncedSettingChanged);
     refreshNotice();
     updateStageUI();
-    updateSettingsDirtyButtons();
     updateCloudUI();
 
     if (prefsChanged) {
@@ -12204,541 +12310,458 @@ Return ONLY valid JSON:
     updateSettingsDirtyButtons();
   }
 
-  function hasActiveSpotifyCheckpoint() {
-    return Boolean(spotifyCheckpoint && spotifyCheckpoint.stage && spotifyCheckpoint.stage !== 'done');
+  // ==================== PER-SERVICE MULTI-PLATFORM .ZIP / .CSV MUSIC LIBRARY MANAGER ====================
+  function ensureLibraryProfile() {
+    spotifyProfile = CC.normalizeMusicLibraryProfile(spotifyProfile);
+    return spotifyProfile;
   }
 
-  function ensureSpotifyCooldownTicker() {
-    clearInterval(spotifyCooldownTimer);
-    spotifyCooldownTimer = null;
-    if (CC.getSpotifyCooldownRemainingSec() <= 0) return;
-    spotifyCooldownTimer = setInterval(() => {
-      updateSpotifyUI();
-      if (CC.getSpotifyCooldownRemainingSec() <= 0) {
-        clearInterval(spotifyCooldownTimer);
-        spotifyCooldownTimer = null;
-        updateSpotifyUI();
-      }
-    }, 1000);
-  }
+  async function commitLibraryProfileMutation(opts = {}) {
+    const { autoSync = true } = opts || {};
+    ensureLibraryProfile();
+    spotifyProfile.libraryUpdatedAt = Date.now();
+    spotifyProfile.syncedAt = spotifyProfile.libraryUpdatedAt;
+    spotifyProfile = CC.rebuildMusicLibraryIndex(spotifyProfile);
+    cfg.libraryDirty = true;
+    CC.persistCfg();
 
-  window.startSpotifyAuth = async (mode = 'liked') => {
-    saveSettings(true, 'music');
-    if (spotifySyncActive || CC.isSpotifySyncRunning()) {
-      toast('Spotify sync is already running');
-      return;
-    }
-    const remCd = CC.getSpotifyCooldownRemainingSec();
-    if (remCd > 0) {
-      updateSpotifyUI();
-      toast(`Spotify is cooling down (${remCd}s remaining) — wait before starting or resuming.`, 3800);
-      return;
-    }
-    const syncMode = mode === 'full' ? 'full' : 'liked';
-    const modeLabel = syncMode === 'full' ? 'Sync Full Library' : 'Sync Liked Songs';
-
-    // Never accidentally discard saved checkpoint progress on a stray tap!
-    if (hasActiveSpotifyCheckpoint()) {
-      const prog = CC.formatSpotifyProgress(spotifyCheckpoint);
-      const ok = confirm(`You have a saved Spotify sync in progress (${prog}).\n\nDiscard saved progress and start a fresh "${modeLabel}" run?`);
-      if (!ok) return;
-      await CC.clearSpotifyCheckpoint();
-      spotifyCheckpoint = null;
-      updateSpotifyUI();
-    }
-
-    if (!cfg.spotifyClientId) { toast('Paste Spotify Client ID first'); return; }
-    if (!window.crypto?.subtle) { toast('Spotify login requires HTTPS'); return; }
-    if (cfg.spotifyRefreshToken && await CC.refreshSpotifyToken()) {
-      await runSpotifySyncUI(syncMode, false);
-      return;
-    }
-    await CC.beginSpotifyRedirect(syncMode, { resumeOnReturn: false });
-  };
-
-  window.resumeSpotifySyncUI = async () => {
-    saveSettings(true, 'music');
-    if (spotifySyncActive || CC.isSpotifySyncRunning()) {
-      toast('Spotify sync is already running');
-      return;
-    }
-    if (!hasActiveSpotifyCheckpoint()) {
-      toast('No saved Spotify run to resume');
-      return;
-    }
-    const remCd = CC.getSpotifyCooldownRemainingSec();
-    if (remCd > 0) {
-      updateSpotifyUI();
-      toast(`Spotify cooldown active — ${remCd}s remaining`, 3400);
-      return;
-    }
-    if (!cfg.spotifyClientId) { toast('Paste Spotify Client ID first'); return; }
-
-    // If previous pause was HTTP 401 (expired login), refresh or reconnect and resume the exact same saved run!
-    if (spotifyCheckpoint?.lastError?.needsReconnect) {
-      if (cfg.spotifyRefreshToken && await CC.refreshSpotifyToken()) {
-        await runSpotifySyncUI('resume', true);
-        return;
-      }
-      await CC.beginSpotifyRedirect(spotifyCheckpoint?.mode || 'liked', { resumeOnReturn: true });
-      return;
-    }
-
-    if (cfg.spotifyRefreshToken && await CC.refreshSpotifyToken()) {
-      await runSpotifySyncUI('resume', true);
-      return;
-    }
-    if (cfg.spotifyAccessToken && Date.now() < Number(cfg.spotifyExpiresAt || 0)) {
-      await runSpotifySyncUI('resume', true);
-      return;
-    }
-    await CC.beginSpotifyRedirect(spotifyCheckpoint?.mode || 'liked', { resumeOnReturn: true });
-  };
-
-  async function runSpotifySyncUI(mode = 'liked', resume = false) {
-    if (spotifySyncActive || CC.isSpotifySyncRunning()) return;
-    switchView('settings');
-    document.getElementById('accMusic').open = true;
-    spotifySyncActive = true;
-    updateSpotifyUI();
-    try {
-      const prevDna = spotifyProfile?.tasteDna || document.getElementById('cfgTasteDna').value.trim();
-      const res = await CC.syncSpotifyResumable({
-        mode,
-        resume,
-        existingDna: prevDna,
-        existingSoftSpots: '',
-        autoCommitProfile: true
-      });
-
-      if (res.completed && res.profile) {
-        spotifyProfile = res.profile;
-        spotifyCheckpoint = null;
-        tasteCache.clear();
-        document.getElementById('cfgTasteDna').value = spotifyProfile.tasteDna || '';
-        setStatus('', false);
-        updateCloudUI();
-        scheduleGoogleAutoSync();
-        const modeTxt = spotifyProfile.syncMode === 'full' ? 'Sync Full Library' : 'Sync Liked Songs';
-        const skipped = Array.isArray(res.skippedPlaylists) ? res.skippedPlaylists : [];
-        const skipTxt = skipped.length
-          ? ` · Skipped ${skipped.length} inaccessible playlist${skipped.length === 1 ? '' : 's'} (${skipped.map(s => s.name).join(', ')})`
-          : '';
-        toast(`🎧 ${modeTxt} complete: ${spotifyProfile.totalTracks.toLocaleString()} tracks & ${spotifyProfile.totalArtists.toLocaleString()} artists${skipTxt}`, 5200);
-        return;
-      }
-
-      if (res.paused) {
-        // Keep existing completed spotifyProfile, Taste Profile, and Soft Spots completely untouched!
-        spotifyCheckpoint = res.checkpoint ? CC.normalizeSpotifyCheckpoint(res.checkpoint) : await CC.getSpotifyCheckpoint();
-        setStatus('', false);
-        if (res.reason === 'rate_limit') {
-          ensureSpotifyCooldownTicker();
-          toast(`⏸️ Spotify HTTP 429 during ${res.stageLabel || res.stage || 'sync'} — wait ${res.retryAfterSec || CC.getSpotifyCooldownRemainingSec()}s then tap Resume Spotify Sync.`, 5600);
-        } else if (res.reason === 'auth_expired') {
-          toast('🔑 Spotify login expired (HTTP 401) — tap Resume Spotify Sync to reconnect and continue where you left off.', 5600);
-        } else if (res.reason === 'http_error') {
-          toast(`⚠️ Spotify sync paused (HTTP ${res.status || '?'} during ${res.stageLabel || res.stage || 'sync'}). Progress saved — tap Resume Spotify Sync.`, 5600);
-        } else if (res.reason !== 'already_running') {
-          toast('⏸️ Spotify sync paused with progress saved. Tap Resume Spotify Sync when ready.', 4600);
-        }
-      }
-    } catch (err) {
-      setStatus('', false);
-      spotifyCheckpoint = await CC.getSpotifyCheckpoint();
-      if (err.name !== 'AbortError') toast('Spotify sync error: ' + err.message, 5000);
-    } finally {
-      spotifySyncActive = false;
-      updateSpotifyUI();
-    }
-  }
-
-  // ==================== UNIVERSAL MULTI-SERVICE MUSIC CSV / TSV IMPORTER & MERGER ====================
-  function splitArtistCell(raw) {
-    const s = String(raw || '').trim();
-    if (!s) return [];
-    // Strip YouTube Music " - Topic" auto-channel suffix
-    const cleaned = s.replace(/\s*-\s*topic\s*$/i, '').trim();
-    if (!cleaned) return [];
-    // Prefer semicolon or pipe splitting when present (Exportify / TuneMyMusic / Soundiiz)
-    if (/[;|]/.test(cleaned)) {
-      return cleaned.split(/\s*[;|]\s*/).map(x => x.trim()).filter(Boolean);
-    }
-    // Avoid splitting common band names with commas like "Tyler, The Creator" or "Earth, Wind & Fire"
-    if (/,\s*(?:the|inc|ltd|jr|sr|ii|iii)\b/i.test(cleaned)) {
-      return [cleaned];
-    }
-    if (cleaned.includes(',')) {
-      return cleaned.split(/\s*,\s*/).map(x => x.trim()).filter(Boolean);
-    }
-    return [cleaned];
-  }
-
-  function parseUniversalMusicCSV(rawText, fileName = '') {
-    const { delimiter, rows } = CC.parseDelimitedText(rawText);
-    if (!rows || rows.length < 2) {
-      return { ok: false, error: 'File is empty or has no data rows', entries: [] };
-    }
-    const headers = rows[0].map(x => String(x || '').replace(/^\uFEFF/, '').trim().toLowerCase());
-    const findCol = (patterns) => {
-      for (const rx of patterns) {
-        const idx = headers.findIndex(h => rx.test(h));
-        if (idx !== -1) return idx;
-      }
-      return -1;
-    };
-
-    const trackIdx = findCol([
-      /^track\s*name$/, /^track\s*title$/, /^song\s*name$/, /^song\s*title$/,
-      /^video\s*title$/, /^track$/, /^song$/, /^title$/, /^name$/,
-      /track\s*name|song\s*name|track\s*title|song\s*title/
-    ]);
-    const artistIdx = findCol([
-      /^artist\s*name\(s\)$/, /^artist\s*name$/, /^artist\(s\)$/, /^artists?$/,
-      /^album\s*artist$/, /^channel\s*title$/, /^channel$/, /^performer$/, /^creator$/,
-      /artist|channel\s*title|performer/
-    ]);
-    const albumIdx = findCol([/^album\s*name$/, /^album\s*title$/, /^album$/, /album/]);
-    const dateIdx = findCol([/^album\s*release\s*date$/, /^release\s*date$/, /^release\s*year$/, /^year$/, /^date$/, /^added\s*at$/, /release.*date|year/]);
-    const playlistIdx = findCol([/^playlist\s*name$/, /^playlist$/, /^source$/, /^collection$/, /^folder$/, /playlist/]);
-
-    if (trackIdx === -1 && artistIdx === -1) {
-      return { ok: false, error: 'Missing Track / Artist header columns', entries: [] };
-    }
-
-    const defaultSource = String(fileName || 'Imported CSV').replace(/\.(csv|tsv|txt)$/i, '').trim() || 'Imported CSV';
-    const entries = [];
-
-    for (let i = 1; i < rows.length; i++) {
-      const row = rows[i];
-      if (!row || !row.length) continue;
-      let track = trackIdx !== -1 ? String(row[trackIdx] || '').trim() : '';
-      let artistRaw = artistIdx !== -1 ? String(row[artistIdx] || '').trim() : '';
-      const album = albumIdx !== -1 ? String(row[albumIdx] || '').trim() : '';
-      const dateRaw = dateIdx !== -1 ? String(row[dateIdx] || '').trim() : '';
-      const source = (playlistIdx !== -1 ? String(row[playlistIdx] || '').trim() : '') || defaultSource;
-
-      // YouTube / Takeout smart split: "Artist - Track" when Artist column is missing or generic
-      const isGenericChannel = !artistRaw || /^(various artists|unknown|youtube|music|auto-generated)$/i.test(artistRaw);
-      if (isGenericChannel && track) {
-        const dashMatch = track.match(/^(.+?)\s+[-–—]\s+(.+)$/);
-        if (dashMatch && dashMatch[1].trim().length >= 2 && dashMatch[2].trim().length >= 1) {
-          artistRaw = dashMatch[1].trim();
-          track = dashMatch[2].trim();
-        }
-      }
-
-      const artists = splitArtistCell(artistRaw);
-      if (!track && !artists.length) continue;
-
-      const yrMatch = dateRaw.match(/\b(19\d{2}|20\d{2})\b/);
-      const year = yrMatch ? yrMatch[1] : '';
-      entries.push({ track, artists, album, year, source });
-    }
-
-    return { ok: true, delimiter, fileLabel: defaultSource, rowCount: entries.length, entries };
-  }
-  CC.parseUniversalMusicCSV = parseUniversalMusicCSV;
-
-  window.importMusicLibraryCSVs = async (fileList, statusElId = 'csvImportStatus') => {
-    const files = Array.isArray(fileList) ? fileList : Array.from(fileList || []);
-    if (!files.length) return;
-    const stEl = statusElId ? document.getElementById(statusElId) : null;
-    if (stEl) { stEl.style.color = 'var(--muted)'; stEl.textContent = `Importing ${files.length} file(s)...`; }
-
-    const allArtists = {};
-    for (const [k, v] of Object.entries(spotifyProfile?.allArtists || {})) {
-      allArtists[k] = {
-        ...v,
-        tracks: Array.isArray(v?.tracks) ? v.tracks.slice() : [],
-        playlists: Array.isArray(v?.playlists) ? v.playlists.slice() : []
-      };
-    }
-    const trackPairs = new Set(spotifyProfile?.trackPairs || []);
-    const trackTitles = new Set(spotifyProfile?.trackTitles || []);
-    const trackSources = Object.assign({}, spotifyProfile?.trackSources || {});
-    const decades = Object.assign({}, spotifyProfile?.decades || {});
-    const playlistCounts = new Map();
-    (spotifyProfile?.playlistSummaries || []).forEach(p => {
-      if (p?.name) playlistCounts.set(p.name, Number(p.count || 0));
+    await CC.commitLocalMutation({
+      metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
+      queueOutbox: false
     });
-    const importedSources = new Set(Array.isArray(spotifyProfile?.importedSources) ? spotifyProfile.importedSources : []);
+    tasteCache.clear();
+    updateSpotifyUI();
+    updateCloudUI();
+    if (autoSync) scheduleGoogleAutoSync();
+  }
 
-    const beforeTracks = trackPairs.size || trackTitles.size;
-    let parsedFiles = 0;
-    let skippedFiles = [];
-    let rowsImported = 0;
+  function bucketKindIcon(kind) {
+    if (kind === 'liked') return '❤️';
+    if (kind === 'album') return '💿';
+    if (kind === 'artist') return '👤';
+    return '🎵';
+  }
+
+  function serviceShortBadge(serviceId) {
+    const meta = CC.getMusicServiceMeta(serviceId);
+    return String(meta.name || serviceId).toUpperCase().slice(0, 14);
+  }
+
+  function renderMusicServicesUI() {
+    const container = document.getElementById('musicServicesList');
+    const moreSel = document.getElementById('moreMusicServiceSelect');
+    if (!container) return;
+
+    const prof = ensureLibraryProfile();
+    const sourcesBySvc = new Map();
+    for (const b of (prof.importedSources || [])) {
+      if (!b?.serviceId) continue;
+      if (!sourcesBySvc.has(b.serviceId)) sourcesBySvc.set(b.serviceId, []);
+      sourcesBySvc.get(b.serviceId).push(b);
+    }
+
+    const visibleServices = CC.MUSIC_SERVICES.filter(svc =>
+      svc.top ||
+      Boolean(prof.serviceSettings?.[svc.id]?.added) ||
+      sourcesBySvc.has(svc.id)
+    );
+    const visibleIds = new Set(visibleServices.map(s => s.id));
+
+    if (moreSel) {
+      Array.from(moreSel.options).forEach(opt => {
+        if (!opt.value) return;
+        opt.disabled = visibleIds.has(opt.value);
+      });
+    }
+
+    const cardsHtml = visibleServices.map(svc => {
+      const buckets = sourcesBySvc.get(svc.id) || [];
+      const svcEnabled = prof.serviceSettings?.[svc.id]?.enabled !== false;
+      const hasData = buckets.length > 0;
+      const enabledBuckets = buckets.filter(b => b.enabled !== false);
+      const totalItems = buckets.reduce((s, b) => s + Number(b.trackCount || b.itemCount || 0), 0);
+      const enabledItems = enabledBuckets.reduce((s, b) => s + Number(b.trackCount || b.itemCount || 0), 0);
+      const badgeLabel = serviceShortBadge(svc.id);
+
+      const metaLine = hasData
+        ? `${enabledBuckets.length}/${buckets.length} playlist${buckets.length === 1 ? '' : 's'} enabled · ${(svcEnabled ? enabledItems : 0).toLocaleString()} active / ${totalItems.toLocaleString()} total`
+        : 'Not imported yet';
+
+      const toolLinks = svc.altToolUrl
+        ? `<a href="${esc(svc.toolUrl)}" target="_blank" rel="noopener">${esc(svc.toolName)} ↗</a> · <a href="${esc(svc.altToolUrl)}" target="_blank" rel="noopener">TuneMyMusic ↗</a>`
+        : `<a href="${esc(svc.toolUrl)}" target="_blank" rel="noopener">${esc(svc.toolName)} ↗</a>`;
+
+      const bucketsHtml = hasData ? `
+        <details class="svc-buckets">
+          <summary>
+            <span>Playlists &amp; Buckets (${buckets.length})</span>
+            <span style="color:var(--muted); font-size:0.7rem;">Tap to expand ▾</span>
+          </summary>
+          <div class="svc-bucket-list">
+            ${buckets.map(b => {
+              const bOn = b.enabled !== false;
+              const cnt = Number(b.trackCount || b.itemCount || 0);
+              const unit = b.kind === 'artist' ? 'art' : (b.kind === 'album' && !b.trackCount ? 'alb' : 'tr');
+              return `
+                <div class="svc-bucket-row ${bOn && svcEnabled ? '' : 'is-off'}">
+                  <label class="svc-bucket-main">
+                    <input type="checkbox" ${bOn ? 'checked' : ''} onchange="toggleMusicBucketEnabled('${esc(b.sourceId)}', this.checked)" />
+                    <span>${bucketKindIcon(b.kind)}</span>
+                    <span class="svc-bucket-name" title="${esc(b.name)}">${esc(b.name)}</span>
+                  </label>
+                  <span class="svc-bucket-badge">${esc(badgeLabel)}</span>
+                  <span class="svc-bucket-cnt">${cnt.toLocaleString()} ${unit}</span>
+                  <button type="button" class="svc-bucket-del" title="Delete ${esc(b.name)}" onclick="deleteMusicBucket('${esc(b.sourceId)}')">×</button>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </details>
+      ` : '';
+
+      const canDeleteCard = hasData || !svc.top;
+
+      return `
+        <div class="svc-card ${hasData ? 'has-data' : ''} ${!svcEnabled ? 'is-disabled' : ''}">
+          <div class="svc-card-top">
+            <div class="svc-card-title-wrap">
+              <div class="svc-title-line">
+                <span>${esc(svc.name)}</span>
+                ${svc.badge ? `<span class="svc-rec-badge">${esc(svc.badge)}</span>` : ''}
+              </div>
+              <div class="svc-meta">${esc(metaLine)}</div>
+            </div>
+            <label class="svc-enable-lbl" title="Enable or disable ${esc(svc.name)} for matching & Auto-Draft">
+              <span>${svcEnabled ? 'ON' : 'OFF'}</span>
+              <input type="checkbox" ${svcEnabled ? 'checked' : ''} onchange="toggleMusicServiceEnabled('${esc(svc.id)}', this.checked)" />
+            </label>
+          </div>
+          <div class="svc-note">${esc(svc.note)} ${toolLinks}</div>
+          <div class="svc-actions">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="triggerServiceFileUpload('${esc(svc.id)}', 'add')">📂 Add .zip / .csv</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="triggerServiceFileUpload('${esc(svc.id)}', 'replace')" ${hasData ? '' : 'disabled'}>↻ Replace</button>
+            <button type="button" class="btn btn-danger btn-sm" onclick="deleteMusicService('${esc(svc.id)}')" ${canDeleteCard ? '' : 'disabled'}>🗑 Delete</button>
+          </div>
+          ${bucketsHtml}
+        </div>
+      `;
+    }).join('');
+
+    container.innerHTML = cardsHtml;
+  }
+
+  window.addMoreMusicServiceUI = async (serviceId) => {
+    const svcId = String(serviceId || '').trim().toLowerCase();
+    if (!svcId) return;
+    const prof = ensureLibraryProfile();
+    prof.serviceSettings[svcId] = {
+      ...(prof.serviceSettings[svcId] || {}),
+      enabled: true,
+      added: true,
+      updatedAt: Date.now(),
+      rev: CC.newRev()
+    };
+    await commitLibraryProfileMutation();
+    toast(`Added ${CC.getMusicServiceMeta(svcId).name} upload slot`);
+  };
+
+  window.toggleMusicServiceEnabled = async (serviceId, enabled) => {
+    const prof = ensureLibraryProfile();
+    prof.serviceSettings[serviceId] = {
+      ...(prof.serviceSettings[serviceId] || {}),
+      enabled: Boolean(enabled),
+      added: true,
+      updatedAt: Date.now(),
+      rev: CC.newRev()
+    };
+    await commitLibraryProfileMutation();
+  };
+
+  window.toggleMusicBucketEnabled = async (sourceId, enabled) => {
+    const prof = ensureLibraryProfile();
+    const bucket = (prof.importedSources || []).find(b => b.sourceId === sourceId);
+    if (!bucket) return;
+    bucket.enabled = Boolean(enabled);
+    bucket.updatedAt = Date.now();
+    bucket.rev = CC.newRev();
+    await commitLibraryProfileMutation();
+  };
+
+  window.deleteMusicBucket = async (sourceId) => {
+    const prof = ensureLibraryProfile();
+    const idx = (prof.importedSources || []).findIndex(b => b.sourceId === sourceId);
+    if (idx === -1) return;
+    const removed = prof.importedSources[idx];
+    prof.importedSources.splice(idx, 1);
+    prof.deletedSourceIds[sourceId] = { ts: Date.now(), rev: CC.newRev() };
+    await commitLibraryProfileMutation();
+    toast(`Removed "${removed.name}"`);
+  };
+
+  window.deleteMusicService = async (serviceId) => {
+    const prof = ensureLibraryProfile();
+    const meta = CC.getMusicServiceMeta(serviceId);
+    const matching = (prof.importedSources || []).filter(b => b.serviceId === serviceId);
+    if (matching.length > 0) {
+      if (!confirm(`Delete all ${matching.length} imported playlist(s) from ${meta.name}? Your written Taste Profile and other services stay untouched.`)) return;
+    }
+    const now = Date.now();
+    matching.forEach(b => {
+      prof.deletedSourceIds[b.sourceId] = { ts: now, rev: CC.newRev() };
+    });
+    prof.importedSources = (prof.importedSources || []).filter(b => b.serviceId !== serviceId);
+    if (!meta.top && prof.serviceSettings[serviceId]) {
+      prof.serviceSettings[serviceId] = { enabled: true, added: false, updatedAt: now, rev: CC.newRev() };
+    }
+    await commitLibraryProfileMutation();
+    toast(`🗑️ Cleared ${meta.name}`);
+  };
+
+  window.triggerServiceFileUpload = (serviceId, mode = 'add') => {
+    pendingSvcUpload = { serviceId: serviceId || 'spotify', mode: mode === 'replace' ? 'replace' : 'add' };
+    const inp = document.getElementById('svcFileImportInput');
+    if (inp) {
+      inp.value = '';
+      inp.click();
+    }
+  };
+
+  window.handleServiceFileImportChange = async (inputEl) => {
+    const files = Array.from(inputEl?.files || []);
+    if (inputEl) inputEl.value = '';
+    if (!files.length) return;
+    await importMusicFilesForService(pendingSvcUpload.serviceId, files, { mode: pendingSvcUpload.mode });
+  };
+
+  async function importMusicFilesForService(serviceId, fileList, opts = {}) {
+    const { mode = 'add', statusElId = '' } = opts || {};
+    const files = Array.isArray(fileList) ? fileList : Array.from(fileList || []);
+    if (!files.length) return { ok: false, importedBuckets: 0 };
+
+    const svcMeta = CC.getMusicServiceMeta(serviceId);
+    const stEl = statusElId ? document.getElementById(statusElId) : null;
+    if (stEl) { stEl.style.color = 'var(--muted)'; stEl.textContent = `Parsing ${files.length} file(s) for ${svcMeta.name}...`; }
+    setStatus(`📂 Importing ${svcMeta.name} (${files.length} file${files.length === 1 ? '' : 's'})...`, true);
+
+    const parsedBuckets = [];
+    const skippedFiles = [];
+    let zipDedupedCount = 0;
 
     for (const f of files) {
       try {
-        const text = await f.text();
-        const parsed = parseUniversalMusicCSV(text, f.name);
-        if (!parsed.ok || !parsed.entries.length) {
-          skippedFiles.push(`${f.name} (${parsed.error || '0 rows'})`);
-          continue;
-        }
-        parsedFiles++;
-        importedSources.add(parsed.fileLabel);
-        for (const entry of parsed.entries) {
-          rowsImported++;
-          const tr = entry.track;
-          const src = entry.source || parsed.fileLabel;
-          playlistCounts.set(src, (playlistCounts.get(src) || 0) + 1);
-          if (entry.year) {
-            const dec = `${entry.year.slice(0, 3)}0s`;
-            decades[dec] = (Number(decades[dec] || 0) || 0) + 1;
+        const lowerName = String(f.name || '').toLowerCase();
+        if (lowerName.endsWith('.zip')) {
+          const buf = await f.arrayBuffer();
+          const zRes = await CC.extractCsvFilesFromZip(buf);
+          zipDedupedCount += Number(zRes.skippedDuplicates || 0);
+          if (!zRes.files.length) {
+            skippedFiles.push(`${f.name} (no .csv files found in ZIP)`);
+            continue;
           }
-          if (tr) trackTitles.add(norm(tr));
-          for (const cleanName of entry.artists) {
-            const n = norm(cleanName);
-            if (!n) continue;
-            if (!allArtists[n]) {
-              allArtists[n] = { name: cleanName, count: 0, tracks: [], playlists: [], likedCount: 0, savedAlbumCount: 0, playlistOnlyCount: 0 };
-            }
-            allArtists[n].count = (allArtists[n].count || 0) + 1;
-            allArtists[n].likedCount = (allArtists[n].likedCount || 0) + 1;
-            if (!Array.isArray(allArtists[n].tracks)) allArtists[n].tracks = [];
-            if (tr && !allArtists[n].tracks.includes(tr)) allArtists[n].tracks.push(tr);
-            if (!Array.isArray(allArtists[n].playlists)) allArtists[n].playlists = [];
-            if (src && !allArtists[n].playlists.includes(src)) allArtists[n].playlists.push(src);
-            if (tr) {
-              const pairKey = `${n}|${norm(tr)}`;
-              trackPairs.add(pairKey);
-              const prevSrc = trackSources[pairKey] || {};
-              trackSources[pairKey] = { ...prevSrc, liked: true, playlist: true };
-            }
+          for (const zf of zRes.files) {
+            const p = CC.parseMusicFileToBuckets(zf.text, zf.baseName, svcMeta.id);
+            if (p.ok && p.buckets.length) parsedBuckets.push(...p.buckets);
+            else skippedFiles.push(`${zf.baseName} (${p.error || '0 rows'})`);
           }
+        } else {
+          const text = await f.text();
+          const p = CC.parseMusicFileToBuckets(text, f.name, svcMeta.id);
+          if (p.ok && p.buckets.length) parsedBuckets.push(...p.buckets);
+          else skippedFiles.push(`${f.name} (${p.error || '0 rows'})`);
         }
       } catch (err) {
         skippedFiles.push(`${f.name} (${err?.message || 'Read error'})`);
       }
     }
 
-    if (parsedFiles === 0) {
-      const msg = skippedFiles.length ? `Could not import: ${skippedFiles.join('; ')}` : 'No valid CSV/TSV files selected';
+    setStatus('', false);
+
+    if (!parsedBuckets.length) {
+      const msg = skippedFiles.length ? `Could not import: ${skippedFiles[0]}` : 'No valid .zip / .csv music files found';
       if (stEl) { stEl.style.color = 'var(--red)'; stEl.textContent = '❌ ' + msg; }
       toast(msg, 4500);
-      return;
+      return { ok: false, importedBuckets: 0 };
     }
 
-    const topArtists = Object.values(allArtists).sort((a, b) => (b.count || 0) - (a.count || 0)).map(x => x.name);
-    const playlistSummaries = Array.from(playlistCounts.entries())
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count);
-    const totalTracks = trackPairs.size || trackTitles.size;
-    const addedTracks = Math.max(0, totalTracks - beforeTracks);
+    const prof = ensureLibraryProfile();
+    const now = Date.now();
+    prof.serviceSettings[svcMeta.id] = {
+      enabled: true,
+      added: true,
+      updatedAt: now,
+      rev: CC.newRev()
+    };
 
-    spotifyProfile = Object.assign({}, spotifyProfile || {}, {
-      syncedAt: Date.now(),
-      userDisplayName: (spotifyProfile?.userDisplayName && spotifyProfile.userDisplayName !== 'Manual Profile' && spotifyProfile.userDisplayName !== 'Exportify CSV')
-        ? spotifyProfile.userDisplayName
-        : 'Music Library (CSV)',
-      syncMode: spotifyProfile?.syncMode || 'csv',
-      topArtists,
-      allArtists,
-      trackPairs: Array.from(trackPairs),
-      trackTitles: Array.from(trackTitles),
-      trackSources,
-      playlistSummaries,
-      decades,
-      importedSources: Array.from(importedSources),
-      totalTracks,
-      totalArtists: Object.keys(allArtists).length,
-      totalPlaylists: playlistSummaries.length,
-      tasteDna: spotifyProfile?.tasteDna || (document.getElementById('cfgTasteDna')?.value || '').trim(),
-      softSpots: ''
-    });
+    if (mode === 'replace') {
+      (prof.importedSources || []).forEach(b => {
+        if (b.serviceId === svcMeta.id) {
+          prof.deletedSourceIds[b.sourceId] = { ts: now - 1, rev: CC.newRev() };
+        }
+      });
+      prof.importedSources = (prof.importedSources || []).filter(b => b.serviceId !== svcMeta.id);
+    }
 
-    await CC.commitLocalMutation({
-      metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
-      extraOps: [{ type: 'spotify_profile', profile: spotifyProfile }],
-      queueOutbox: true
-    });
-    tasteCache.clear();
-    updateSpotifyUI();
-    updateCloudUI();
-    scheduleGoogleAutoSync();
+    const bySourceId = new Map();
+    (prof.importedSources || []).forEach(b => bySourceId.set(b.sourceId, b));
+    for (const nb of parsedBuckets) {
+      const existing = bySourceId.get(nb.sourceId);
+      const nextBucket = {
+        ...nb,
+        enabled: existing ? existing.enabled !== false : true,
+        updatedAt: now,
+        rev: CC.newRev()
+      };
+      bySourceId.set(nb.sourceId, nextBucket);
+      if (prof.deletedSourceIds[nb.sourceId]) {
+        delete prof.deletedSourceIds[nb.sourceId];
+      }
+    }
+    prof.importedSources = Array.from(bySourceId.values());
 
-    const skipNote = skippedFiles.length ? ` (skipped ${skippedFiles.length}: ${skippedFiles[0]})` : '';
-    const summaryText = `✅ Merged ${parsedFiles} file(s) (+${addedTracks.toLocaleString()} new) · Total: ${totalTracks.toLocaleString()} tracks & ${spotifyProfile.totalArtists.toLocaleString()} artists${skipNote}`;
+    // Auto-enable matching Mini-Player Open-In link when importing that service (e.g. Tidal, YouTube Music, etc.)
+    if (svcMeta.openInKey && !cfg[svcMeta.openInKey]) {
+      cfg[svcMeta.openInKey] = true;
+      const openInElMap = {
+        showSpotify: 'cfgShowSpotify',
+        showApple: 'cfgShowApple',
+        showTidal: 'cfgShowTidal',
+        showYoutubeMusic: 'cfgShowYoutubeMusic',
+        showAmazonMusic: 'cfgShowAmazonMusic',
+        showDeezer: 'cfgShowDeezer',
+        showSoundCloud: 'cfgShowSoundCloud',
+        showQobuz: 'cfgShowQobuz',
+        showPandora: 'cfgShowPandora',
+        showLastFm: 'cfgShowLastFm',
+        showYoutube: 'cfgShowYoutube'
+      };
+      const chkEl = document.getElementById(openInElMap[svcMeta.openInKey] || '');
+      if (chkEl) chkEl.checked = true;
+      CC.persistCfg(true);
+      const outPrefs = { cfgUpdatedAt: Number(cfg.cfgUpdatedAt || Date.now()) };
+      (CC.PREF_KEYS || []).forEach(k => { outPrefs[k] = cfg[k]; });
+      await CC.commitLocalMutation({ extraOps: [{ type: 'prefs', prefs: outPrefs }], queueOutbox: true }).catch(() => {});
+    }
+
+    await commitLibraryProfileMutation();
+
+    const dedupeNote = zipDedupedCount ? ` · deduped ${zipDedupedCount} duplicate CSV${zipDedupedCount === 1 ? '' : 's'}` : '';
+    const skipNote = skippedFiles.length ? ` · skipped ${skippedFiles.length}` : '';
+    const summaryText = `✅ ${svcMeta.name}: imported ${parsedBuckets.length} bucket${parsedBuckets.length === 1 ? '' : 's'}${dedupeNote}${skipNote} · Total active: ${Number(spotifyProfile.totalTracks || 0).toLocaleString()} tracks & ${Number(spotifyProfile.totalArtists || 0).toLocaleString()} artists`;
     if (stEl) { stEl.style.color = 'var(--green-text)'; stEl.textContent = summaryText; }
-    toast(summaryText, 4200);
-  };
-
-  window.importExportifyCSV = (file) => importMusicLibraryCSVs(file ? [file] : [], 'csvImportStatus');
+    toast(summaryText, 4400);
+    return { ok: true, importedBuckets: parsedBuckets.length, summaryText };
+  }
 
   window.clearMusicLibraryUI = async () => {
-    const hasLib = Boolean(spotifyProfile && (spotifyProfile.totalTracks > 0 || spotifyProfile.totalArtists > 0));
+    const prof = ensureLibraryProfile();
+    const hasLib = Boolean((prof.importedSources && prof.importedSources.length > 0) || prof.totalTracks > 0 || prof.totalArtists > 0);
     if (!hasLib) { toast('Music library is already empty'); return; }
-    if (!confirm('Clear all imported / synced music tracks and artists? Your written Taste Profile will be kept.')) return;
+    if (!confirm('Clear all imported music libraries across every service? Your written Taste Profile will be kept.')) return;
 
-    const keptDna = spotifyProfile?.tasteDna || (document.getElementById('cfgTasteDna')?.value || '').trim();
-    const keptDnaTs = Number(spotifyProfile?.dnaUpdatedAt || 0);
-    spotifyProfile = {
-      syncedAt: 0,
-      userDisplayName: keptDna ? 'Manual Profile' : '',
-      topArtists: [],
-      allArtists: {},
-      trackPairs: [],
-      trackTitles: [],
-      trackSources: {},
-      playlistSummaries: [],
-      decades: {},
-      importedSources: [],
-      totalTracks: 0,
-      totalArtists: 0,
-      totalPlaylists: 0,
-      tasteDna: keptDna,
-      softSpots: '',
-      dnaUpdatedAt: keptDnaTs
-    };
-    await CC.commitLocalMutation({
-      metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
-      extraOps: [{ type: 'spotify_profile', profile: spotifyProfile }],
-      queueOutbox: true
+    const now = Date.now();
+    (prof.importedSources || []).forEach(b => {
+      prof.deletedSourceIds[b.sourceId] = { ts: now, rev: CC.newRev() };
     });
-    tasteCache.clear();
-    const csvSt = document.getElementById('csvImportStatus');
-    if (csvSt) { csvSt.style.color = 'var(--muted)'; csvSt.textContent = 'Library cleared (Taste Profile preserved).'; }
-    updateSpotifyUI();
-    updateCloudUI();
-    scheduleGoogleAutoSync();
-    toast('🗑️ Music library cleared (Taste Profile kept)');
+    prof.importedSources = [];
+    Object.keys(prof.serviceSettings || {}).forEach(svcId => {
+      const meta = CC.getMusicServiceMeta(svcId);
+      if (!meta.top) prof.serviceSettings[svcId] = { enabled: true, added: false, updatedAt: now, rev: CC.newRev() };
+    });
+    await commitLibraryProfileMutation();
+    toast('🗑️ All music libraries cleared (Taste Profile kept)');
   };
 
   function updateSpotifyUI() {
     const pill = document.getElementById('spotifyPill');
     const sum = document.getElementById('spotifySummary');
+    const fpLine = document.getElementById('libraryFingerprintLine');
     const dnaSum = document.getElementById('dnaSummary');
-    const runStatus = document.getElementById('spotifyRunStatus');
-    const resBtn = document.getElementById('btnResumeSpotify');
-    const resHint = document.getElementById('spotifyResumeHint');
-    const btnLiked = document.getElementById('btnSyncSpotifyLiked');
-    const btnFull = document.getElementById('btnSyncSpotifyFull');
     const btnClear = document.getElementById('btnClearMusicLib');
+    const btnDraft = document.getElementById('btnAnalyzeDna');
+    const btnDraftSub = document.getElementById('btnAnalyzeDnaSub');
+    const obDraftBtn = document.getElementById('obBtnAutoDraft');
 
-    const hasWrittenDna = Boolean(String(spotifyProfile?.tasteDna || '').trim());
-    const srcCount = Array.isArray(spotifyProfile?.importedSources) ? spotifyProfile.importedSources.length : 0;
+    const prof = ensureLibraryProfile();
+    const hasWrittenDna = Boolean(String(prof.tasteDna || '').trim());
+    const totalArtists = Number(prof.totalArtists || 0);
+    const totalTracks = Number(prof.totalTracks || 0);
+    const enabledSvcCount = Number(prof.enabledServiceCount || 0);
+    const enabledBucketCount = Number(prof.enabledBucketCount || 0);
+    const hasAnyBuckets = Array.isArray(prof.importedSources) && prof.importedSources.length > 0;
+    const canDraft = Boolean(enabledBucketCount > 0 && (totalTracks > 0 || totalArtists > 0));
 
-    // 1. Active completed profile (always labeled separately from any in-progress/paused sync!)
-    if (spotifyProfile && spotifyProfile.totalArtists > 0) {
-      if (pill) {
-        pill.textContent = `Library: ${spotifyProfile.totalArtists} art`;
+    // 4th header pill: Library: Off / Library: N art
+    if (pill) {
+      if (totalArtists > 0) {
+        pill.textContent = `Library: ${totalArtists} art`;
         pill.className = 'pill ok';
-      }
-      const pl = spotifyProfile.totalPlaylists ? ` · ${spotifyProfile.totalPlaylists} playlists` : '';
-      const modeTag = spotifyProfile.syncMode === 'liked'
-        ? 'Liked Songs'
-        : spotifyProfile.syncMode === 'full'
-          ? 'Full Library'
-          : srcCount > 0 ? `${srcCount} CSV source${srcCount === 1 ? '' : 's'}` : 'Library';
-      const skipped = Array.isArray(spotifyProfile.skippedPlaylists) && spotifyProfile.skippedPlaylists.length
-        ? ` · ${spotifyProfile.skippedPlaylists.length} skipped (${spotifyProfile.skippedPlaylists.map(s => s.name).join(', ')})`
-        : '';
-      if (sum) sum.textContent = `Active profile (${spotifyProfile.userDisplayName || 'Library'} · ${modeTag}): ${Number(spotifyProfile.totalTracks || 0).toLocaleString()} tracks · ${Number(spotifyProfile.totalArtists || 0).toLocaleString()} artists${pl}${skipped}`;
-      if (btnClear) btnClear.disabled = false;
-    } else if (hasWrittenDna) {
-      if (pill) {
-        pill.textContent = 'Taste: Ready';
-        pill.className = 'pill ok';
-      }
-      if (sum) sum.textContent = 'Active profile: Written Taste Profile active (no local track library imported yet).';
-      if (btnClear) btnClear.disabled = true;
-    } else {
-      if (pill) {
-        pill.textContent = 'Taste: Off';
+      } else {
+        pill.textContent = 'Library: Off';
         pill.className = 'pill';
       }
-      if (sum) sum.textContent = 'Active profile: Not synced yet (local exact matching disabled).';
-      if (btnClear) btnClear.disabled = true;
     }
 
-    // 2. Current / paused sync status & button states (no checkpoint, running, cooldown, ready to resume, completed)
-    const isRunning = Boolean(spotifySyncActive || CC.isSpotifySyncRunning());
-    const hasCp = hasActiveSpotifyCheckpoint();
-    const cooldownSec = CC.getSpotifyCooldownRemainingSec();
-
-    if (runStatus) {
-      if (isRunning) {
-        const curProg = hasCp ? CC.formatSpotifyProgress(spotifyCheckpoint) : 'Syncing with Spotify...';
-        runStatus.textContent = `⏳ Current sync: ${curProg}`;
-        runStatus.className = 'spotify-status-box is-running';
-      } else if (hasCp) {
-        const modeLbl = spotifyCheckpoint.mode === 'full' ? 'Sync Full Library' : 'Sync Liked Songs';
-        const progTxt = CC.formatSpotifyProgress(spotifyCheckpoint);
-        runStatus.textContent = `Saved run (${modeLbl}): ${progTxt}`;
-        runStatus.className = 'spotify-status-box is-paused';
+    if (sum) {
+      if (totalArtists > 0) {
+        sum.style.color = 'var(--green-text)';
+        sum.textContent = `Active: ${enabledSvcCount} service${enabledSvcCount === 1 ? '' : 's'} · ${enabledBucketCount} playlist${enabledBucketCount === 1 ? '' : 's'} · ${totalTracks.toLocaleString()} tracks · ${totalArtists.toLocaleString()} artists`;
+      } else if (hasAnyBuckets) {
+        sum.style.color = 'var(--yellow-text)';
+        sum.textContent = 'Imported libraries are currently toggled OFF — toggle ON below to match & draft.';
       } else {
-        runStatus.textContent = '';
-        runStatus.className = 'spotify-status-box hidden';
+        sum.style.color = 'var(--muted)';
+        sum.textContent = 'No music libraries imported yet — upload a .zip or .csv from any service below.';
       }
     }
 
-    if (btnLiked && btnFull && resBtn && resHint) {
-      if (isRunning) {
-        btnLiked.disabled = true;
-        btnFull.disabled = true;
-        resBtn.disabled = true;
-        resBtn.className = 'btn btn-secondary btn-sm';
-        resBtn.textContent = '⏳ Syncing Spotify...';
-        resHint.textContent = 'A Spotify sync is currently running.';
-      } else if (hasCp && cooldownSec > 0) {
-        btnLiked.disabled = true;
-        btnFull.disabled = true;
-        btnLiked.className = 'btn btn-secondary btn-sm';
-        btnFull.className = 'btn btn-secondary btn-sm';
-        resBtn.disabled = true;
-        resBtn.className = 'btn btn-secondary btn-sm';
-        resBtn.textContent = `⏳ Resume Spotify Sync (${cooldownSec}s)`;
-        resHint.textContent = `Spotify rate limit cooldown active — ${cooldownSec}s remaining. Requests are paused until cooldown ends.`;
-        ensureSpotifyCooldownTicker();
-      } else if (hasCp) {
-        // Checkpoint ready to resume: Resume becomes the PRIMARY prominent action; fresh syncs are secondary & confirm-guarded!
-        btnLiked.disabled = false;
-        btnFull.disabled = false;
-        btnLiked.className = 'btn btn-secondary btn-sm';
-        btnFull.className = 'btn btn-secondary btn-sm';
-        resBtn.disabled = false;
-        resBtn.className = 'btn btn-spotify btn-sm';
-        resBtn.textContent = spotifyCheckpoint?.lastError?.needsReconnect
-          ? '🔑 Reconnect & Resume Spotify Sync'
-          : '▶ Resume Spotify Sync';
-        resHint.textContent = spotifyCheckpoint?.lastError?.needsReconnect
-          ? 'Your Spotify login expired. Reconnect to continue this exact saved run without losing progress.'
-          : 'Ready to resume where you left off. Starting a new sync above will ask before discarding saved progress.';
-      } else if (cooldownSec > 0) {
-        btnLiked.disabled = true;
-        btnFull.disabled = true;
-        resBtn.disabled = true;
-        resBtn.className = 'btn btn-secondary btn-sm';
-        resBtn.textContent = `▶ Resume Spotify Sync`;
-        resHint.textContent = `Spotify rate limit cooldown: ${cooldownSec}s remaining. No saved run to resume.`;
-        ensureSpotifyCooldownTicker();
+    if (fpLine) {
+      const fp = prof.tasteFingerprint;
+      if (fp && totalArtists > 0) {
+        const bits = [];
+        if (fp.topGenres?.length) bits.push(`Top genres: ${fp.topGenres.slice(0, 4).map(g => g.genre).join(', ')}`);
+        if (fp.artistTiers?.totalUniqueArtists) bits.push(`${fp.artistTiers.coreCount} core · ${fp.artistTiers.oneOffSharePct}% one-offs`);
+        if (fp.sonic?.tempoBpm) bits.push(`${fp.sonic.tempoBpm} BPM avg`);
+        if (fp.popularity?.avg) bits.push(`Pop ${fp.popularity.avg}/100`);
+        fpLine.textContent = bits.length ? `📊 Fingerprint: ${bits.join(' · ')}` : '';
+        fpLine.classList.toggle('hidden', !bits.length);
       } else {
-        // No checkpoint & idle
-        btnLiked.disabled = false;
-        btnFull.disabled = false;
-        btnLiked.className = 'btn btn-spotify btn-sm';
-        btnFull.className = 'btn btn-secondary btn-sm';
-        resBtn.disabled = true;
-        resBtn.className = 'btn btn-secondary btn-sm';
-        resBtn.textContent = '▶ Resume Spotify Sync';
-        resHint.textContent = 'No saved run to resume.';
+        fpLine.textContent = '';
+        fpLine.classList.add('hidden');
       }
+    }
+
+    if (btnClear) btnClear.disabled = !hasAnyBuckets;
+
+    if (btnDraft) {
+      btnDraft.disabled = Boolean(rebuildWorkflowActive || !canDraft);
+    }
+    if (btnDraftSub) {
+      btnDraftSub.textContent = canDraft
+        ? `Drafts from ${enabledSvcCount} enabled service${enabledSvcCount === 1 ? '' : 's'} · ${totalTracks.toLocaleString()} tracks`
+        : 'Import & enable at least 1 playlist above to draft';
+    }
+    if (obDraftBtn) {
+      obDraftBtn.disabled = !canDraft;
+      obDraftBtn.textContent = canDraft
+        ? `🧠 Auto-Draft Profile (${totalTracks.toLocaleString()} tracks)`
+        : '🧠 Auto-Draft Profile';
     }
 
     if (dnaSum) {
+      const originTag = prof.tasteProfileOrigin === 'ai_drafted'
+        ? ' · Auto-Drafted from Library'
+        : prof.tasteProfileOrigin === 'ai_expanded'
+          ? ' · AI-Expanded'
+          : '';
       dnaSum.textContent = hasWrittenDna
-        ? `✅ Taste Profile active (${spotifyProfile.tasteDna.length} chars)`
-        : 'Write your Taste Profile above (or tap ✨ Expand with AI), or tap 🧠 Auto-Draft Profile after syncing/importing music.';
+        ? `✅ Taste Profile active (${prof.tasteDna.length} chars${originTag})`
+        : 'Write your Taste Profile above (auto-saves), tap ✨ Expand with AI, or tap 🧠 Auto-Draft Profile after importing music.';
     }
+
+    renderMusicServicesUI();
+    updateTasteExpandButtons();
     updateSettingsPills();
   }
-
-  window.copyRedirectUri = async () => {
-    try { await navigator.clipboard.writeText(CC.REDIRECT_URI); toast('Redirect URI copied!'); }
-    catch (_) { prompt('Copy Redirect URI:', CC.REDIRECT_URI); }
-  };
 
   function setScanMode(mode) {
     scanMode = mode;
@@ -12781,7 +12804,6 @@ Return ONLY valid JSON:
     const modal = document.getElementById('onboardingModal');
     if (!modal) return;
     obCurrentStep = Math.max(0, Math.min(4, Number(startStep) || 0));
-    // Re-run gate fix: pre-verify steps whose keys are already configured & verified so Next -> is NOT locked
     obGeminiVerified = Boolean(CC.isAiReady());
     obDiscogsVerified = Boolean(String(cfg.discogsToken || '').trim() && String(cfg.discogsUser || '').trim());
 
@@ -12789,10 +12811,6 @@ Return ONLY valid JSON:
     if (gInput) gInput.value = cfg.geminiKey || '';
     const dInput = document.getElementById('obDiscogsToken');
     if (dInput) dInput.value = cfg.discogsToken || '';
-    const spCid = document.getElementById('obSpotifyClientId');
-    if (spCid) spCid.value = cfg.spotifyClientId || '';
-    const redirEl = document.getElementById('obRedirectUriText');
-    if (redirEl) redirEl.textContent = CC.REDIRECT_URI;
     const dnaEl = document.getElementById('obTasteDna');
     if (dnaEl) dnaEl.value = spotifyProfile?.tasteDna || '';
 
@@ -12801,8 +12819,9 @@ Return ONLY valid JSON:
       driveSt.style.color = CC.isGoogleSignedIn() ? 'var(--green-text)' : 'var(--muted)';
       driveSt.textContent = CC.isGoogleSignedIn() ? `✅ Connected as ${cfg.googleEmail || cfg.googleBoundEmail || 'Google'}` : '';
     }
+    const bothKeysLocal = Boolean(CC.isAiReady() && String(cfg.discogsToken || '').trim());
     const secBox = document.getElementById('obRemoteSecretsBox');
-    if (secBox) secBox.classList.toggle('hidden', !(CC.isGoogleSignedIn() && hasRemoteCloudSecrets));
+    if (secBox) secBox.classList.toggle('hidden', !(CC.isGoogleSignedIn() && hasRemoteCloudSecrets && !bothKeysLocal));
 
     const gSt = document.getElementById('obGeminiStatus');
     if (gSt) {
@@ -12814,14 +12833,22 @@ Return ONLY valid JSON:
       dSt.style.color = obDiscogsVerified ? 'var(--green-text)' : 'var(--muted)';
       dSt.textContent = obDiscogsVerified ? `✅ Already verified as @${cfg.discogsUser} — tap Next → or edit to re-verify.` : '';
     }
-    const pSt = document.getElementById('obPremiumStatus');
-    if (pSt) { pSt.textContent = ''; pSt.style.color = 'var(--muted)'; }
     const csvSt = document.getElementById('obCsvStatus');
-    if (csvSt) { csvSt.textContent = ''; csvSt.style.color = 'var(--muted)'; }
+    if (csvSt) {
+      if (spotifyProfile?.totalArtists > 0) {
+        csvSt.style.color = 'var(--green-text)';
+        csvSt.textContent = `Active library: ${spotifyProfile.totalTracks.toLocaleString()} tracks · ${spotifyProfile.totalArtists.toLocaleString()} artists`;
+      } else {
+        csvSt.textContent = '';
+        csvSt.style.color = 'var(--muted)';
+      }
+    }
     const manSt = document.getElementById('obManualStatus');
     if (manSt) { manSt.textContent = ''; manSt.style.color = 'var(--muted)'; }
 
     obResetTasteBranch();
+    obSelectMusicService('spotify');
+    updateTasteExpandButtons();
     updateOnboardingNavState();
     modal.classList.remove('hidden');
   };
@@ -12849,19 +12876,22 @@ Return ONLY valid JSON:
       await CC.requestGoogleAccessToken('', hintEmail);
       updateCloudUI();
       const res = await performSharedGooglePull({ quiet: false });
-      if (st) {
-        st.style.color = 'var(--green-text)';
-        st.textContent = `✅ Connected as ${res?.email || cfg.googleEmail || 'Google'}${res?.stashCount ? ` · Loaded ${res.stashCount} item(s)` : ''}`;
-      }
-      const remoteSecFound = Boolean(res?.hasRemoteSecrets || hasRemoteCloudSecrets);
-      if (secBox) secBox.classList.toggle('hidden', !remoteSecFound);
-      // Sync any already-loaded keys into wizard inputs & update pre-verified state
       const gInput = document.getElementById('obGeminiKey');
       if (gInput && cfg.geminiKey) gInput.value = cfg.geminiKey;
       const dInput = document.getElementById('obDiscogsToken');
       if (dInput && cfg.discogsToken) dInput.value = cfg.discogsToken;
       if (CC.isAiReady()) obGeminiVerified = true;
       if (String(cfg.discogsToken || '').trim() && String(cfg.discogsUser || '').trim()) obDiscogsVerified = true;
+
+      const bothKeysLocal = Boolean(CC.isAiReady() && String(cfg.discogsToken || '').trim());
+      const remoteSecFound = Boolean(res?.hasRemoteSecrets || hasRemoteCloudSecrets);
+      if (secBox) secBox.classList.toggle('hidden', !(remoteSecFound && !bothKeysLocal));
+
+      if (st) {
+        st.style.color = 'var(--green-text)';
+        const keyNote = bothKeysLocal ? ' · API keys ready' : '';
+        st.textContent = `✅ Connected as ${res?.email || cfg.googleEmail || 'Google'}${res?.stashCount ? ` · Loaded ${res.stashCount} item(s)` : ''}${keyNote}`;
+      }
       updateOnboardingNavState();
     } catch (err) {
       if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ ' + (err?.message || 'Sign-in cancelled'); }
@@ -12869,10 +12899,58 @@ Return ONLY valid JSON:
     }
   });
 
-  window.obLoadSavedKeysAndFinish = async () => runButtonGuarded('obBtnLoadSecretsFinish', '⏳ Loading Keys...', async () => {
-    const ok = await loadRemoteSecretsFromUI();
-    if (ok) {
-      finishOnboardingWizard(false);
+  window.obLoadSavedKeys = async () => runButtonGuarded('obBtnLoadSecrets', '⏳ Loading Keys...', async () => {
+    const secBox = document.getElementById('obRemoteSecretsBox');
+    const res = await loadRemoteSecretsFromUI(true);
+    if (secBox) secBox.classList.add('hidden');
+
+    const gInput = document.getElementById('obGeminiKey');
+    if (gInput) gInput.value = cfg.geminiKey || '';
+    const dInput = document.getElementById('obDiscogsToken');
+    if (dInput) dInput.value = cfg.discogsToken || '';
+
+    const hasGemini = CC.isAiReady();
+    const hasDiscogs = Boolean(String(cfg.discogsToken || '').trim());
+
+    if (hasGemini && hasDiscogs) {
+      if (!String(cfg.discogsUser || '').trim()) {
+        await verifyDiscogsAccount().catch(() => false);
+      }
+      obGeminiVerified = true;
+      obDiscogsVerified = true;
+      updateOnboardingNavState();
+      const hasTaste = Boolean(String(spotifyProfile?.tasteDna || '').trim());
+      if (hasTaste) {
+        toast('🔑 Loaded saved Gemini & Discogs keys + Taste Profile!', 3400);
+        await finishOnboardingWizard(false);
+      } else {
+        toast('🔑 Loaded Gemini & Discogs keys! Last step: Taste Profile.', 3400);
+        obGoStep(4);
+      }
+    } else if (hasGemini && !hasDiscogs) {
+      obGeminiVerified = true;
+      obDiscogsVerified = false;
+      const gSt = document.getElementById('obGeminiStatus');
+      if (gSt) { gSt.style.color = 'var(--green-text)'; gSt.textContent = `✅ Loaded Gemini key (${cfg.geminiModel}) from Drive!`; }
+      updateOnboardingNavState();
+      toast('🔑 Loaded Gemini key! Next: connect Discogs.', 3600);
+      obGoStep(3);
+    } else if (!hasGemini && hasDiscogs) {
+      if (!String(cfg.discogsUser || '').trim()) {
+        await verifyDiscogsAccount().catch(() => false);
+      }
+      obGeminiVerified = false;
+      obDiscogsVerified = true;
+      const dSt = document.getElementById('obDiscogsStatus');
+      if (dSt) { dSt.style.color = 'var(--green-text)'; dSt.textContent = cfg.discogsUser ? `✅ Loaded Discogs (@${cfg.discogsUser}) from Drive!` : '✅ Loaded Discogs token from Drive!'; }
+      updateOnboardingNavState();
+      toast('🔑 Loaded Discogs token! Next: add Gemini key.', 3600);
+      obGoStep(2);
+    } else {
+      hasRemoteCloudSecrets = false;
+      updateOnboardingNavState();
+      toast('No API keys saved in cloud yet — continue below.', 3400);
+      obGoStep(2);
     }
   });
 
@@ -12893,6 +12971,7 @@ Return ONLY valid JSON:
     const cfgInput = document.getElementById('cfgGeminiKey');
     if (cfgInput) cfgInput.value = val;
     saveSettings(true, 'gemini');
+    setAutoSaveIndicator('geminiSaveState', '✓ Auto-saved');
     if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Testing Gemini connection...'; }
     try {
       await CC.callAI([{ text: 'Return ONLY valid JSON: {"ok": true}' }], null, { retryLabel: 'Gemini Test' });
@@ -12925,6 +13004,7 @@ Return ONLY valid JSON:
     const cfgInput = document.getElementById('cfgDiscogsToken');
     if (cfgInput) cfgInput.value = val;
     saveSettings(true, 'discogs');
+    setAutoSaveIndicator('discogsSaveState', '✓ Auto-saved');
     if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Verifying Discogs account...'; }
     const ok = await verifyDiscogsAccount();
     if (ok) {
@@ -12938,7 +13018,7 @@ Return ONLY valid JSON:
   });
 
   window.obResetTasteBranch = () => {
-    ['obBranchPremium', 'obBranchUniversalCsv', 'obBranchManualTaste', 'obSwitchBranchRow'].forEach(id => {
+    ['obBranchLibraryImport', 'obBranchManualTaste', 'obSwitchBranchRow'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.classList.add('hidden');
     });
@@ -12949,47 +13029,67 @@ Return ONLY valid JSON:
   window.obChooseTasteOption = (opt) => {
     document.getElementById('obTasteChoice')?.classList.add('hidden');
     document.getElementById('obSwitchBranchRow')?.classList.remove('hidden');
-    if (opt === 'premium') {
-      document.getElementById('obBranchPremium')?.classList.remove('hidden');
-      const rEl = document.getElementById('obRedirectUriText');
-      if (rEl) rEl.textContent = CC.REDIRECT_URI;
-    } else if (opt === 'csv') {
-      document.getElementById('obBranchUniversalCsv')?.classList.remove('hidden');
+    if (opt === 'import') {
+      document.getElementById('obBranchLibraryImport')?.classList.remove('hidden');
+      obSelectMusicService(obSelectedServiceId || 'spotify');
     } else {
       document.getElementById('obBranchManualTaste')?.classList.remove('hidden');
+      updateTasteExpandButtons();
     }
   };
 
-  window.obSaveSpotifyClientId = () => {
-    const val = (document.getElementById('obSpotifyClientId')?.value || '').trim();
-    const st = document.getElementById('obPremiumStatus');
-    const cfgInput = document.getElementById('cfgSpotifyClientId');
-    if (cfgInput) cfgInput.value = val;
-    saveSettings(true, 'music');
-    if (st) {
-      st.style.color = val ? 'var(--green-text)' : 'var(--red)';
-      st.textContent = val ? '✅ Spotify Client ID saved!' : '❌ Paste your 32-character Client ID first.';
+  window.obSelectMusicService = (serviceId) => {
+    const meta = CC.getMusicServiceMeta(serviceId || 'spotify');
+    obSelectedServiceId = meta.id;
+    document.querySelectorAll('#obSvcChips .ob-svc-chip').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.svc === meta.id);
+    });
+    const moreSel = document.getElementById('obMoreSvcSelect');
+    if (moreSel) {
+      moreSel.value = meta.top ? '' : meta.id;
     }
+    const stepsEl = document.getElementById('obSvcStepsBox');
+    if (stepsEl) {
+      if (meta.id === 'spotify') {
+        stepsEl.innerHTML = `
+          <strong>Spotify (Exportify — Recommended):</strong>
+          <ol style="margin-top:4px;">
+            <li>Sign in with Spotify on Exportify and click <strong>Export All</strong> (downloads a single <code>.zip</code>) or export individual playlists (<code>.csv</code>).</li>
+            <li>Upload the <code>.zip</code> or <code>.csv</code> file(s) below — includes genres, release dates, popularity &amp; audio features!</li>
+            <li><a href="https://exportify.net" target="_blank" rel="noopener">Open Exportify ↗</a></li>
+          </ol>`;
+      } else if (meta.id === 'lastfm') {
+        stepsEl.innerHTML = `
+          <strong>Last.fm Export:</strong>
+          <ol style="margin-top:4px;">
+            <li>Export your scrobbles with free no-login <strong>lastfm-to-csv</strong> or via <strong>TuneMyMusic</strong> (no account needed → Export to file → CSV).</li>
+            <li>Upload your <code>.csv</code> file(s) below.</li>
+            <li><a href="https://benjaminbenben.com/lastfm-to-csv/" target="_blank" rel="noopener">Open lastfm-to-csv ↗</a> · <a href="https://www.tunemymusic.com/transfer" target="_blank" rel="noopener">Open TuneMyMusic ↗</a></li>
+          </ol>`;
+      } else {
+        stepsEl.innerHTML = `
+          <strong>${esc(meta.name)} (TuneMyMusic CSV):</strong>
+          <ol style="margin-top:4px;">
+            <li>No account needed → pick <strong>${esc(meta.name)}</strong> → select playlists/favorites → <strong>Export to file</strong> → <strong>CSV</strong>.</li>
+            <li>Upload your <code>.csv</code> file(s) below — Soft Spot automatically splits Favorites, Playlists, Albums &amp; Artists!</li>
+            <li><a href="https://www.tunemymusic.com/transfer" target="_blank" rel="noopener">Open TuneMyMusic ↗</a></li>
+          </ol>`;
+      }
+    }
+    const upBtn = document.getElementById('obBtnUploadLib');
+    if (upBtn) upBtn.textContent = `📂 Upload ${meta.name} .zip / .csv`;
   };
 
-  window.obStartSpotifyLiked = async () => {
-    obSaveSpotifyClientId();
-    if (!cfg.spotifyClientId) return;
-    try { localStorage.setItem(ONBOARDING_DONE_KEY, '1'); } catch (_) {}
-    document.getElementById('onboardingModal')?.classList.add('hidden');
-    await startSpotifyAuth('liked');
-  };
-
-  window.obImportMusicCsvs = async (fileList) => {
+  window.obImportMusicFiles = async (fileList) => {
     const files = Array.from(fileList || []);
     if (!files.length) return;
-    await importMusicLibraryCSVs(files, 'obCsvStatus');
+    await importMusicFilesForService(obSelectedServiceId || 'spotify', files, { mode: 'add', statusElId: 'obCsvStatus' });
   };
 
   window.obAutoDraftTaste = async () => runButtonGuarded('obBtnAutoDraft', '⏳ Drafting...', async () => {
     const st = document.getElementById('obCsvStatus');
     if (!spotifyProfile?.totalArtists) {
-      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ Import one or more .csv / .tsv files first.'; }
+      if (st) { st.style.color = 'var(--red)'; st.textContent = '❌ Import one or more .zip / .csv files first.'; }
       return;
     }
     if (st) { st.style.color = 'var(--muted)'; st.textContent = 'Drafting Taste Profile from your music library...'; }
@@ -13005,7 +13105,7 @@ Return ONLY valid JSON:
       const manualBranch = document.getElementById('obBranchManualTaste');
       if (manualBranch && !manualBranch.classList.contains('hidden')) {
         const dna = (document.getElementById('obTasteDna')?.value || '').trim();
-        if (dna) {
+        if (dna && dna !== String(spotifyProfile?.tasteDna || '').trim()) {
           const cfgDna = document.getElementById('cfgTasteDna');
           if (cfgDna) cfgDna.value = dna;
           await saveTasteDnaManual(true);
@@ -13015,7 +13115,7 @@ Return ONLY valid JSON:
     try { localStorage.setItem(ONBOARDING_DONE_KEY, '1'); } catch (_) {}
     document.getElementById('onboardingModal')?.classList.add('hidden');
     refreshNotice();
-    updateSettingsDirtyButtons();
+    updateSpotifyUI();
     updateCloudUI();
     if (!skipped) toast('✅ Setup complete — ready to scan!', 3000);
   };
@@ -13037,16 +13137,33 @@ Return ONLY valid JSON:
     }
 
     const spRec = await CC.idbGet('meta', 'spotify_profile');
-    if (spRec?.value) spotifyProfile = spRec.value;
-    if (spotifyProfile && migrateLegacySoftSpots(spotifyProfile)) {
-      await CC.commitLocalMutation({
-        metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
-        extraOps: [{ type: 'taste_profile', tasteDna: spotifyProfile.tasteDna, softSpots: '', dnaUpdatedAt: spotifyProfile.dnaUpdatedAt }],
-        queueOutbox: true
-      }).catch(() => {});
+    if (spRec?.value) {
+      const wasLegacy = !spRec.value.libraryVersion;
+      spotifyProfile = CC.normalizeMusicLibraryProfile(spRec.value);
+      let migrated = migrateLegacySoftSpots(spotifyProfile);
+      if (wasLegacy && spotifyProfile.importedSources?.length) {
+        spotifyProfile = CC.rebuildMusicLibraryIndex(spotifyProfile);
+        migrated = true;
+      } else if (spotifyProfile.importedSources?.length && !spotifyProfile.tasteFingerprint) {
+        spotifyProfile = CC.rebuildMusicLibraryIndex(spotifyProfile);
+      }
+      if (migrated) {
+        await CC.commitLocalMutation({
+          metaPuts: [{ key: 'spotify_profile', value: spotifyProfile }],
+          extraOps: [{
+            type: 'taste_profile',
+            tasteDna: spotifyProfile.tasteDna || '',
+            tasteProfileOrigin: spotifyProfile.tasteProfileOrigin || 'manual',
+            tasteManualSeed: spotifyProfile.tasteManualSeed || '',
+            softSpots: '',
+            dnaUpdatedAt: spotifyProfile.dnaUpdatedAt || Date.now()
+          }],
+          queueOutbox: true
+        }).catch(() => {});
+      }
+    } else {
+      spotifyProfile = CC.normalizeMusicLibraryProfile(null);
     }
-    spotifyCheckpoint = await CC.getSpotifyCheckpoint();
-    if (CC.getSpotifyCooldownRemainingSec() > 0) ensureSpotifyCooldownTicker();
 
     const dcRec = await CC.idbGet('meta', 'discogs_collection_index');
     if (dcRec?.value) discogsCollectionIndex = dcRec.value;
@@ -13058,7 +13175,7 @@ Return ONLY valid JSON:
     document.getElementById('googleOriginText').textContent = location.origin;
     document.getElementById('cfgGoogleClientId').value = cfg.googleClientId || '';
     document.getElementById('cfgGoogleAutoSync').checked = cfg.googleAutoSync !== false;
-    document.getElementById('cfgGoogleSyncSecrets').checked = Boolean(cfg.googleSyncSecrets);
+    document.getElementById('cfgGoogleSyncSecrets').checked = cfg.googleSyncSecrets !== false;
     document.getElementById('cfgGeminiKey').value = cfg.geminiKey || '';
     document.getElementById('cfgGeminiModel').value = cfg.geminiModel || 'gemini-3.5-flash-lite';
     const tierEl = document.getElementById('cfgGeminiTier');
@@ -13076,13 +13193,29 @@ Return ONLY valid JSON:
     document.getElementById('cfgFetchVg').checked = cfg.fetchVgSuggestions !== false;
     document.getElementById('cfgThreshold').value = cfg.threshold ?? 20;
     document.getElementById('cfgVoice').checked = Boolean(cfg.voice);
-    document.getElementById('cfgSpotifyClientId').value = cfg.spotifyClientId || '';
-    document.getElementById('cfgShowSpotify').checked = cfg.showSpotify !== false;
-    document.getElementById('cfgShowApple').checked = cfg.showApple !== false;
-    document.getElementById('cfgShowDeezer').checked = cfg.showDeezer !== false;
-    document.getElementById('cfgShowYoutube').checked = cfg.showYoutube !== false;
+
+    const openInInit = [
+      ['cfgShowSpotify', cfg.showSpotify !== false],
+      ['cfgShowApple', cfg.showApple !== false],
+      ['cfgShowTidal', Boolean(cfg.showTidal)],
+      ['cfgShowYoutubeMusic', Boolean(cfg.showYoutubeMusic)],
+      ['cfgShowAmazonMusic', Boolean(cfg.showAmazonMusic)],
+      ['cfgShowDeezer', cfg.showDeezer !== false],
+      ['cfgShowSoundCloud', Boolean(cfg.showSoundCloud)],
+      ['cfgShowQobuz', Boolean(cfg.showQobuz)],
+      ['cfgShowPandora', Boolean(cfg.showPandora)],
+      ['cfgShowLastFm', Boolean(cfg.showLastFm)],
+      ['cfgShowYoutube', cfg.showYoutube !== false]
+    ];
+    openInInit.forEach(([id, val]) => {
+      const el = document.getElementById(id);
+      if (el) el.checked = val;
+    });
+
     document.getElementById('cfgTasteDna').value = spotifyProfile?.tasteDna || '';
-    document.getElementById('redirectUriText').textContent = CC.REDIRECT_URI;
+    setAutoSaveIndicator('geminiSaveState', cfg.geminiKey ? '✓ Auto-saved' : '');
+    setAutoSaveIndicator('discogsSaveState', cfg.discogsToken ? '✓ Auto-saved' : '');
+    setAutoSaveIndicator('tasteSaveState', spotifyProfile?.tasteDna ? '✓ Auto-saved' : '');
 
     document.getElementById('gMediaCond').innerHTML = gradeOptionsHtml(MEDIA_GRADES, 'Not Graded');
     document.getElementById('gSleeveCond').innerHTML = gradeOptionsHtml(SLEEVE_GRADES, 'Not Graded');
@@ -13103,7 +13236,6 @@ Return ONLY valid JSON:
     updateSpotifyUI();
     refreshNotice();
     updateStageUI();
-    updateSettingsDirtyButtons();
     updateRebuildWorkflowBtn();
 
     const stashSortSel = document.getElementById('stashSort');
@@ -13159,30 +13291,12 @@ Return ONLY valid JSON:
     document.getElementById('pileGalleryInput').addEventListener('change', (e) => { handlePilePhotos(e.target.files, false); e.target.value = ''; });
     document.getElementById('pileCamInput').addEventListener('change', (e) => { handlePilePhotos(e.target.files, pilePhotos.length > 0 && pilePhotos.length < 4); e.target.value = ''; });
 
-    const p = new URLSearchParams(location.search);
-    if (p.get('error')) {
-      history.replaceState({ view: 'scan', modal: null }, '', location.pathname);
-      toast('Spotify login cancelled');
-    } else if (p.get('code')) {
-      const code = p.get('code'), state = p.get('state');
-      const savedMode = localStorage.getItem('sp_sync_mode') || 'liked';
-      const wantResume = localStorage.getItem('sp_resume_on_return') === '1';
-      localStorage.removeItem('sp_resume_on_return');
-      history.replaceState({ view: 'scan', modal: null }, '', location.pathname);
-      setStatus('Connecting Spotify...', true);
-      try {
-        await CC.exchangeSpotifyCode(code, state);
-        const shouldResume = Boolean(hasActiveSpotifyCheckpoint() && (wantResume || spotifyCheckpoint.mode === savedMode));
-        await runSpotifySyncUI(shouldResume ? 'resume' : savedMode, shouldResume);
-      } catch (e) { setStatus('', false); toast('Spotify error: ' + e.message, 4500); }
-    } else {
-      try { history.replaceState({ view: 'scan', modal: null }, ''); } catch (_) {}
-      // Show First-Run Welcome & Gated Setup Wizard ONLY on fresh first run
-      let onboardingDone = false;
-      try { onboardingDone = Boolean(localStorage.getItem(ONBOARDING_DONE_KEY)); } catch (_) {}
-      if (!CC.isAiReady() && !cfg.discogsToken && stashCache.length === 0 && !onboardingDone) {
-        openOnboardingWizard(0);
-      }
+    try { history.replaceState({ view: 'scan', modal: null }, ''); } catch (_) {}
+    // Show First-Run Welcome & Gated Setup Wizard ONLY on fresh first run
+    let onboardingDone = false;
+    try { onboardingDone = Boolean(localStorage.getItem(ONBOARDING_DONE_KEY)); } catch (_) {}
+    if (!CC.isAiReady() && !cfg.discogsToken && stashCache.length === 0 && !onboardingDone) {
+      openOnboardingWizard(0);
     }
   }
 

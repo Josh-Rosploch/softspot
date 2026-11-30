@@ -1,4 +1,4 @@
-const SHELL_VERSION = '2.5.0';
+const SHELL_VERSION = '2.5.5';
 const SCOPE_PATH = new URL(self.registration.scope).pathname;
 
 function hashScopePath(str) {
@@ -108,7 +108,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Strictly ignore third-party API origins (Gemini, Discogs, Spotify, Google, iTunes, Deezer)
+  // Strictly ignore third-party API origins (Gemini, Discogs, Google, iTunes, Deezer)
   if (url.origin !== self.location.origin) return;
   if (!isShellRequest(req, url)) return;
 
